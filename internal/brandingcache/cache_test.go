@@ -130,6 +130,55 @@ func TestSaveThenLoadReturnsTheSameRecord(t *testing.T) {
 	}
 }
 
+func TestSaveLogoThenLoadLogoReturnsTheSameBytes(t *testing.T) {
+	cache, db, dir := openCache(t)
+	ctx := context.Background()
+	want := sloganFixture(t, 12, 7, 0x55)
+	if err := cache.SaveLogo(ctx, want); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(db, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := reopened.LoadLogo(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatal("loaded logo differs from the saved one")
+	}
+	if info, err := os.Lstat(filepath.Join(dir, logoImage)); err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("the logo must live in the cache file: %v", err)
+	}
+}
+
+func TestLoadLogoWithoutCacheReportsNoCache(t *testing.T) {
+	cache, _, _ := openCache(t)
+	if _, err := cache.LoadLogo(context.Background()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("empty logo cache = %v, want os.ErrNotExist", err)
+	}
+}
+
+func TestSaveLogoRejectsInvalidImageWithoutReplacingCache(t *testing.T) {
+	cache, _, _ := openCache(t)
+	ctx := context.Background()
+	want := sloganFixture(t, 12, 7, 0x55)
+	if err := cache.SaveLogo(ctx, want); err != nil {
+		t.Fatal(err)
+	}
+	if err := cache.SaveLogo(ctx, []byte("not an image")); err == nil {
+		t.Fatal("invalid logo bytes must not replace the cached logo")
+	}
+	got, err := cache.LoadLogo(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatal("a rejected logo save changed the cached bytes")
+	}
+}
+
 func TestOpenRequiresADatabaseAndAnAbsoluteDirectory(t *testing.T) {
 	db := dbtest.Open(t)
 	if _, err := Open(nil, filepath.Join(t.TempDir(), "branding")); err == nil {

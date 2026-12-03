@@ -37,6 +37,10 @@ const (
 	stagePrefix = ".branding-stage-"
 	// metadataMirror is the legacy metadata file a rolled-back build reads.
 	metadataMirror = "metadata.json"
+	// logoImage is the last verified official logo. It is replaced atomically and
+	// deliberately independent of the slogan row so a failed news read cannot
+	// prevent the next launch from painting the logo immediately.
+	logoImage = "logo.png"
 )
 
 // The metadata row names its image file by digest, so a save can never publish a
@@ -138,6 +142,52 @@ func (c *Cache) Load(ctx context.Context) (Record, error) {
 	}
 	c.sweep(ctx, stored.imagePath)
 	return record, nil
+}
+
+// LoadLogo returns the last verified official logo without requiring a slogan
+// record. A missing or invalid file is reported as an error so the caller can
+// fall back to the network without inventing artwork.
+func (c *Cache) LoadLogo(ctx context.Context) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	image, err := readImage(filepath.Join(c.dir, logoImage))
+	if err != nil {
+		return nil, err
+	}
+	if err := validateLogo(image); err != nil {
+		return nil, err
+	}
+	return image, nil
+}
+
+// SaveLogo atomically replaces the cached logo after validating the bytes. The
+// fixed name is intentional: unlike the slogan, the logo has no metadata row
+// that must stay in sync, and an interrupted replace leaves the previous file.
+func (c *Cache) SaveLogo(ctx context.Context, image []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := validateLogo(image); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	path := filepath.Join(c.dir, logoImage)
+	if current, err := readImage(path); err == nil && bytes.Equal(current, image) {
+		return nil
+	}
+	stage, err := stageFile(c.dir, stagePrefix, image, ctx)
+	if err != nil {
+		return err
+	}
+	if err := replaceFile(stage, path); err != nil {
+		_ = os.Remove(stage)
+		return err
+	}
+	return nil
 }
 
 // Save validates the record, publishes its image under the digest the name
@@ -322,6 +372,22 @@ func validateDir(dir string) error {
 	clean := filepath.Clean(dir)
 	if !filepath.IsAbs(clean) || filepath.Dir(clean) == clean {
 		return fmt.Errorf("%w: cache directory must be an absolute path below a volume root", errInvalidRecord)
+	}
+	return nil
+}
+
+func validateLogo(image []byte) error {
+	if len(image) == 0 || len(image) > maxImageBytes {
+		return fmt.Errorf("%w: logo byte limit exceeded", errInvalidRecord)
+	}
+	_, _, err := imagecheck.Check(image, imagecheck.Limits{
+		MaxBytes:  maxImageBytes,
+		MaxSide:   maxImageSide,
+		MaxPixels: maxImagePixels,
+		Formats:   []string{"png", "jpeg"},
+	})
+	if err != nil {
+		return fmt.Errorf("%w: %v", errInvalidRecord, err)
 	}
 	return nil
 }

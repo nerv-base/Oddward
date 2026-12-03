@@ -36,6 +36,7 @@ type BrandingSource interface {
 
 // BrandingRecord is the verified cache entry exchanged with the launcher.
 type BrandingRecord struct {
+	Logo        []byte
 	Image       []byte
 	Slogan      news.Slogan
 	VersionName news.VersionName
@@ -71,6 +72,7 @@ type brandingResult struct {
 	image       []byte
 	slogan      news.Slogan
 	versionName news.VersionName
+	logoOnly    bool
 	retry       bool
 	err         error
 }
@@ -394,8 +396,34 @@ func (s *Shell) beginBranding() {
 	needLogo := s.Logo == nil
 	go func() {
 		result := brandingResult{slogan: prior, versionName: priorVersion}
+		if needLogo && cache != nil {
+			if cached, loadErr := cache.Load(ctx); loadErr == nil && len(cached.Logo) > 0 {
+				result.logo = cached.Logo
+				select {
+				case s.brandingOut <- brandingResult{logo: result.logo, logoOnly: true}:
+					if wake != nil {
+						wake()
+					}
+				case <-ctx.Done():
+					return
+				}
+			}
+		}
 		if needLogo {
 			result.logo, _ = src.LogoAsset(ctx)
+			if len(result.logo) > 0 && ctx.Err() == nil {
+				select {
+				case s.brandingOut <- brandingResult{logo: result.logo, logoOnly: true}:
+					if wake != nil {
+						wake()
+					}
+				case <-ctx.Done():
+					return
+				}
+				if cache != nil {
+					_ = cache.Save(ctx, BrandingRecord{Logo: result.logo})
+				}
+			}
 		}
 		image, slogan, sloganErr := src.SloganAsset(ctx, prior)
 		result.image = image
@@ -437,7 +465,7 @@ func (s *Shell) beginBranding() {
 				}
 			}
 			if len(result.image) > 0 {
-				_ = cache.Save(ctx, BrandingRecord{Image: result.image, Slogan: result.slogan, VersionName: result.versionName})
+				_ = cache.Save(ctx, BrandingRecord{Logo: result.logo, Image: result.image, Slogan: result.slogan, VersionName: result.versionName})
 			}
 		}
 		select {
@@ -453,17 +481,20 @@ func (s *Shell) beginBranding() {
 func (s *Shell) syncBranding() {
 	select {
 	case result := <-s.brandingOut:
+		if len(result.logo) > 0 {
+			if bitmap, err := ui.DecodeBitmap(result.logo); err == nil {
+				s.Logo = bitmap
+			}
+		}
+		if result.logoOnly {
+			return
+		}
 		s.brandingPending = false
 		if result.retry {
 			s.brandingStarted = false
 			s.brandingRetryAt = s.now.Add(brandingRetryDelay)
 		} else {
 			s.brandingRetryAt = time.Time{}
-		}
-		if s.Logo == nil && len(result.logo) > 0 {
-			if bitmap, err := ui.DecodeBitmap(result.logo); err == nil {
-				s.Logo = bitmap
-			}
 		}
 		if result.err != nil {
 			return
