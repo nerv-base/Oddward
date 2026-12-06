@@ -109,9 +109,12 @@ func (b *GameDownloadBackend) planPreload(ctx context.Context, req launcher.Down
 	if err != nil {
 		return event, err
 	}
-	verdict := gameinstall.EvaluatePreload(input)
-	if verdict.State != gameinstall.PreloadAvailable {
-		return event, errors.New(verdict.Reason)
+	draft, err := gameinstall.StartPreload(ctx, input)
+	if err != nil {
+		if draft.Verdict.State != gameinstall.PreloadAvailable && draft.Verdict.Reason != "" {
+			return event, errors.New(draft.Verdict.Reason)
+		}
+		return event, err
 	}
 	p, err := b.buildDownloadPlan(ctx, req.Root, state.DownloadPreload, delivery, base, "")
 	if err != nil {
@@ -129,10 +132,6 @@ func (b *GameDownloadBackend) planPreload(ctx context.Context, req launcher.Down
 	if current.Version != base.Version || current.ListHash != base.ListHash || current.ManifestDigest != base.ManifestDigest {
 		return event, gameinstall.ErrStaleState
 	}
-	draft, err := gameinstall.StartPreload(ctx, input)
-	if err != nil {
-		return event, err
-	}
 	p.workRoot = preloadSystemWork(p.root, draft.Record)
 	if err = preloadSystemMakeWork(p.root, draft.Record); err != nil {
 		return event, err
@@ -142,19 +141,24 @@ func (b *GameDownloadBackend) planPreload(ctx context.Context, req launcher.Down
 		return event, err
 	}
 	defer engine.Close()
+	cachedHits := 0
 	for _, file := range draft.Record.Files {
 		f, e := engine.OpenBlob(ctx, file.Object)
 		if e == nil {
 			local.cached[file.Object] = true
+			cachedHits++
 			f.Close()
 		} else if ctx.Err() != nil {
 			return event, ctx.Err()
 		}
 	}
-	input.Local = local
-	planned, err := gameinstall.StartPreload(ctx, input)
-	if err != nil {
-		return event, err
+	planned := draft
+	if cachedHits > 0 {
+		input.Local = local
+		planned, err = gameinstall.StartPreload(ctx, input)
+		if err != nil {
+			return event, err
+		}
 	}
 	store, err := b.preloadStore(p.root)
 	if err != nil {

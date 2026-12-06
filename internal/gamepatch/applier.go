@@ -79,7 +79,9 @@ func apply(ctx context.Context, o Options, stats *IOStats) (result error) {
 		return err
 	}
 	defer patch.Close()
-	buffer := make([]byte, bufferSize)
+	pooledBuf := ioBufPool.Get().(*[]byte)
+	defer ioBufPool.Put(pooledBuf)
+	buffer := *pooledBuf
 	mpatch := measuredFile{patch, stats}
 	if o.PatchVerified {
 		if err = checkFileSize(mpatch, o.PatchExpect, ErrPatchMismatch); err != nil {

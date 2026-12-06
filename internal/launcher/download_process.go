@@ -27,9 +27,14 @@ type downloadProcessObservation struct {
 }
 
 type downloadProcessWork struct {
-	out     chan downloadProcessObservation
-	pending bool
-	next    time.Time
+	out          chan downloadProcessObservation
+	pending      bool
+	next         time.Time
+	observed     bool
+	lastRoot     string
+	lastToken    uint64
+	lastOfficial bool
+	lastGame     bool
 }
 
 func (s *Shell) syncDownloadProcesses(c *ui.Context) {
@@ -39,7 +44,12 @@ func (s *Shell) syncDownloadProcesses(c *ui.Context) {
 		case result := <-work.out:
 			work.pending = false
 			if result.err == nil && result.root == s.Model.Managed.Root && result.token == s.Model.Download.Request && result.token != 0 {
-				s.Dispatch(state.Event{Kind: state.DownloadProcessesObserved, Token: result.token, Enabled: result.official, Focused: result.game, Since: time.Now()})
+				if !work.observed || work.lastRoot != result.root || work.lastToken != result.token || work.lastOfficial != result.official || work.lastGame != result.game {
+					work.observed = true
+					work.lastRoot, work.lastToken = result.root, result.token
+					work.lastOfficial, work.lastGame = result.official, result.game
+					s.Dispatch(state.Event{Kind: state.DownloadProcessesObserved, Token: result.token, Enabled: result.official, Focused: result.game, Since: time.Now()})
+				}
 			}
 		default:
 		}

@@ -4,10 +4,12 @@ package launcher
 
 import (
 	"bytes"
+	"container/list"
 	"context"
 	"errors"
 	"image"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -54,6 +56,7 @@ type wishIconResult struct {
 	err        error
 	cancelled  bool
 	thumbHit   bool
+	workerDone bool
 	queuedAt   time.Time
 	startedAt  time.Time
 	loadedAt   time.Time
@@ -69,27 +72,106 @@ type wishIconFailure struct {
 	retryAt  time.Time
 }
 
+type wishIconJob struct {
+	id       string
+	queuedAt time.Time
+}
+
+// wishIconTailQueue holds overflow icons beyond the initial wishIconWorkers
+// slots so active workers can drain a warm first screen without waiting a full
+// 16 ms frame interval per 4-icon batch, while b.inflight keeps only the
+// actively running items.
+type wishIconTailQueue struct {
+	mu         sync.Mutex
+	generation uint64
+	cancelled  bool
+	items      []wishIconJob
+	running    map[string]context.CancelFunc
+	parentCtx  context.Context
+}
+
+func (q *wishIconTailQueue) next() (wishIconJob, context.Context, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.cancelled || len(q.items) == 0 {
+		return wishIconJob{}, nil, false
+	}
+	job := q.items[0]
+	q.items = q.items[1:]
+	ctx, cancel := context.WithCancel(q.parentCtx)
+	if q.running == nil {
+		q.running = make(map[string]context.CancelFunc)
+	}
+	q.running[job.id] = cancel
+	return job, ctx, true
+}
+
+func (q *wishIconTailQueue) finish(id string) {
+	q.mu.Lock()
+	if cancel := q.running[id]; cancel != nil {
+		cancel()
+		delete(q.running, id)
+	}
+	q.mu.Unlock()
+}
+
+func (q *wishIconTailQueue) isRunning(id string) bool {
+	q.mu.Lock()
+	_, ok := q.running[id]
+	q.mu.Unlock()
+	return ok
+}
+
+func (q *wishIconTailQueue) replacePending(items []wishIconJob) {
+	q.mu.Lock()
+	if !q.cancelled {
+		q.items = items
+	}
+	q.mu.Unlock()
+}
+
+func (q *wishIconTailQueue) prune(painted, pinned map[string]bool) {
+	q.mu.Lock()
+	for id, cancel := range q.running {
+		if !painted[id] && !pinned[id] {
+			cancel()
+		}
+	}
+	q.mu.Unlock()
+}
+
+func (q *wishIconTailQueue) cancelAll() {
+	q.mu.Lock()
+	q.cancelled = true
+	q.items = nil
+	for id, cancel := range q.running {
+		cancel()
+		delete(q.running, id)
+	}
+	q.mu.Unlock()
+}
+
 // All maps, bitmaps, queue, retry and LRU entries belong to the UI thread.
 // Workers only read their arguments and write their own result; at most
 // wishIconWorkers of them exist, so decode memory stays bounded even if a
 // source ignores cancellation.
 type wishIconMedia struct {
 	cache    map[string]*ui.Bitmap
-	recent   []string
+	lruList  list.List
+	lruNodes map[string]*list.Element
 	wanted   []string
 	queued   map[string]bool
 	failures map[string]wishIconFailure
 	inflight map[string]*wishIconLoad
 	painted  map[string]bool // ids the view asked for during the last paint
-	// pinned holds prefetched ids the view has not painted yet. The first paint
-	// after a load runs one frame later, so without the pin those loads would be
-	// cancelled as offscreen before they were ever shown.
 	pinned   map[string]bool
 	queuedAt map[string]time.Time
+	tail     *wishIconTailQueue
 
-	generation uint64
-	active     bool // any load in flight; the page reads this for invalidation
-	out        chan wishIconResult
+	generation    uint64
+	activeWorkers int
+	active        bool // any load in flight; the page reads this for invalidation
+	out           chan wishIconResult
 
 	// thumbs caches decoded icons across restarts; nil when DataDir is unset.
 	thumbs *gamemedia.ThumbCache
@@ -145,22 +227,68 @@ func (s *Shell) syncWishImages() {
 				load.cancel()
 			}
 		}
-	}
-	b.painted = make(map[string]bool)
-	wanted := b.wanted
-	b.wanted = nil
-	b.queued = nil
-	for _, id := range wanted {
-		if len(b.inflight) >= wishIconWorkers {
-			return
+		if b.tail != nil {
+			b.tail.prune(b.painted, b.pinned)
 		}
+	}
+	if b.painted == nil {
+		b.painted = make(map[string]bool)
+	} else {
+		clear(b.painted)
+	}
+	wanted := b.wanted
+	b.wanted = b.wanted[:0]
+	clear(b.queued)
+	now := time.Now()
+	var batch []wishIconJob
+	for _, id := range wanted {
 		if b.cache[id] != nil || b.inflight[id] != nil {
 			continue
 		}
-		if failure, ok := b.failures[id]; ok && time.Now().Before(failure.retryAt) {
+		if b.tail != nil && b.tail.isRunning(id) {
 			continue
 		}
-		s.startWishIcon(id)
+		if failure, ok := b.failures[id]; ok && now.Before(failure.retryAt) {
+			continue
+		}
+		queuedAt := now
+		if b.trace != nil {
+			if queued := b.queuedAt[id]; !queued.IsZero() {
+				queuedAt = queued
+			}
+		}
+		batch = append(batch, wishIconJob{id: id, queuedAt: queuedAt})
+	}
+	if b.activeWorkers == 0 {
+		b.tail = nil
+	}
+	slots := wishIconWorkers - b.activeWorkers
+	if len(batch) == 0 {
+		if b.tail != nil {
+			b.tail.replacePending(nil)
+		}
+		return
+	}
+	startCount := min(slots, len(batch))
+	overflow := batch[startCount:]
+	if len(overflow) > 0 {
+		if b.tail == nil || b.tail.generation != b.generation || b.tail.cancelled {
+			b.tail = &wishIconTailQueue{generation: b.generation, parentCtx: s.ctx}
+		}
+		if b.trace != nil {
+			for _, job := range overflow {
+				delete(b.queuedAt, job.id)
+			}
+		}
+		b.tail.replacePending(overflow)
+	} else if b.tail != nil {
+		b.tail.replacePending(nil)
+	}
+	for i := 0; i < startCount; i++ {
+		if b.trace != nil {
+			delete(b.queuedAt, batch[i].id)
+		}
+		s.startWishIconWorker(batch[i], b.tail)
 	}
 }
 
@@ -171,7 +299,10 @@ func (b *wishIconMedia) drain(enabled bool) {
 		select {
 		case r := <-b.out:
 			delete(b.inflight, r.id)
-			b.active = len(b.inflight) > 0
+			if r.workerDone && b.activeWorkers > 0 {
+				b.activeWorkers--
+			}
+			b.active = len(b.inflight) > 0 || b.activeWorkers > 0
 			if r.cancelled || r.generation != b.generation || !enabled {
 				delete(b.queuedAt, r.id)
 				continue
@@ -216,70 +347,86 @@ func (b *wishIconMedia) fail(id string, err error) {
 	b.failures[id] = failure
 }
 
-// startWishIcon launches one bounded load. The worker fetches and decodes; the
-// UI thread never blocks on it because results arrive through b.out.
-func (s *Shell) startWishIcon(id string) {
+// startWishIconWorker launches one bounded worker goroutine starting with head
+// and continuing with any overflow items in tail. Total concurrent workers
+// never exceed wishIconWorkers, and b.inflight holds only the initial active
+// slots (at most wishIconWorkers).
+func (s *Shell) startWishIconWorker(head wishIconJob, tail *wishIconTailQueue) {
 	b := &s.wishIcons
 	if b.out == nil {
-		b.out = make(chan wishIconResult, wishIconWorkers)
+		b.out = make(chan wishIconResult, 32)
 	}
 	if b.inflight == nil {
 		b.inflight = make(map[string]*wishIconLoad)
 	}
-	ctx, cancel := context.WithCancel(s.ctx)
-	b.inflight[id] = &wishIconLoad{cancel: cancel}
+	headCtx, headCancel := context.WithCancel(s.ctx)
+	b.inflight[head.id] = &wishIconLoad{cancel: headCancel}
+	b.activeWorkers++
 	b.active = true
-	queuedAt := time.Now()
-	if b.trace != nil {
-		if b.queuedAt == nil {
-			b.queuedAt = make(map[string]time.Time)
-		}
-		if queued := b.queuedAt[id]; !queued.IsZero() {
-			queuedAt = queued
-		}
-		delete(b.queuedAt, id)
-	}
 	source, thumbs, out, life, wake, generation := s.WishImages, s.wishThumbCache(), b.out, s.ctx, s.RequestFrame, b.generation
 	go func() {
-		startedAt := time.Now()
-		var pixels *image.RGBA
-		var err error
-		// A saved thumbnail is the whole point of the disk cache: a restart
-		// loads pixels the previous run already decoded instead of fetching and
-		// resampling the source again. The file is validated by the cache, so a
-		// miss here just falls through to the source path.
-		thumbHit := false
-		if thumbs != nil {
-			pixels = thumbs.Load(id, wishIconDecodeEdge)
-			thumbHit = pixels != nil
-		}
-		loadedAt := time.Now()
-		decodedAt := loadedAt
-		if !thumbHit {
-			var data []byte
-			data, err = source.Image(ctx, id)
-			loadedAt = time.Now()
-			if err == nil && ctx.Err() == nil {
-				pixels, err = decodeWishIcon(data)
+		job, ctx := head, headCtx
+		fromTail := false
+		for {
+			startedAt := time.Now()
+			var pixels *image.RGBA
+			var err error
+			thumbHit := false
+			if ctx.Err() == nil && thumbs != nil {
+				pixels = thumbs.Load(job.id, wishIconDecodeEdge)
+				thumbHit = pixels != nil
 			}
-			decodedAt = time.Now()
-			if err == nil && thumbs != nil {
-				_ = thumbs.Save(id, wishIconDecodeEdge, pixels)
+			loadedAt := time.Now()
+			decodedAt := loadedAt
+			if !thumbHit && ctx.Err() == nil {
+				var data []byte
+				data, err = source.Image(ctx, job.id)
+				loadedAt = time.Now()
+				if err == nil && ctx.Err() == nil {
+					pixels, err = decodeWishIcon(data)
+				}
+				decodedAt = time.Now()
+				if err == nil && thumbs != nil {
+					_ = thumbs.Save(job.id, wishIconDecodeEdge, pixels)
+				}
 			}
-		}
-		cancelled := ctx.Err() != nil
-		if cancelled {
-			pixels, err = nil, nil
-		}
-		if life.Err() != nil {
-			return
-		}
-		select {
-		case out <- wishIconResult{id: id, generation: generation, pixels: pixels, err: err, cancelled: cancelled, thumbHit: thumbHit, queuedAt: queuedAt, startedAt: startedAt, loadedAt: loadedAt, decodedAt: decodedAt}:
-			if wake != nil && life.Err() == nil {
-				wake()
+			cancelled := ctx.Err() != nil
+			if cancelled {
+				pixels, err = nil, nil
 			}
-		case <-life.Done():
+			if fromTail && tail != nil {
+				tail.finish(job.id)
+			} else {
+				headCancel()
+			}
+			if life.Err() != nil {
+				return
+			}
+			var nextJob wishIconJob
+			var nextCtx context.Context
+			var hasNext bool
+			if tail != nil && life.Err() == nil {
+				nextJob, nextCtx, hasNext = tail.next()
+			}
+			select {
+			case out <- wishIconResult{
+				id: job.id, generation: generation, pixels: pixels, err: err,
+				cancelled: cancelled, thumbHit: thumbHit, workerDone: !hasNext,
+				queuedAt: job.queuedAt, startedAt: startedAt, loadedAt: loadedAt, decodedAt: decodedAt,
+			}:
+				if wake != nil && life.Err() == nil {
+					wake()
+				}
+			case <-life.Done():
+				if hasNext {
+					tail.finish(nextJob.id)
+				}
+				return
+			}
+			if !hasNext {
+				return
+			}
+			job, ctx, fromTail = nextJob, nextCtx, true
 		}
 	}()
 }
@@ -289,6 +436,10 @@ func (b *wishIconMedia) cancelAll() {
 		if load.cancel != nil {
 			load.cancel()
 		}
+	}
+	if b.tail != nil {
+		b.tail.cancelAll()
+		b.tail = nil
 	}
 }
 
@@ -367,18 +518,20 @@ func (b *wishIconMedia) pin(id string) {
 func (b *wishIconMedia) remember(id string, bitmap *ui.Bitmap) {
 	if b.cache == nil {
 		b.cache = make(map[string]*ui.Bitmap)
-	}
-	for i, old := range b.recent {
-		if old == id {
-			b.recent = append(b.recent[:i], b.recent[i+1:]...)
-			break
-		}
+		b.lruNodes = make(map[string]*list.Element)
 	}
 	b.cache[id] = bitmap
-	b.recent = append(b.recent, id)
-	for len(b.recent) > wishIconCacheSize {
-		delete(b.cache, b.recent[0])
-		b.recent = b.recent[1:]
+	if node, ok := b.lruNodes[id]; ok {
+		b.lruList.MoveToBack(node)
+	} else {
+		b.lruNodes[id] = b.lruList.PushBack(id)
+	}
+	for b.lruList.Len() > wishIconCacheSize {
+		front := b.lruList.Front()
+		oldID := front.Value.(string)
+		b.lruList.Remove(front)
+		delete(b.lruNodes, oldID)
+		delete(b.cache, oldID)
 	}
 }
 
@@ -400,16 +553,120 @@ func decodeWishIcon(data []byte) (*image.RGBA, error) {
 		return nil, err
 	}
 	w, h := config.Width, config.Height
-	if w > wishIconDecodeEdge || h > wishIconDecodeEdge {
-		if w >= h {
-			h = max(1, h*wishIconDecodeEdge/w)
-			w = wishIconDecodeEdge
-		} else {
-			w = max(1, w*wishIconDecodeEdge/h)
-			h = wishIconDecodeEdge
+	if w <= wishIconDecodeEdge && h <= wishIconDecodeEdge {
+		if rgba, ok := picture.(*image.RGBA); ok && rgba.Bounds().Min == (image.Point{}) {
+			return rgba, nil
 		}
+		pixels := image.NewRGBA(image.Rect(0, 0, w, h))
+		draw.Copy(pixels, image.Point{}, picture, picture.Bounds(), draw.Src, nil)
+		return pixels, nil
 	}
-	pixels := image.NewRGBA(image.Rect(0, 0, w, h))
-	draw.CatmullRom.Scale(pixels, pixels.Bounds(), picture, picture.Bounds(), draw.Src, nil)
-	return pixels, nil
+	if w >= h {
+		h = max(1, h*wishIconDecodeEdge/w)
+		w = wishIconDecodeEdge
+	} else {
+		w = max(1, w*wishIconDecodeEdge/h)
+		h = wishIconDecodeEdge
+	}
+	return scaleWishIconToRGBA(picture, w, h), nil
+}
+
+func scaleWishIconToRGBA(src image.Image, dstW, dstH int) *image.RGBA {
+	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+	b := src.Bounds()
+	sw, sh := b.Dx(), b.Dy()
+	if sw <= 0 || sh <= 0 || dstW <= 0 || dstH <= 0 || dstW > wishIconDecodeEdge {
+		draw.BiLinear.Scale(dst, dst.Bounds(), src, b, draw.Src, nil)
+		return dst
+	}
+	var x0Buf, x1Buf [wishIconDecodeEdge]int
+	var wxBuf [wishIconDecodeEdge]uint32
+	x0s, x1s, wxs := x0Buf[:dstW], x1Buf[:dstW], wxBuf[:dstW]
+	maxX := int64(sw-1) << 16
+	for x := 0; x < dstW; x++ {
+		pos := ((int64(x)*2+1)*int64(sw)<<15)/int64(dstW) - (1 << 15)
+		if pos < 0 {
+			pos = 0
+		} else if pos > maxX {
+			pos = maxX
+		}
+		xi := int(pos >> 16)
+		x0s[x] = xi
+		if xi+1 < sw {
+			x1s[x] = xi + 1
+		} else {
+			x1s[x] = xi
+		}
+		wxs[x] = uint32((pos >> 8) & 0xff)
+	}
+	maxY := int64(sh-1) << 16
+	switch im := src.(type) {
+	case *image.RGBA:
+		sp, dp := im.Pix, dst.Pix
+		ss, ds := im.Stride, dst.Stride
+		for y := 0; y < dstH; y++ {
+			pos := ((int64(y)*2+1)*int64(sh)<<15)/int64(dstH) - (1 << 15)
+			if pos < 0 {
+				pos = 0
+			} else if pos > maxY {
+				pos = maxY
+			}
+			y0 := int(pos >> 16)
+			y1 := min(y0+1, sh-1)
+			wy := uint32((pos >> 8) & 0xff)
+			iy := 256 - wy
+			row0, row1, dRow := y0*ss, y1*ss, y*ds
+			for x := 0; x < dstW; x++ {
+				wx := wxs[x]
+				ix := 256 - wx
+				w00, w10, w01, w11 := ix*iy, wx*iy, ix*wy, wx*wy
+				i00, i10, i01, i11 := row0+x0s[x]*4, row0+x1s[x]*4, row1+x0s[x]*4, row1+x1s[x]*4
+				di := dRow + x*4
+				dp[di+0] = uint8((w00*uint32(sp[i00+0]) + w10*uint32(sp[i10+0]) + w01*uint32(sp[i01+0]) + w11*uint32(sp[i11+0]) + 32768) >> 16)
+				dp[di+1] = uint8((w00*uint32(sp[i00+1]) + w10*uint32(sp[i10+1]) + w01*uint32(sp[i01+1]) + w11*uint32(sp[i11+1]) + 32768) >> 16)
+				dp[di+2] = uint8((w00*uint32(sp[i00+2]) + w10*uint32(sp[i10+2]) + w01*uint32(sp[i01+2]) + w11*uint32(sp[i11+2]) + 32768) >> 16)
+				dp[di+3] = uint8((w00*uint32(sp[i00+3]) + w10*uint32(sp[i10+3]) + w01*uint32(sp[i01+3]) + w11*uint32(sp[i11+3]) + 32768) >> 16)
+			}
+		}
+		return dst
+	case *image.NRGBA:
+		sp, dp := im.Pix, dst.Pix
+		ss, ds := im.Stride, dst.Stride
+		for y := 0; y < dstH; y++ {
+			pos := ((int64(y)*2+1)*int64(sh)<<15)/int64(dstH) - (1 << 15)
+			if pos < 0 {
+				pos = 0
+			} else if pos > maxY {
+				pos = maxY
+			}
+			y0 := int(pos >> 16)
+			y1 := min(y0+1, sh-1)
+			wy := uint32((pos >> 8) & 0xff)
+			iy := 256 - wy
+			row0, row1, dRow := y0*ss, y1*ss, y*ds
+			for x := 0; x < dstW; x++ {
+				wx := wxs[x]
+				ix := 256 - wx
+				w00, w10, w01, w11 := ix*iy, wx*iy, ix*wy, wx*wy
+				i00, i10, i01, i11 := row0+x0s[x]*4, row0+x1s[x]*4, row1+x0s[x]*4, row1+x1s[x]*4
+				di := dRow + x*4
+				a00, a10, a01, a11 := uint32(sp[i00+3]), uint32(sp[i10+3]), uint32(sp[i01+3]), uint32(sp[i11+3])
+				if (a00 & a10 & a01 & a11) == 255 {
+					dp[di+0] = uint8((w00*uint32(sp[i00+0]) + w10*uint32(sp[i10+0]) + w01*uint32(sp[i01+0]) + w11*uint32(sp[i11+0]) + 32768) >> 16)
+					dp[di+1] = uint8((w00*uint32(sp[i00+1]) + w10*uint32(sp[i10+1]) + w01*uint32(sp[i01+1]) + w11*uint32(sp[i11+1]) + 32768) >> 16)
+					dp[di+2] = uint8((w00*uint32(sp[i00+2]) + w10*uint32(sp[i10+2]) + w01*uint32(sp[i01+2]) + w11*uint32(sp[i11+2]) + 32768) >> 16)
+					dp[di+3] = 255
+				} else {
+					p00, p10, p01, p11 := w00*a00, w10*a10, w01*a01, w11*a11
+					dp[di+0] = uint8((p00*uint32(sp[i00+0]) + p10*uint32(sp[i10+0]) + p01*uint32(sp[i01+0]) + p11*uint32(sp[i11+0]) + 32768*255) / (65536 * 255))
+					dp[di+1] = uint8((p00*uint32(sp[i00+1]) + p10*uint32(sp[i10+1]) + p01*uint32(sp[i01+1]) + p11*uint32(sp[i11+1]) + 32768*255) / (65536 * 255))
+					dp[di+2] = uint8((p00*uint32(sp[i00+2]) + p10*uint32(sp[i10+2]) + p01*uint32(sp[i01+2]) + p11*uint32(sp[i11+2]) + 32768*255) / (65536 * 255))
+					dp[di+3] = uint8((p00 + p10 + p01 + p11 + 32768) >> 16)
+				}
+			}
+		}
+		return dst
+	}
+	draw.BiLinear.Scale(dst, dst.Bounds(), src, b, draw.Src, nil)
+	return dst
 }

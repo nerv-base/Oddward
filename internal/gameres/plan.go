@@ -135,8 +135,13 @@ type actionCost struct {
 }
 
 type candidate struct {
-	target Target
-	cost   actionCost
+	target       Target
+	cost         actionCost
+	patchWorking int64
+	allBlobs     int64
+	fullCurrent  Object
+	fallbackFull Source
+	fallbackWhy  string
 }
 
 type actionChoice struct {
@@ -206,20 +211,119 @@ func BuildPlan(m *ResList, g *PatchGraph, local Local, caps Capabilities, avail 
 	// Try the compact actions, then restore preferred actions in manifest
 	// order wherever the exact whole-plan peak permits it. Shared blobs and
 	// the single rebuild slot can make a larger individual action cheaper.
+	//
+	// Precompute suffix patch state for compact choices so each toggle evaluates
+	// the exact whole-plan peak in O(1) amortized time instead of O(N).
+	n := len(choices)
 	for i, choice := range choices {
 		selected[i] = choice.compact
 	}
-	peak = peakAllocation(selected, local, blobs)
-	for i, choice := range choices {
-		if choice.compact.target.Action == choice.preferred.target.Action && choice.compact.target.Route == choice.preferred.target.Route {
-			continue
+	suffixFinal := make([]int64, n)
+	suffixPeak := make([]int64, n)
+	suffixHasPatch := make([]bool, n)
+	var sufFinal, sufPeak int64
+	var hasSuf bool
+	for i := n - 1; i >= 0; i-- {
+		suffixFinal[i] = sufFinal
+		suffixPeak[i] = sufPeak
+		suffixHasPatch[i] = hasSuf
+		c := choices[i].compact
+		if c.target.Action == ActionPatch {
+			w := c.patchWorking
+			if hasSuf {
+				sufPeak = max(w, c.target.Size+sufPeak)
+			} else {
+				sufPeak = w
+				hasSuf = true
+			}
+			sufFinal += c.target.Size
 		}
-		selected[i] = choice.preferred
-		updated := peakAllocation(selected, local, blobs)
-		if updated > space && updated >= peak {
-			selected[i] = choice.compact
-		} else {
-			peak = updated
+	}
+	blobCounts := make(map[Object]int, len(blobs))
+	var retained int64
+	addCandidateRetained := func(c candidate) {
+		if c.target.Action != ActionPatch {
+			retained += c.cost.peak
+			return
+		}
+		steps := c.target.Route.Steps
+		for k, step := range steps {
+			dup := false
+			for j := 0; j < k; j++ {
+				if steps[j].Blob == step.Blob {
+					dup = true
+					break
+				}
+			}
+			if dup || isCached(local, step.Blob) {
+				continue
+			}
+			if blobCounts[step.Blob] == 0 {
+				retained += step.Blob.Size
+			}
+			blobCounts[step.Blob]++
+		}
+	}
+	removeCandidateRetained := func(c candidate) {
+		if c.target.Action != ActionPatch {
+			retained -= c.cost.peak
+			return
+		}
+		steps := c.target.Route.Steps
+		for k, step := range steps {
+			dup := false
+			for j := 0; j < k; j++ {
+				if steps[j].Blob == step.Blob {
+					dup = true
+					break
+				}
+			}
+			if dup || isCached(local, step.Blob) {
+				continue
+			}
+			blobCounts[step.Blob]--
+			if blobCounts[step.Blob] == 0 {
+				retained -= step.Blob.Size
+			}
+		}
+	}
+	for _, c := range selected {
+		addCandidateRetained(c)
+	}
+	peak = retained + max(sufPeak, sufFinal)
+	var preFinal, prePeak int64
+	for i, choice := range choices {
+		if choice.compact.target.Action != choice.preferred.target.Action || choice.compact.target.Route != choice.preferred.target.Route {
+			removeCandidateRetained(choice.compact)
+			addCandidateRetained(choice.preferred)
+			cand := choice.preferred
+			var candFinal, candPeak int64
+			if cand.target.Action == ActionPatch {
+				candFinal = preFinal + cand.target.Size + suffixFinal[i]
+				candPeak = max(prePeak, preFinal+cand.patchWorking)
+				if suffixHasPatch[i] {
+					candPeak = max(candPeak, preFinal+cand.target.Size+suffixPeak[i])
+				}
+			} else {
+				candFinal = preFinal + suffixFinal[i]
+				candPeak = prePeak
+				if suffixHasPatch[i] {
+					candPeak = max(candPeak, preFinal+suffixPeak[i])
+				}
+			}
+			updated := retained + max(candPeak, candFinal)
+			if updated > space && updated >= peak {
+				removeCandidateRetained(choice.preferred)
+				addCandidateRetained(choice.compact)
+			} else {
+				selected[i] = choice.preferred
+				peak = updated
+			}
+		}
+		chosen := selected[i]
+		if chosen.target.Action == ActionPatch {
+			prePeak = max(prePeak, preFinal+chosen.patchWorking)
+			preFinal += chosen.target.Size
 		}
 	}
 	if peak > space {
@@ -271,7 +375,7 @@ func peakAllocation(selected []candidate, local Local, blobs map[Object]bool) in
 			continue
 		}
 		route := *c.target.Route
-		peakPatchBytes = max(peakPatchBytes, finalPatchBytes+patchWorkingBytes(route))
+		peakPatchBytes = max(peakPatchBytes, finalPatchBytes+c.patchWorking)
 		finalPatchBytes += c.target.Size
 		for _, step := range route.Steps {
 			if !blobs[step.Blob] && !isCached(local, step.Blob) {
@@ -284,16 +388,25 @@ func peakAllocation(selected []candidate, local Local, blobs map[Object]bool) in
 }
 
 func summarizePlan(selected []candidate, notes []string, local Local, avail AvailabilitySnapshot, peak int64) Plan {
-	p := Plan{PeakAllocBytes: peak, Notes: append([]string(nil), notes...)}
+	p := Plan{
+		Targets:        make([]Target, 0, len(selected)),
+		PeakAllocBytes: peak,
+		Notes:          append([]string(nil), notes...),
+	}
 	patchBlobs, downloadedCAS, noted := map[Object]bool{}, map[Object]bool{}, map[Object]bool{}
 	for _, chosen := range selected {
 		t, cost := chosen.target, chosen.cost
+		id := Object{MD5: t.MD5, Size: t.Size}
 		switch t.Action {
 		case ActionReuseInstalled:
+			t.Reason = "ReuseInstalled " + id.String() + ": verified installed file equals target"
 			p.ReusedBytes += t.Size
 		case ActionInstallCached:
+			t.Reason = "InstallCached " + id.String() + ": stage verified cached bytes"
 			p.CachedBytes += t.Size
 		case ActionFull:
+			t.Reason = fmt.Sprintf("Full: current=%s target=%s source=%s download=%d peak=%d estimate=%.3fs",
+				chosen.fullCurrent, id, t.Full, cost.network, cost.peak, cost.seconds)
 			p.FullBytes += t.Size
 			if t.Full.Kind == SourcePakRange {
 				p.DownloadBytes += cost.network
@@ -304,6 +417,19 @@ func summarizePlan(selected []candidate, notes []string, local Local, avail Avai
 			p.noteUnknown(t.Full.Object, avail, noted)
 		case ActionPatch:
 			t.Route.cloneBlocks()
+			var chain strings.Builder
+			for idx, step := range t.Route.Steps {
+				if idx > 0 {
+					chain.WriteString(", ")
+				}
+				chain.WriteString(step.Old.String())
+				chain.WriteString(" -> ")
+				chain.WriteString(step.New.String())
+				chain.WriteString(" via ")
+				chain.WriteString(step.Blob.String())
+			}
+			t.Reason = fmt.Sprintf("Patch: current=%s target=%s steps=[%s] patch=%d full=%d cached=%d old-read=%d rebuild=%d peak=%d estimate=%.3fs fallback=Full %s (%s)",
+				t.Current, id, chain.String(), cost.network, t.Size, chosen.allBlobs-cost.network, cost.reads, cost.rebuild, cost.peak, cost.seconds, chosen.fallbackFull, chosen.fallbackWhy)
 			p.FullBytes += t.Size
 			p.OldReadBytes += cost.reads
 			p.RebuildBytes += cost.rebuild
@@ -329,9 +455,13 @@ func plannedResources(m *ResList) ([]planResource, int64, error) {
 	if m == nil || m.Tag != "baseTag" {
 		return nil, 0, fmt.Errorf("%w: baseTag resource list required", ErrNoViableAction)
 	}
-	var resources []planResource
+	capHint := len(m.Files)
+	for _, p := range m.Packages {
+		capHint += len(p.Entries)
+	}
+	resources := make([]planResource, 0, capHint)
 	var total int64
-	seen := make(targetSet)
+	seen := make(targetSet, capHint)
 	add := func(path string, id Object, source Source) error {
 		original := path
 		path, err := NormalizePath(path)
@@ -386,13 +516,11 @@ func chooseResource(r planResource, checkHash string, g *PatchGraph, local Local
 	}
 	if trusted && current == r.id {
 		t.Action = ActionReuseInstalled
-		t.Reason = fmt.Sprintf("ReuseInstalled %s: verified installed file equals target", r.id)
 		c := candidate{target: t}
 		return actionChoice{preferred: c, compact: c}, nil
 	}
 	if isCached(local, r.id) {
 		t.Action = ActionInstallCached
-		t.Reason = fmt.Sprintf("InstallCached %s: stage verified cached bytes", r.id)
 		c := candidate{target: t}
 		return actionChoice{preferred: c, compact: c}, nil
 	}
@@ -466,8 +594,7 @@ func fullCandidate(t Target, r planResource, current Object, avail AvailabilityS
 	}
 	c := actionCost{network: r.id.Size, peak: r.id.Size}
 	c.seconds = estimateSeconds(c.network, r.id.Size, r.id.Size, b)
-	t.Reason = fmt.Sprintf("Full: current=%s target=%s source=%s download=%d peak=%d estimate=%.3fs", current, r.id, t.Full, c.network, c.peak, c.seconds)
-	return candidate{t, c}
+	return candidate{target: t, cost: c, fullCurrent: current}
 }
 
 func patchCandidate(t Target, r planResource, route Route, full Target, fullGone bool, b BudgetInput) candidate {
@@ -480,23 +607,25 @@ func patchCandidate(t Target, r planResource, route Route, full Target, fullGone
 	if full.Fallback != nil {
 		t.Fallback.Alternate = full.Fallback.Full
 	}
-	c := actionCost{network: route.PatchBytes, peak: route.PatchBytes + patchWorkingBytes(route)}
-	var chain []string
+	working := patchWorkingBytes(route)
+	c := actionCost{network: route.PatchBytes, peak: route.PatchBytes + working}
 	var allBlobs int64
-	seen := make(map[Object]bool)
-	for _, step := range route.Steps {
+	for i, step := range route.Steps {
 		c.reads += step.Old.Size
 		c.rebuild += step.New.Size
-		if !seen[step.Blob] {
-			allBlobs += step.Blob.Size
-			seen[step.Blob] = true
+		dup := false
+		for j := 0; j < i; j++ {
+			if route.Steps[j].Blob == step.Blob {
+				dup = true
+				break
+			}
 		}
-		chain = append(chain, fmt.Sprintf("%s -> %s via %s", step.Old, step.New, step.Blob))
+		if !dup {
+			allBlobs += step.Blob.Size
+		}
 	}
 	c.seconds = estimateSeconds(c.network, c.reads+c.rebuild, r.id.Size, b)
-	t.Reason = fmt.Sprintf("Patch: current=%s target=%s steps=[%s] patch=%d full=%d cached=%d old-read=%d rebuild=%d peak=%d estimate=%.3fs fallback=Full %s (%s)",
-		t.Current, r.id, strings.Join(chain, ", "), c.network, r.id.Size, allBlobs-c.network, c.reads, c.rebuild, c.peak, c.seconds, full.Full, reason)
-	return candidate{t, c}
+	return candidate{target: t, cost: c, patchWorking: working, allBlobs: allBlobs, fallbackFull: full.Full, fallbackWhy: reason}
 }
 
 // The original installed file is already accounted for in free space. Later

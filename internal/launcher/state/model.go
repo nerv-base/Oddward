@@ -370,6 +370,29 @@ func Reduce(m Model, e Event) (Model, []Effect) {
 	if m.Closed {
 		return m, nil
 	}
+	// Fast path for high-frequency pointer/bar events so they don't copy the
+	// multi-KB Model struct through nine unrelated sub-reducers on every tick.
+	if e.Kind == MediaBarActivity {
+		if m.Overlay != NoOverlay || m.Page == LauncherSettings {
+			return m, nil
+		}
+		occupied := e.Enabled || e.Focused
+		if m.Bar == MediaBarDismissed {
+			if !occupied {
+				m.Bar = MediaBarHidden
+			}
+		} else if occupied {
+			m.Bar = MediaBarVisible
+			m.BarDeadline = time.Time{}
+		} else if m.Bar == MediaBarVisible {
+			m.Bar = MediaBarLeaving
+			m.BarDeadline = e.Now.Add(600 * time.Millisecond)
+		} else if m.Bar == MediaBarLeaving && !e.Now.Before(m.BarDeadline) {
+			m.Bar = MediaBarHidden
+			m.BarDeadline = time.Time{}
+		}
+		return m, nil
+	}
 	if next, effects, handled := reduceDownload(m, e); handled {
 		return next, effects
 	}

@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,9 +28,6 @@ const maxIconBytes = 1 << 20
 // Options bounds their size. Unindexed files on disk are outside both budgets.
 const defaultMaxEntries = 4096
 
-var avatarID = regexp.MustCompile(`^[0-9]{1,10}$`)
-var forkID = regexp.MustCompile(`^fork_[a-z0-9_]{1,48}$`)
-
 // Key is a validated icon identity. Kind is "avatar" or "fork".
 type Key struct {
 	Kind string
@@ -44,12 +40,41 @@ var ErrUnknownItem = errors.New("gamemedia: unknown item")
 // ErrNotFound means the CDN returned 404, including a cached 404.
 var ErrNotFound = errors.New("gamemedia: icon not found")
 
+func isAvatarID(s string) bool {
+	if len(s) == 0 || len(s) > 10 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isForkID(s string) bool {
+	if !strings.HasPrefix(s, "fork_") {
+		return false
+	}
+	rest := s[len("fork_"):]
+	if len(rest) == 0 || len(rest) > 48 {
+		return false
+	}
+	for i := 0; i < len(rest); i++ {
+		c := rest[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
 // KeyFor classifies an ID without making a request or accepting URL syntax.
 func KeyFor(itemID string) (Key, error) {
 	switch {
-	case avatarID.MatchString(itemID):
+	case isAvatarID(itemID):
 		return Key{Kind: "avatar", ID: itemID}, nil
-	case forkID.MatchString(itemID):
+	case isForkID(itemID):
 		return Key{Kind: "fork", ID: itemID}, nil
 	}
 	return Key{}, fmt.Errorf("%w: unsupported item ID", ErrUnknownItem)

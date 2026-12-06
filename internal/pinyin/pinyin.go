@@ -37,12 +37,17 @@ func Mandarin(r rune) string {
 // character with its reading. Punctuation and other scripts are dropped.
 func Key(s string) string {
 	var b strings.Builder
-	for _, r := range strings.ToLower(s) {
+	b.Grow(len(s))
+	for _, r := range s {
 		switch {
-		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
-			b.WriteRune(r)
-		case Mandarin(r) != "":
-			b.WriteString(Mandarin(r))
+		case r >= 'A' && r <= 'Z':
+			b.WriteByte(byte(r + ('a' - 'A')))
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
+			b.WriteByte(byte(r))
+		default:
+			if m := Mandarin(r); m != "" {
+				b.WriteString(m)
+			}
 		}
 	}
 	return b.String()

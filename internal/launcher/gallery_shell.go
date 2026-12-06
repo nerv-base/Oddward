@@ -107,16 +107,29 @@ type galleryResult struct {
 	export   GalleryExportSummary
 	album    GalleryAlbum
 	bgImage  image.Image
+	bgTone   ui.Color
 	count    int
 	dedup    bool
 	path     string
 	err      error
 }
 
+type galleryPreparedMeta struct {
+	id           int64
+	label        string
+	tileKey      string
+	imgKey       string
+	durationText string
+}
+
 // galleryRuntime holds all non-comparable UI-thread gallery projections,
 // virtual list state, selection set, bitmap cache and bounded async channels.
 type galleryRuntime struct {
 	assets        []GalleryAsset
+	assetIndex    map[int64]int
+	assetIndexRev uint64
+	assetMeta     []galleryPreparedMeta
+	assetMetaRev  uint64
 	uids          []string
 	hasUnknownUID bool
 	sources       []GallerySource
@@ -143,6 +156,7 @@ type galleryRuntime struct {
 
 	out         chan galleryResult
 	watchNotify chan bool
+	loadCancel  context.CancelFunc
 	scanCancel  context.CancelFunc
 	watching    bool
 	watchRoot   string
@@ -162,6 +176,10 @@ func (s *Shell) initGallery() {
 
 func (s *Shell) disposeGallery() {
 	s.closeGalleryVideo()
+	if s.gallery.loadCancel != nil {
+		s.gallery.loadCancel()
+		s.gallery.loadCancel = nil
+	}
 	if s.gallery.scanCancel != nil {
 		s.gallery.scanCancel()
 		s.gallery.scanCancel = nil
@@ -173,20 +191,66 @@ func (s *Shell) disposeGallery() {
 	s.gallery.images.releaseAllBitmaps()
 }
 
-func (s *Shell) galleryAssetByID(id int64) (GalleryAsset, bool) {
-	for _, a := range s.gallery.assets {
-		if a.ID == id {
-			return a, true
+func (s *Shell) ensureGalleryAssetIndex() {
+	if s.gallery.assetIndex != nil && s.gallery.assetIndexRev == s.gallery.rowsRev && len(s.gallery.assetIndex) == len(s.gallery.assets) {
+		return
+	}
+	idx := make(map[int64]int, len(s.gallery.assets))
+	for i, a := range s.gallery.assets {
+		idx[a.ID] = i
+	}
+	s.gallery.assetIndex = idx
+	s.gallery.assetIndexRev = s.gallery.rowsRev
+}
+
+func (s *Shell) galleryPreparedAssetMeta(idx int, asset GalleryAsset) galleryPreparedMeta {
+	if s.gallery.assetMetaRev != s.gallery.rowsRev || len(s.gallery.assetMeta) != len(s.gallery.assets) {
+		s.gallery.assetMeta = make([]galleryPreparedMeta, len(s.gallery.assets))
+		s.gallery.assetMetaRev = s.gallery.rowsRev
+	}
+	if idx >= 0 && idx < len(s.gallery.assetMeta) {
+		m := &s.gallery.assetMeta[idx]
+		if m.id == asset.ID && m.tileKey != "" {
+			return *m
 		}
+		dur := "视频"
+		if asset.IsVideo() && asset.DurationMS > 0 {
+			dur = formatGalleryDuration(asset.DurationMS)
+		}
+		*m = galleryPreparedMeta{
+			id:           asset.ID,
+			label:        galleryAssetAccessibleLabel(asset),
+			tileKey:      fmt.Sprintf("gallery-canvas-tile-%d", asset.ID),
+			imgKey:       fmt.Sprintf("gallery-cimg-%d", asset.ID),
+			durationText: dur,
+		}
+		return *m
+	}
+	dur := "视频"
+	if asset.IsVideo() && asset.DurationMS > 0 {
+		dur = formatGalleryDuration(asset.DurationMS)
+	}
+	return galleryPreparedMeta{
+		id:           asset.ID,
+		label:        galleryAssetAccessibleLabel(asset),
+		tileKey:      fmt.Sprintf("gallery-canvas-tile-%d", asset.ID),
+		imgKey:       fmt.Sprintf("gallery-cimg-%d", asset.ID),
+		durationText: dur,
+	}
+}
+
+func (s *Shell) galleryAssetByID(id int64) (GalleryAsset, bool) {
+	s.ensureGalleryAssetIndex()
+	if i, ok := s.gallery.assetIndex[id]; ok && i >= 0 && i < len(s.gallery.assets) && s.gallery.assets[i].ID == id {
+		return s.gallery.assets[i], true
 	}
 	return GalleryAsset{}, false
 }
 
 func (s *Shell) galleryAssetIndex(id int64) int {
-	for i, a := range s.gallery.assets {
-		if a.ID == id {
-			return i
-		}
+	s.ensureGalleryAssetIndex()
+	if i, ok := s.gallery.assetIndex[id]; ok && i >= 0 && i < len(s.gallery.assets) && s.gallery.assets[i].ID == id {
+		return i
 	}
 	return -1
 }
@@ -372,7 +436,14 @@ func (s *Shell) applyGalleryEffect(f state.Effect) bool {
 
 	// Async effects run off the UI thread and report through s.gallery.out.
 	backend, ctx, out, wake := s.GalleryBackend, s.ctx, s.gallery.out, s.RequestFrame
-	if f.Kind == state.EffectGalleryScan || f.Kind == state.EffectGalleryRebuildIndex {
+	if f.Kind == state.EffectGalleryLoad {
+		if s.gallery.loadCancel != nil {
+			s.gallery.loadCancel()
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(s.ctx)
+		s.gallery.loadCancel = cancel
+	} else if f.Kind == state.EffectGalleryScan || f.Kind == state.EffectGalleryRebuildIndex {
 		if s.gallery.scanCancel != nil {
 			s.gallery.scanCancel()
 		}
@@ -528,6 +599,11 @@ func (s *Shell) applyGalleryEffect(f state.Effect) bool {
 				res.err = backend.RemoveTagFromAsset(ctx, f.Gallery.AssetID, f.Gallery.Name)
 			case state.EffectGallerySetCustomBackground:
 				res.bgImage, res.err = backend.SetCustomBackground(ctx, targetAsset)
+				if res.err == nil && res.bgImage != nil {
+					if tone, ok := ArtAccent(res.bgImage); ok {
+						res.bgTone = tone
+					}
+				}
 			case state.EffectGalleryClearCustomBackground:
 				res.err = backend.ClearCustomBackground(ctx)
 			}
@@ -890,7 +966,7 @@ func (s *Shell) handleGalleryResult(r galleryResult) {
 		s.Dispatch(state.Event{Kind: state.GalleryActionCompleted, Token: f.Token, Message: fmt.Sprintf("已移除标签 #%s", f.Gallery.Name), Enabled: true})
 
 	case state.EffectGallerySetCustomBackground:
-		s.applyCustomStaticBackground(r.bgImage)
+		s.applyCustomStaticBackgroundWithTone(r.bgImage, r.bgTone)
 		s.Dispatch(state.Event{Kind: state.GalleryActionCompleted, Token: f.Token, Message: "已设为 Oddward 自定义静态背景（可在启动器设置 → 外观中恢复官方背景）"})
 
 	case state.EffectGalleryClearCustomBackground:

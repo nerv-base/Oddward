@@ -350,7 +350,7 @@ func (s *Shell) aboutPanel(c *ui.Context) {
 		ui.Row(c.Key("about-identity")).FillWidth().Gap(16).AlignItems(ui.Center).Children(func() {
 			ui.Box(c).Size(64, 64).Radius(20).Justify(ui.Center).AlignItems(ui.Center).
 				Background(ui.RGBA(255, 255, 255, .07)).Border(1, ui.RGBA(255, 255, 255, .14)).Children(func() {
-				ui.Icon(c, brandSymbol).Size(launcherSettingsMarkSize, launcherSettingsMarkSize).TextColor(paper).Label("Oddward 标志")
+				ui.Icon(c, brandSymbol()).Size(launcherSettingsMarkSize, launcherSettingsMarkSize).TextColor(paper).Label("Oddward 标志")
 			})
 			ui.Column(c).Grow(1).Gap(4).Children(func() {
 				ui.Text(c, "Oddward").Font(monoFont).FontSize(26).FontWeight(700)

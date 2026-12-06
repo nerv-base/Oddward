@@ -7,7 +7,6 @@ import (
 	"math"
 	"strings"
 
-	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/nerv-base/Oddward/internal/launcher/state"
@@ -63,18 +62,37 @@ func (s *Shell) galleryPage(c *ui.Context) {
 		}
 	}
 
-	surface := canvas(c, "gallery-surface").Draw(func(p *ui.Painter, _ ui.Rect) {
+	// When the fullscreen viewer covers the viewport (96% opaque), skip building
+	// and blurring the hidden gallery wall, floating chrome, and header blurs.
+	if g.ViewerOpen {
+		s.galleryViewerOverlay(c)
+		s.galleryAlbumModalOverlay(c)
+		s.galleryTagModalOverlay(c)
+		s.gallerySettingsOverlay(c)
+		s.galleryDeleteArchiveConfirm(c)
+		s.galleryBatchDeleteArchiveConfirm(c)
+		return
+	}
+
+	var surface ui.Element
+	if opaque {
+		surface = canvas(c, "gallery-surface").Background(s.theme.Surface)
+	} else if isCanvas && len(s.gallery.assets) > 0 {
+		// In infinite canvas mode the opaque photo wall fills the viewport
+		// edge-to-edge, so skip the occluded full-window Gaussian blur.
+		surface = canvas(c, "gallery-surface").Background(ui.RGBA(10, 12, 18, 1))
+	} else {
+		surface = s.pageSurface(c, "gallery-surface", ui.RGBA(8, 11, 20, .58))
+	}
+	surface.Draw(func(p *ui.Painter, _ ui.Rect) {
 		if sc := p.Scale(); sc > 0 {
 			s.gallery.dpiScale = sc
 		}
 	})
-	if opaque {
-		surface.Background(s.theme.Surface)
-	} else {
-		surface.Material(frostedSurface{Tint: ui.RGBA(8, 11, 20, .58), Radius: 28})
-	}
 	surface.Children(func() {
-		s.pageAura(c)
+		if !isCanvas || len(s.gallery.assets) == 0 {
+			s.pageAura(c)
+		}
 
 		gridTop := galleryGridTop
 		if g.Notice != "" {
@@ -83,7 +101,8 @@ func (s *Shell) galleryPage(c *ui.Context) {
 		gridBottom := galleryBottomInset + galleryStatusBarHeight + 12
 
 		// Main body: painted BEFORE floating chrome in infinite canvas mode so
-		// works glide edge-to-edge underneath the progressive-blur header veil.
+		// works glide edge-to-edge underneath the top atmospheric fade and
+		// floating Liquid Glass studio pills.
 		switch {
 		case g.Phase == state.GalleryFailed && len(s.gallery.assets) == 0:
 			s.galleryEmptyCard(c, gridTop, "无法读取相册索引", g.Error, true)
@@ -98,13 +117,11 @@ func (s *Shell) galleryPage(c *ui.Context) {
 		case isCanvas:
 			s.galleryInfiniteCanvas(c, surfaceW, surfaceH, opaque, toneText)
 			if !opaque {
-				ui.Box(c).Absolute().Left(0).Right(0).Top(0).Height(180).PassThrough().
-					Material(glass.Blur{Radius: 10, Mask: &ui.LinearGradient{From: ui.RGB(0, 0, 0), To: ui.Transparent, Angle: 180}})
 				ui.Box(c).Absolute().Left(0).Right(0).Top(0).Height(188).PassThrough().LinearGradient(ui.LinearGradient{
 					Angle: 180,
 					Stops: []ui.GradientStop{
-						{Color: ui.RGBA(8, 10, 16, .84), At: 0},
-						{Color: ui.RGBA(8, 10, 16, .52), At: .68},
+						{Color: ui.RGBA(8, 10, 16, .88), At: 0},
+						{Color: ui.RGBA(8, 10, 16, .56), At: .68},
 						{Color: ui.Transparent, At: 1},
 					},
 				})

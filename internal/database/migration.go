@@ -92,60 +92,60 @@ func loadMigrations() ([]migration, error) {
 }
 
 // migrate brings the file from current to the version this build writes.
-func (db *DB) migrate(ctx context.Context, current int) error {
+func (db *DB) migrate(ctx context.Context, current int) (bool, error) {
 	migrations, err := loadOnce()
 	if err != nil {
-		return err
+		return false, err
 	}
 	latest := migrations[len(migrations)-1].version
 	if current > latest {
-		return fmt.Errorf("%w: file is version %d, this build writes %d; keep the launcher that upgraded it", ErrFutureSchema, current, latest)
+		return false, fmt.Errorf("%w: file is version %d, this build writes %d; keep the launcher that upgraded it", ErrFutureSchema, current, latest)
 	}
 	var pending []migration
 	applied := make(map[int]string, current)
 	if current > 0 {
 		rows, err := db.write.QueryContext(ctx, "SELECT version, checksum FROM schema_migrations ORDER BY version")
 		if err != nil {
-			return classify(err, "read applied migrations")
+			return false, classify(err, "read applied migrations")
 		}
 		for rows.Next() {
 			var version int
 			var checksum string
 			if err := rows.Scan(&version, &checksum); err != nil {
 				rows.Close()
-				return classify(err, "read applied migrations")
+				return false, classify(err, "read applied migrations")
 			}
 			applied[version] = checksum
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close()
-			return classify(err, "read applied migrations")
+			return false, classify(err, "read applied migrations")
 		}
 		rows.Close()
 	}
 	for _, m := range migrations {
 		if m.version <= current {
 			if got, ok := applied[m.version]; !ok || got != m.checksum {
-				return fmt.Errorf("%w: migration %d does not match the recorded checksum", ErrCorrupt, m.version)
+				return false, fmt.Errorf("%w: migration %d does not match the recorded checksum", ErrCorrupt, m.version)
 			}
 			continue
 		}
 		pending = append(pending, m)
 	}
 	if len(pending) == 0 {
-		return nil
+		return false, nil
 	}
 	if current > 0 {
 		if err := db.backupBeforeMigration(ctx, current); err != nil {
-			return err
+			return false, err
 		}
 	}
 	for _, m := range pending {
 		if err := db.applyMigration(ctx, m); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return nil
+	return true, nil
 }
 
 // applyMigration executes one migration and records it atomically.

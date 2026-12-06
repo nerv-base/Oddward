@@ -28,12 +28,19 @@ type Stats struct {
 // Statistics computes each pool directly from records. Raw upstream values
 // come only from the latest snapshot, with deterministic equal-time selection.
 func Statistics(a Archive) Stats {
-	out := Stats{Pools: map[Pool]PoolStatistics{Limited: {}, Permanent: {}, Weapon: {}}}
+	var lim, perm, weap PoolStatistics
 	for _, r := range a.Records {
-		if ValidatePool(r.Pool) != nil {
+		var p *PoolStatistics
+		switch r.Pool {
+		case Limited:
+			p = &lim
+		case Permanent:
+			p = &perm
+		case Weapon:
+			p = &weap
+		default:
 			continue
 		}
-		p := out.Pools[r.Pool]
 		p.SCount++
 		at := utcMillis(r.At)
 		if p.Earliest.IsZero() || at.Before(p.Earliest) {
@@ -53,17 +60,21 @@ func Statistics(a Archive) Stats {
 				p.MaxPity = r.Pity
 			}
 		}
-		out.Pools[r.Pool] = p
 	}
-	for pool, p := range out.Pools {
+	finish := func(p *PoolStatistics) {
 		if valid := p.SCount - p.Anomalous; valid > 0 {
 			p.AveragePity = float64(p.SumPity) / float64(valid)
 		}
-		out.Pools[pool] = p
 	}
-	if metas, err := normalizeMetas(a.Snapshots); err == nil && len(metas) > 0 {
-		m := metas[0]
-		out.Tajiduo = &m
+	finish(&lim)
+	finish(&perm)
+	finish(&weap)
+	out := Stats{Pools: map[Pool]PoolStatistics{Limited: lim, Permanent: perm, Weapon: weap}}
+	if len(a.Snapshots) > 0 {
+		if metas, err := normalizeMetas(a.Snapshots); err == nil && len(metas) > 0 {
+			m := metas[0]
+			out.Tajiduo = &m
+		}
 	}
 	return out
 }

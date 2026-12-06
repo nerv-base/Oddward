@@ -142,7 +142,6 @@ func checkLocalPath(ctx context.Context, path string, wantDir bool, allowMissing
 	if kind != windows.DRIVE_FIXED && kind != windows.DRIVE_REMOVABLE {
 		return "", fmt.Errorf("%w: requires a local fixed or removable volume", ErrUnsafePath)
 	}
-	current := root
 	rest := strings.TrimPrefix(clean, root)
 	if rest == "" {
 		if !wantDir {
@@ -150,45 +149,70 @@ func checkLocalPath(ctx context.Context, path string, wantDir bool, allowMissing
 		}
 		return clean, nil
 	}
-	parts := strings.Split(rest, `\`)
-	for i, part := range parts {
-		if err := ctx.Err(); err != nil {
-			return "", err
+	pos := 0
+	for {
+		end := strings.IndexByte(rest[pos:], '\\')
+		var next int
+		var isLeaf bool
+		if end < 0 {
+			next = len(rest)
+			isLeaf = true
+		} else {
+			next = pos + end
 		}
-		if part == "" {
-			continue
-		}
-		current = filepath.Join(current, part)
-		info, err := os.Lstat(current)
-		if errors.Is(err, os.ErrNotExist) {
-			if allowMissing {
-				return clean, nil
+		part := rest[pos:next]
+		if part != "" {
+			if err := ctx.Err(); err != nil {
+				return "", err
 			}
-			return "", err
+			current := clean[:len(root)+next]
+			isDirStep := !isLeaf || wantDir
+			if isDirStep {
+				// Single zero-handle syscall checks existence, directory bit,
+				// and reparse/junction bit on every ancestor directory.
+				wp, werr := windows.UTF16PtrFromString(current)
+				if werr != nil {
+					return "", werr
+				}
+				attrs, aerr := windows.GetFileAttributes(wp)
+				if aerr != nil {
+					if errors.Is(aerr, windows.ERROR_FILE_NOT_FOUND) || errors.Is(aerr, windows.ERROR_PATH_NOT_FOUND) {
+						if allowMissing {
+							return clean, nil
+						}
+						return "", &os.PathError{Op: "lstat", Path: current, Err: os.ErrNotExist}
+					}
+					return "", aerr
+				}
+				if attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+					return "", fmt.Errorf("%w: reparse point or junction rejected", ErrUnsafePath)
+				}
+				if attrs&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
+					return "", fmt.Errorf("%w: ancestor must be a directory", ErrUnsafePath)
+				}
+			} else {
+				attrs, aerr := inspectHandleAttributes(current, false)
+				if aerr != nil {
+					if errors.Is(aerr, windows.ERROR_FILE_NOT_FOUND) || errors.Is(aerr, windows.ERROR_PATH_NOT_FOUND) {
+						if allowMissing {
+							return clean, nil
+						}
+						return "", &os.PathError{Op: "lstat", Path: current, Err: os.ErrNotExist}
+					}
+					return "", aerr
+				}
+				if attrs.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+					return "", fmt.Errorf("%w: reparse point or junction rejected", ErrUnsafePath)
+				}
+				if attrs.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0 {
+					return "", fmt.Errorf("%w: expected regular file", ErrUnsafePath)
+				}
+			}
 		}
-		if err != nil {
-			return "", err
+		if isLeaf {
+			break
 		}
-		if info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
-			return "", fmt.Errorf("%w: symlink or irregular entry rejected", ErrUnsafePath)
-		}
-		isDirStep := i != len(parts)-1 || wantDir
-		if isDirStep && !info.IsDir() {
-			return "", fmt.Errorf("%w: ancestor must be a directory", ErrUnsafePath)
-		}
-		if !isDirStep && !info.Mode().IsRegular() {
-			return "", fmt.Errorf("%w: target must be a regular file", ErrUnsafePath)
-		}
-		attrs, err := inspectHandleAttributes(current, isDirStep)
-		if err != nil {
-			return "", err
-		}
-		if attrs.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-			return "", fmt.Errorf("%w: reparse point or junction rejected", ErrUnsafePath)
-		}
-		if !isDirStep && attrs.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0 {
-			return "", fmt.Errorf("%w: expected regular file", ErrUnsafePath)
-		}
+		pos = next + 1
 	}
 	return clean, nil
 }
@@ -332,10 +356,28 @@ func replaceFile(stage, destination string) error {
 	return windows.MoveFileEx(from, to, windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH)
 }
 
+// replaceFileNoFlush atomically replaces a regenerable cache file without
+// forcing a synchronous disk write-through barrier on every thumbnail.
+func replaceFileNoFlush(stage, destination string) error {
+	from, err := windows.UTF16PtrFromString(stage)
+	if err != nil {
+		return err
+	}
+	to, err := windows.UTF16PtrFromString(destination)
+	if err != nil {
+		return err
+	}
+	return windows.MoveFileEx(from, to, windows.MOVEFILE_REPLACE_EXISTING)
+}
+
 func isDirReparse(path string) (bool, error) {
-	info, err := inspectHandleAttributes(path, true)
+	wp, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return false, err
 	}
-	return info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0, nil
+	attrs, err := windows.GetFileAttributes(wp)
+	if err != nil {
+		return false, err
+	}
+	return attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0, nil
 }

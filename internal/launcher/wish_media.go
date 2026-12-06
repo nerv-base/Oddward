@@ -7,10 +7,43 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"time"
+
+	"github.com/egoist/mygo/ui"
 
 	"github.com/nerv-base/Oddward/internal/gacha"
 	"github.com/nerv-base/Oddward/internal/launcher/state"
 )
+
+type wishPreparedRow struct {
+	index    int
+	itemID   string
+	name     string
+	known    bool
+	initial  string
+	pityText string
+	label    string
+	featured bool
+	band     gacha.PityBand
+	barFill  ui.Color
+	barPct   float32
+	isArc    bool
+	rowKey   string
+	iconKey  string
+	btnKey   string
+	barKey   string
+}
+
+type wishPoolCache struct {
+	roleID     string
+	count      int
+	firstRec   gacha.Record
+	lastRec    gacha.Record
+	catalogLen int
+	loc        *time.Location
+	pools      [3][]wishPreparedRow
+	lists      [3]ui.ListState
+}
 
 // wishArchives and all its contained slices/maps belong only to the UI thread.
 // Workers transfer ownership through out and never read this projection.
@@ -21,6 +54,7 @@ type wishArchives struct {
 	stats   gacha.Stats
 	catalog gacha.Catalog
 	out     chan wishArchiveResult
+	view    wishPoolCache
 }
 
 type wishArchiveResult struct {

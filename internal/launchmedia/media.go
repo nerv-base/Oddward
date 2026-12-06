@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	xdraw "golang.org/x/image/draw"
@@ -53,9 +54,18 @@ var (
 	assetPath    = regexp.MustCompile(`^/ResFilesM/[0-9]+/bgimgs/(bg\.mp4|bg_0\.(png|jpe?g))$`)
 )
 
+type cachedFileDigest struct {
+	size    int64
+	modTime int64
+	md5Hex  string
+}
+
 type Client struct {
 	dir  string
 	http *http.Client
+
+	mu       sync.Mutex
+	videoMD5 cachedFileDigest
 }
 
 func New(dir string, transport http.RoundTripper) *Client {
@@ -96,33 +106,55 @@ type ArtworkUpdate struct {
 	PosterChanged bool
 }
 
+// CachedPoster decodes only the cached poster image (preferring the small
+// preview JPEG) so the window can paint its key art and accent before reading
+// the multi-tens-of-MiB background video.
+func (c *Client) CachedPoster() (image.Image, error) {
+	if data := readCache(filepath.Join(c.dir, previewName), maxPreview); data != nil {
+		if poster, err := decodePreview(data); err == nil {
+			return toFastRGBA(poster), nil
+		}
+	}
+	if data := readCache(filepath.Join(c.dir, posterName), maxPoster); data != nil {
+		poster, err := decodePoster(data)
+		if err != nil {
+			return nil, fmt.Errorf("launcher media: cached poster: %w", err)
+		}
+		return toFastRGBA(poster), nil
+	}
+	return nil, nil
+}
+
+// CachedVideo reads the cached background video and remembers its MD5 digest
+// for the current file stamp so Refresh does not re-read tens of MiB moments
+// later.
+func (c *Client) CachedVideo() []byte {
+	videoPath := filepath.Join(c.dir, videoName)
+	data, info := readCacheWithInfo(videoPath, maxVideo)
+	if data != nil && isMP4(data) {
+		sum := md5.Sum(data)
+		c.mu.Lock()
+		c.videoMD5 = cachedFileDigest{
+			size:    info.Size(),
+			modTime: info.ModTime().UnixNano(),
+			md5Hex:  hex.EncodeToString(sum[:]),
+		}
+		c.mu.Unlock()
+		removeLegacyVideos(c.dir)
+		return data
+	}
+	return promoteLegacyVideo(c.dir, videoPath)
+}
+
 // Cached reads the last verified files. A corrupted still is reported without
 // hiding a usable video; an unreadable video is treated as absent. The small
 // preview is preferred so a 4K poster does not decode on every launch.
 func (c *Client) Cached() (CachedArtwork, error) {
 	var cached CachedArtwork
-	videoPath := filepath.Join(c.dir, videoName)
-	if data := readCache(videoPath, maxVideo); data != nil && isMP4(data) {
-		cached.Video = data
-		removeLegacyVideos(c.dir)
-	} else {
-		cached.Video = promoteLegacyVideo(c.dir, videoPath)
-	}
-	if data := readCache(filepath.Join(c.dir, previewName), maxPreview); data != nil {
-		if poster, err := decodePreview(data); err == nil {
-			cached.Poster = poster
-		}
-	}
-	if cached.Poster == nil {
-		if data := readCache(filepath.Join(c.dir, posterName), maxPoster); data != nil {
-			poster, err := decodePoster(data)
-			if err != nil {
-				return cached, fmt.Errorf("launcher media: cached poster: %w", err)
-			}
-			cached.Poster = poster
-		}
-	}
-	return cached, nil
+	cached.Video = c.CachedVideo()
+	poster, err := c.CachedPoster()
+	cached.Poster = poster
+	return cached, err
 }
 
 // Refresh checks the active manifest once and returns only the assets it
@@ -176,7 +208,7 @@ func (c *Client) Refresh(ctx context.Context) (ArtworkUpdate, error) {
 			}
 		}
 	}
-	if motion.Path != "" && !motion.matchesFile(videoPath) {
+	if motion.Path != "" && !c.videoMatches(motion, videoPath) {
 		var data []byte
 		data, motionErr = c.download(ctx, manifest, motion, maxVideo)
 		if motionErr == nil {
@@ -184,6 +216,12 @@ func (c *Client) Refresh(ctx context.Context) (ArtworkUpdate, error) {
 				motionErr = errors.New("launcher media: invalid MP4 header")
 			} else if motionErr = store(ctx, videoPath, data); motionErr == nil {
 				update.Video, update.VideoChanged = data, true
+				if info, err := os.Lstat(videoPath); err == nil {
+					sum := md5.Sum(data)
+					c.mu.Lock()
+					c.videoMD5 = cachedFileDigest{size: info.Size(), modTime: info.ModTime().UnixNano(), md5Hex: hex.EncodeToString(sum[:])}
+					c.mu.Unlock()
+				}
 			}
 		}
 	}
@@ -260,7 +298,7 @@ func (c *Client) download(ctx context.Context, manifest *url.URL, file asset, li
 		return nil, err
 	}
 	defer entry.Close()
-	payload, err := imagecheck.ReadBounded(entry, file.Size)
+	payload, err := imagecheck.ReadBoundedHint(entry, file.Size, file.Size)
 	if err != nil {
 		return nil, err
 	}
@@ -290,11 +328,32 @@ func (c *Client) get(ctx context.Context, rawURL string, maxBytes int64) ([]byte
 	if resp.StatusCode != http.StatusOK || resp.ContentLength > maxBytes {
 		return nil, fmt.Errorf("launcher media: unexpected response for %s (HTTP %d, %d bytes)", path.Base(req.URL.Path), resp.StatusCode, resp.ContentLength)
 	}
-	return imagecheck.ReadBounded(resp.Body, maxBytes)
+	return imagecheck.ReadBoundedHint(resp.Body, maxBytes, resp.ContentLength)
 }
 
 func (a asset) matches(data []byte) bool {
 	return len(data) != 0 && int64(len(data)) == a.Size && matchesDigest(data, a.Digest)
+}
+
+func (c *Client) videoMatches(a asset, name string) bool {
+	info, err := os.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() || a.Size <= 0 || info.Size() != a.Size {
+		return false
+	}
+	c.mu.Lock()
+	cached := c.videoMD5
+	c.mu.Unlock()
+	if cached.md5Hex != "" && cached.size == info.Size() && cached.modTime == info.ModTime().UnixNano() {
+		return strings.EqualFold(cached.md5Hex, a.Digest)
+	}
+	return a.matchesFile(name)
+}
+
+var mediaHashBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 256<<10)
+		return &b
+	},
 }
 
 // matchesFile compares the manifest without loading a whole video into memory.
@@ -309,7 +368,9 @@ func (a asset) matchesFile(name string) bool {
 	}
 	defer file.Close()
 	digest := md5.New()
-	n, err := io.Copy(digest, file)
+	bp := mediaHashBufPool.Get().(*[]byte)
+	defer mediaHashBufPool.Put(bp)
+	n, err := io.CopyBuffer(digest, file, *bp)
 	if err != nil || n != a.Size {
 		return false
 	}
@@ -391,20 +452,38 @@ func removeLegacyVideos(dir string) {
 }
 
 func readCache(name string, limit int64) []byte {
+	data, _ := readCacheWithInfo(name, limit)
+	return data
+}
+
+func readCacheWithInfo(name string, limit int64) ([]byte, os.FileInfo) {
 	info, err := os.Lstat(name)
 	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > limit {
-		return nil
+		return nil, nil
 	}
 	file, err := os.Open(name)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	defer file.Close()
-	data, err := imagecheck.ReadBounded(file, limit)
+	data, err := imagecheck.ReadBoundedHint(file, limit, info.Size())
 	if err != nil {
+		return nil, nil
+	}
+	return data, info
+}
+
+func toFastRGBA(src image.Image) image.Image {
+	if src == nil {
 		return nil
 	}
-	return data
+	if _, ok := src.(*image.RGBA); ok {
+		return src
+	}
+	b := src.Bounds()
+	dst := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+	xdraw.Copy(dst, image.Point{}, src, b, xdraw.Src, nil)
+	return dst
 }
 
 // previewPoster scales a verified poster down once, on the refresh path, so

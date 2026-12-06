@@ -127,7 +127,7 @@ func (e *Engine) Publish(ctx context.Context, obj gameres.Object, relativePart s
 	if e.closed {
 		return failure(ErrLocked, "closed engine", "", nil)
 	}
-	return e.publish(ctx, obj, relativePart, true)
+	return e.publish(ctx, obj, relativePart, true, false)
 }
 
 // PublishVerified publishes a root-relative temporary file whose exact full MD5
@@ -144,17 +144,24 @@ func (e *Engine) PublishVerified(ctx context.Context, obj gameres.Object, relati
 	if e.closed {
 		return failure(ErrLocked, "closed engine", "", nil)
 	}
-	return e.publish(ctx, obj, relativePart, false)
+	return e.publish(ctx, obj, relativePart, false, false)
 }
-func (e *Engine) publish(ctx context.Context, obj gameres.Object, part string, verifyHash bool) error {
+func (e *Engine) publish(ctx context.Context, obj gameres.Object, part string, verifyHash, alreadySynced bool) error {
 	if !validObject(obj) || !safeRelative(part) || !strings.HasPrefix(part, "cache/tmp/") {
 		return failure(ErrPathUnsafe, "publish source", part, nil)
 	}
-	f, err := openSafe(e.root, part, os.O_RDWR)
+	openFlags := os.O_RDWR
+	if alreadySynced {
+		openFlags = os.O_RDONLY
+	}
+	f, err := openSafe(e.root, part, openFlags)
 	if err != nil {
 		return err
 	}
-	if err = f.Sync(); err == nil {
+	if !alreadySynced {
+		err = f.Sync()
+	}
+	if err == nil {
 		if verifyHash {
 			err = verify(ctx, f, obj)
 		} else {

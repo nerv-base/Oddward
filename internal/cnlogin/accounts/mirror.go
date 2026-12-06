@@ -80,22 +80,34 @@ func isMirrorName(name string) bool {
 // package cannot read as a plain file is left out: it is not a mirror this build
 // wrote, and the importer reports it instead of treating it as data.
 func (s *Store) mirrorSnapshot() (map[string][]byte, error) {
+	files, _, err := s.mirrorSnapshotWithNewest()
+	return files, err
+}
+
+func (s *Store) mirrorSnapshotWithNewest() (map[string][]byte, time.Time, error) {
 	entries, err := os.ReadDir(s.dir)
 	if err != nil {
-		return nil, fmt.Errorf("accounts: read mirror directory: %w", err)
+		return nil, time.Time{}, fmt.Errorf("accounts: read mirror directory: %w", err)
 	}
 	files := make(map[string][]byte, len(entries))
+	var newest time.Time
 	for _, e := range entries {
 		if !isMirrorName(e.Name()) {
 			continue
 		}
-		raw, err := s.readFile(e.Name(), MaxRecordSize)
+		raw, modTime, err := s.readFileWithModTime(e.Name(), MaxRecordSize)
 		if err != nil {
+			if info, ierr := e.Info(); ierr == nil && info.ModTime().After(newest) {
+				newest = info.ModTime()
+			}
 			continue
+		}
+		if modTime.After(newest) {
+			newest = modTime
 		}
 		files[e.Name()] = raw
 	}
-	return files, nil
+	return files, newest, nil
 }
 
 // mirrorIndexBytes encodes the digests of files. The order is fixed, so the same
@@ -197,18 +209,7 @@ func (s *Store) removeMirror(name string) error {
 	return nil
 }
 
-// refreshMirrorIndex rewrites the index from the files the directory holds now,
-// without recording it. ImportLegacy calls it before RunImport so that the
-// recorded digest only matches while no other build changed a mirror file.
-func (s *Store) refreshMirrorIndex() error {
-	files, err := s.mirrorSnapshot()
-	if err != nil {
-		return err
-	}
-	index, err := mirrorIndexBytes(files)
-	if err != nil {
-		return err
-	}
+func (s *Store) writeMirrorIndexIfChanged(index []byte) error {
 	if current, err := os.ReadFile(s.mirrorPath(mirrorIndexName)); err == nil && string(current) == string(index) {
 		return nil
 	}
@@ -218,34 +219,11 @@ func (s *Store) refreshMirrorIndex() error {
 	return nil
 }
 
-// mirrorChanged reports whether the legacy files differ from what this build last
-// published. The recorded digest covers the index file, which lists every mirror
-// file, so an edit, an addition and a deletion all change it.
-func (s *Store) mirrorChanged(ctx context.Context) (bool, error) {
-	mirrors, err := s.db.Mirrors(ctx, accountsDomain)
-	if err != nil {
-		return false, err
+// rowsAreAheadWithNewest reports whether the rows were written after newest.
+func (s *Store) rowsAreAheadWithNewest(ctx context.Context, newest time.Time) (bool, error) {
+	if newest.IsZero() {
+		return false, nil
 	}
-	if len(mirrors) == 0 {
-		return true, nil
-	}
-	recorded := mirrors[0]
-	files, err := s.mirrorSnapshot()
-	if err != nil {
-		return false, err
-	}
-	index, err := mirrorIndexBytes(files)
-	if err != nil {
-		return false, err
-	}
-	return database.Digest(index) != recorded.Digest, nil
-}
-
-// rowsAreAhead reports whether the rows were written after the newest mirror
-// file. A committed write whose file publication failed leaves exactly that
-// state, and the rows then win: the alternative is importing the older file back
-// over the account the user just saved.
-func (s *Store) rowsAreAhead(ctx context.Context) (bool, error) {
 	var rows sql.NullInt64
 	// account_state is not consulted: this build does not republish the device
 	// state files from rows, so their age must not decide the rule.
@@ -264,27 +242,6 @@ func (s *Store) rowsAreAhead(ctx context.Context) (bool, error) {
 	if !rows.Valid {
 		return false, nil
 	}
-	entries, err := os.ReadDir(s.dir)
-	if err != nil {
-		return false, fmt.Errorf("accounts: read legacy directory: %w", err)
-	}
-	var newest time.Time
-	for _, e := range entries {
-		if !isMirrorName(e.Name()) {
-			continue
-		}
-		info, err := e.Info()
-		if err != nil {
-			return false, fmt.Errorf("accounts: inspect %s: %w", e.Name(), err)
-		}
-		if info.ModTime().After(newest) {
-			newest = info.ModTime()
-		}
-	}
-	if newest.IsZero() {
-		// Nothing to reconcile: the directory holds no mirror file at all.
-		return false, nil
-	}
 	return rows.Int64 > newest.UnixNano(), nil
 }
 
@@ -292,10 +249,13 @@ func (s *Store) rowsAreAhead(ctx context.Context) (bool, error) {
 // records the new index. The device state files are left as they are: their rows
 // are written by the same path, and rewriting them needs the protector the rows
 // deliberately do not store.
-func (s *Store) republishFromRows(ctx context.Context) error {
-	files, err := s.mirrorSnapshot()
-	if err != nil {
-		return err
+func (s *Store) republishFromRows(ctx context.Context, files map[string][]byte) error {
+	if files == nil {
+		var err error
+		files, err = s.mirrorSnapshot()
+		if err != nil {
+			return err
+		}
 	}
 	rows, err := s.db.Reader().QueryContext(ctx, `SELECT id, record FROM accounts`)
 	if err != nil {

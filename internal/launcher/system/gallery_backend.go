@@ -214,6 +214,13 @@ func (g *GalleryBackend) ClearThumbCache(ctx context.Context) error {
 	return g.svc.ClearThumbCache(ctx)
 }
 
+func (g *GalleryBackend) LoadCachedThumbnail(ctx context.Context, asset launcher.GalleryAsset, edge int) *image.RGBA {
+	if asset.Invalid || !asset.Available || asset.SHA256 == "" {
+		return nil
+	}
+	return g.svc.LoadCachedThumbnail(ctx, toDomainAsset(asset), edge)
+}
+
 func (g *GalleryBackend) DecodeThumbnail(ctx context.Context, asset launcher.GalleryAsset, edge int) (*image.RGBA, bool, error) {
 	if asset.Invalid || !asset.Available {
 		return nil, false, gallery.ErrNotFound

@@ -5,6 +5,7 @@ package launcher
 import (
 	"fmt"
 	"math"
+	"sort"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -223,7 +224,8 @@ func computeGalleryQuilt(assets []GalleryAsset) galleryQuilt {
 	maxRow := 0
 
 	const lookahead = 6
-	for len(queue) > 0 {
+	head := 0
+	for head < len(queue) {
 		minR := colHeight[0]
 		startC := 0
 		for c := 1; c < gridCols; c++ {
@@ -238,10 +240,11 @@ func computeGalleryQuilt(assets []GalleryAsset) galleryQuilt {
 		}
 
 		// Pick the first item within the local window whose desired width fits runW.
+		rem := len(queue) - head
 		pick := -1
-		win := min(len(queue), lookahead)
+		win := min(rem, lookahead)
 		for k := 0; k < win; k++ {
-			if queue[k].wantW <= runW {
+			if queue[head+k].wantW <= runW {
 				pick = k
 				break
 			}
@@ -249,8 +252,13 @@ func computeGalleryQuilt(assets []GalleryAsset) galleryQuilt {
 		if pick < 0 {
 			pick = 0
 		}
-		item := queue[pick]
-		queue = append(queue[:pick], queue[pick+1:]...)
+		item := queue[head+pick]
+		// O(1) local shift of at most lookahead-1 elements instead of O(N) tail shift.
+		if pick > 0 {
+			copy(queue[head+1:head+pick+1], queue[head:head+pick])
+		}
+		head++
+		left := len(queue) - head
 
 		w, h := item.wantW, item.wantH
 		// Gracefully shrink if no local lookahead item fit a narrow trough.
@@ -265,7 +273,7 @@ func computeGalleryQuilt(assets []GalleryAsset) galleryQuilt {
 		}
 
 		// Level off the final band so the bottom silhouette stays composed.
-		if len(queue) == 0 && w == 1 && runW >= 2 {
+		if left == 0 && w == 1 && runW >= 2 {
 			skyMax := minR
 			for _, ch := range colHeight {
 				if ch > skyMax {
@@ -275,7 +283,7 @@ func computeGalleryQuilt(assets []GalleryAsset) galleryQuilt {
 			if skyMax-minR >= 2 && !galleryAssetIsPortrait(assets[item.idx]) {
 				w, h = 2, 2
 			}
-		} else if len(queue) < gridCols/2 && w == 3 && h == 3 {
+		} else if left < gridCols/2 && w == 3 && h == 3 {
 			w, h = 2, 2
 		}
 
@@ -356,6 +364,14 @@ func finalizeGalleryQuilt(cols, rows int, tiles []galleryQuiltTile) galleryQuilt
 	for i, t := range tiles {
 		if t.row >= 0 && t.row < rows {
 			buckets[t.row] = append(buckets[t.row], i)
+		}
+	}
+	for r := range buckets {
+		b := buckets[r]
+		if len(b) > 1 {
+			sort.Slice(b, func(i, j int) bool {
+				return tiles[b[i]].col < tiles[b[j]].col
+			})
 		}
 	}
 	return galleryQuilt{
@@ -666,6 +682,15 @@ func (s *Shell) galleryInfiniteCanvas(c *ui.Context, viewW, viewH float32, opaqu
 	} else {
 		canvasEl.Cursor(ui.CursorGrab)
 	}
+	// Precompute opaque quilt interior bounds on screen to avoid painting
+	// hundreds of background grid dots completely occluded behind opaque tiles.
+	qScreenX0 := viewW/2 + (quilt.originX-st.camX)*st.zoom
+	qScreenX1 := viewW/2 + (quilt.originX+quilt.worldW-st.camX)*st.zoom
+	qScreenY0 := viewH/2 + (quilt.originY-st.camY)*st.zoom
+	// Exclude bottom 3 atomic rows where the ragged skyline may leave gaps.
+	solidRows := max(quilt.rows-3, 0)
+	qScreenY1 := viewH/2 + (quilt.originY+float32(solidRows)*galleryCanvasUnitH-st.camY)*st.zoom
+
 	canvasEl.HandleInput(func(ev ui.InputEvent) bool {
 		return handleCanvasInput(ev, 0, 0, nil, ui.Rect{})
 	}).Draw(func(p *ui.Painter, r ui.Rect) {
@@ -674,6 +699,10 @@ func (s *Shell) galleryInfiniteCanvas(c *ui.Context, viewW, viewH float32, opaqu
 		}
 		dotStep := 48 * st.zoom
 		if dotStep >= 22 {
+			// If the opaque interior covers the entire viewport, skip dot grid completely.
+			if qScreenX0 <= 0 && qScreenX1 >= viewW && qScreenY0 <= 0 && qScreenY1 >= viewH {
+				return
+			}
 			offX := float32(math.Mod(float64(viewW/2-st.camX*st.zoom), float64(dotStep)))
 			offY := float32(math.Mod(float64(viewH/2-st.camY*st.zoom), float64(dotStep)))
 			if offX < 0 {
@@ -684,15 +713,38 @@ func (s *Shell) galleryInfiniteCanvas(c *ui.Context, viewW, viewH float32, opaqu
 			}
 			dotColor := ui.RGBA(255, 255, 255, .04)
 			for y := r.Y + offY; y < r.Y+r.H; y += dotStep {
+				inSolidY := y >= r.Y+qScreenY0 && y <= r.Y+qScreenY1
 				for x := r.X + offX; x < r.X+r.W; x += dotStep {
+					if inSolidY && x >= r.X+qScreenX0 && x <= r.X+qScreenX1 {
+						continue
+					}
 					p.Fill(ui.Rect{X: x, Y: y, W: 1.5, H: 1.5}, dotColor, 0.75)
 				}
 			}
 		}
 	}).Children(func() {
+		// Prefetch margin in world coordinates so horizontal binary search
+		// visits only columns intersecting [prefetchMinX, prefetchMaxX].
+		prefMinX := st.camX - (viewW/2+320)/st.zoom
+		prefMaxX := st.camX + (viewW/2+320)/st.zoom
+		// Max tile span is 3 atomic columns.
+		minCol := int(math.Floor(float64((prefMinX-quilt.originX)/galleryCanvasUnitW))) - 3
+		maxCol := int(math.Ceil(float64((prefMaxX - quilt.originX) / galleryCanvasUnitW)))
+		warningColor := s.wishWarningColor()
+
 		for r := rowStart; r <= rowEnd; r++ {
-			for _, tileIdx := range quilt.rowBuckets[r] {
-				qt := quilt.tiles[tileIdx]
+			bucket := quilt.rowBuckets[r]
+			startIdx := 0
+			if len(bucket) > 12 {
+				startIdx = sort.Search(len(bucket), func(i int) bool {
+					return quilt.tiles[bucket[i]].col >= minCol
+				})
+			}
+			for bi := startIdx; bi < len(bucket); bi++ {
+				qt := quilt.tiles[bucket[bi]]
+				if qt.col > maxCol {
+					break
+				}
 				if qt.assetIdx < 0 || qt.assetIdx >= len(assets) {
 					continue
 				}
@@ -713,7 +765,7 @@ func (s *Shell) galleryInfiniteCanvas(c *ui.Context, viewW, viewH float32, opaqu
 					}
 					continue
 				}
-				s.galleryCanvasTile(c, asset, sx, sy, sw, sh, thumbEdge, opaque, tone, handleCanvasInput)
+				s.galleryCanvasTile(c, qt.assetIdx, asset, sx, sy, sw, sh, thumbEdge, opaque, tone, warningColor, handleCanvasInput)
 			}
 		}
 	})
@@ -721,16 +773,19 @@ func (s *Shell) galleryInfiniteCanvas(c *ui.Context, viewW, viewH float32, opaqu
 
 func (s *Shell) galleryCanvasTile(
 	c *ui.Context,
+	assetIdx int,
 	asset GalleryAsset,
 	sx, sy, sw, sh float32,
 	thumbEdge int,
 	opaque bool,
 	tone ui.Color,
+	warningColor ui.Color,
 	handleInput func(ev ui.InputEvent, offsetX, offsetY float32, tileAsset *GalleryAsset, heartRect ui.Rect) bool,
 ) {
 	selected := s.gallery.selected[asset.ID]
 	focused := s.Model.Gallery.FocusedID == asset.ID
-	label := galleryAssetAccessibleLabel(asset)
+	meta := s.galleryPreparedAssetMeta(assetIdx, asset)
+	label := meta.label
 
 	// Scale corner controls cleanly to match 1x1 compact vs 2x2/3x3 feature tiles.
 	compact := sw < 240
@@ -745,7 +800,7 @@ func (s *Shell) galleryCanvasTile(
 	heartRect := ui.Rect{X: sw - heartSize - heartInset, Y: heartInset, W: heartSize, H: heartSize}
 
 	// Flush seamless photographic tile: sharp 90° corners, zero gap, zero shadow.
-	tile := ui.Box(c.Key(fmt.Sprintf("gallery-canvas-tile-%d", asset.ID))).
+	tile := ui.Box(c.Key(meta.tileKey)).
 		Absolute().Left(sx).Top(sy).Size(sw, sh).
 		Clip().
 		Role(ui.RoleButton).Label(label).Tooltip(label).
@@ -774,15 +829,20 @@ func (s *Shell) galleryCanvasTile(
 		tile.Border(1, ui.RGBA(255, 255, 255, .06))
 	}
 
-	assetCopy := asset
+	assetID := asset.ID
 	tile.HandleInput(func(ev ui.InputEvent) bool {
-		return handleInput(ev, sx, sy, &assetCopy, heartRect)
+		if a, ok := s.galleryAssetByID(assetID); ok {
+			return handleInput(ev, sx, sy, &a, heartRect)
+		}
+		return handleInput(ev, sx, sy, nil, heartRect)
 	}).ContextMenu(func(m *ui.Menu) {
-		s.galleryAssetContextMenu(m, assetCopy)
+		if a, ok := s.galleryAssetByID(assetID); ok {
+			s.galleryAssetContextMenu(m, a)
+		}
 	}).Children(func() {
 		if bmp != nil {
 			// Full-bleed edge-to-edge cover on the seamless wall; clicking opens the uncropped viewer.
-			ui.Image(c.Key(fmt.Sprintf("gallery-cimg-%d", asset.ID)), bmp).
+			ui.Image(c.Key(meta.imgKey), bmp).
 				Absolute().Left(0).Right(0).Top(0).Bottom(0).Fit(ui.Cover).Label(asset.FileName).PassThrough()
 		} else if asset.IsVideo() && asset.Available && !asset.Invalid {
 			iconSz := float32(26)
@@ -837,7 +897,7 @@ func (s *Shell) galleryCanvasTile(
 		// Minimal corner indicators: error/missing always visible; archive/tags appear subtly on hover.
 		showStatus := asset.Invalid || !asset.Available || (hovered && sw >= 170)
 		if showStatus {
-			badgeText, badgeBg, badgeFg := galleryStatusBadge(asset, tone, opaque, s.wishWarningColor())
+			badgeText, badgeBg, badgeFg := galleryStatusBadge(asset, tone, opaque, warningColor)
 			if badgeText != "" {
 				ui.Row(c).Absolute().Left(8).Top(8).Height(20).Padding(0, 7).Radius(4).
 					AlignItems(ui.Center).Background(badgeBg).PassThrough().Children(func() {
@@ -850,10 +910,7 @@ func (s *Shell) galleryCanvasTile(
 
 		// Video duration badge stays legible at rest so videos stand out from stills.
 		if asset.IsVideo() && sw >= 110 {
-			durText := "视频"
-			if asset.DurationMS > 0 {
-				durText = formatGalleryDuration(asset.DurationMS)
-			}
+			durText := meta.durationText
 			bottomPos := float32(8)
 			if hovered && sw >= 140 {
 				bottomPos = 28

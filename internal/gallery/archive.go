@@ -124,13 +124,15 @@ func ArchiveFile(ctx context.Context, store *Store, archiveDir string, assetID i
 	}()
 
 	h := sha256.New()
+	bufPtr := galleryIOBufPool.Get().(*[]byte)
+	buf := *bufPtr
+	defer galleryIOBufPool.Put(bufPtr)
 	var headerBuf []byte
 	headerCap := 0
 	if !isVid {
 		headerCap = int(min(before.Size, int64(headerProbeBytes)))
 		headerBuf = make([]byte, 0, headerCap)
 	}
-	buf := make([]byte, 64<<10)
 	var written int64
 
 	for {
@@ -175,7 +177,7 @@ func ArchiveFile(ctx context.Context, store *Store, archiveDir string, assetID i
 
 	// Validate copied media header and exact digest before publication.
 	if !isVid {
-		if _, err := InspectReader(bytesReader(headerBuf), written); err != nil {
+		if _, err := inspectBytes(headerBuf, written); err != nil {
 			return ArchiveResult{}, err
 		}
 	}

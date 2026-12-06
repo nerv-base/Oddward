@@ -42,6 +42,14 @@ type backgroundResult struct {
 	final         bool
 }
 
+// stagedBackgroundSource is an optional optimization implemented by the
+// production background backend so the small poster preview paints immediately
+// without waiting for a multi-tens-of-MiB video read.
+type stagedBackgroundSource interface {
+	CachedPoster() (image.Image, error)
+	CachedVideo() []byte
+}
+
 // syncBackground starts one cache read followed by one refresh. The cached
 // result is applied as soon as it is available; the refresh result follows and
 // only replaces the assets it actually changed.
@@ -52,22 +60,53 @@ func (s *Shell) syncBackground() {
 	if s.BackgroundSource != nil {
 		source, ctx, wake := s.BackgroundSource, s.ctx, s.RequestFrame
 		s.BackgroundSource = nil
-		out := make(chan backgroundResult, 2)
+		out := make(chan backgroundResult, 3)
 		s.backgroundOut = out
 		go func() {
-			cached, err := source.Cached()
-			if ctx.Err() != nil {
-				return
-			}
-			out <- backgroundResult{
-				assets:        cached,
-				videoChanged:  len(cached.Video) > 0,
-				posterChanged: cached.Poster != nil,
-				tone:          artworkAccent(cached.Poster),
-				err:           err,
-			}
-			if wake != nil {
-				wake()
+			if staged, ok := source.(stagedBackgroundSource); ok {
+				poster, err := staged.CachedPoster()
+				if ctx.Err() != nil {
+					return
+				}
+				if poster != nil || err != nil {
+					out <- backgroundResult{
+						assets:        BackgroundAssets{Poster: poster},
+						posterChanged: poster != nil,
+						tone:          artworkAccent(poster),
+						err:           err,
+					}
+					if wake != nil {
+						wake()
+					}
+				}
+				videoBytes := staged.CachedVideo()
+				if ctx.Err() != nil {
+					return
+				}
+				if len(videoBytes) > 0 {
+					out <- backgroundResult{
+						assets:       BackgroundAssets{Video: videoBytes},
+						videoChanged: true,
+					}
+					if wake != nil {
+						wake()
+					}
+				}
+			} else {
+				cached, err := source.Cached()
+				if ctx.Err() != nil {
+					return
+				}
+				out <- backgroundResult{
+					assets:        cached,
+					videoChanged:  len(cached.Video) > 0,
+					posterChanged: cached.Poster != nil,
+					tone:          artworkAccent(cached.Poster),
+					err:           err,
+				}
+				if wake != nil {
+					wake()
+				}
 			}
 			update, err := source.Refresh(ctx)
 			if ctx.Err() != nil {
@@ -116,6 +155,11 @@ func (s *Shell) syncBackground() {
 // applyCustomStaticBackground switches the live launcher backdrop to a
 // validated gallery photo and updates the derived accent color on the UI thread.
 func (s *Shell) applyCustomStaticBackground(img image.Image) {
+	tone, _ := ArtAccent(img)
+	s.applyCustomStaticBackgroundWithTone(img, tone)
+}
+
+func (s *Shell) applyCustomStaticBackgroundWithTone(img image.Image, tone ui.Color) {
 	if img == nil {
 		return
 	}
@@ -129,7 +173,7 @@ func (s *Shell) applyCustomStaticBackground(img image.Image) {
 	}
 	s.BackgroundSource = nil
 	s.Poster = ui.NewBitmap(img)
-	if tone, ok := ArtAccent(img); ok {
+	if tone.A != 0 {
 		s.Accent = tone
 	}
 	if !s.Model.MediaPreview {

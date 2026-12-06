@@ -190,6 +190,11 @@ func preloadManifestOK(s PreloadManifest) bool {
 	return preloadBranchOK(s.Branch) && s.Verified && s.RouteKnown && s.SameOrigin && s.Available && s.Manifest != nil && s.Manifest.Tag == "baseTag" && s.Manifest.Version == s.Config.ResVersion && preloadMD5OK(s.Config.ListHash) && s.Manifest.CheckHash == s.Config.CheckHash
 }
 func EvaluatePreload(i PreloadInput) PreloadVerdict {
+	v, _, _ := evaluatePreloadWithPlan(i)
+	return v
+}
+
+func evaluatePreloadWithPlan(i PreloadInput) (PreloadVerdict, gameres.Plan, error) {
 	v := PreloadVerdict{State: PreloadUnavailable, Branch: i.Advertisement.PreReleaseBranch, Version: i.Advertisement.PreReleaseVersion}
 	switch {
 	case i.Advertisement.PreReleaseStatus == "":
@@ -210,11 +215,13 @@ func EvaluatePreload(i PreloadInput) PreloadVerdict {
 			v.State = PreloadAvailable
 		}
 	}
+	var plan gameres.Plan
+	var planErr error
 	if v.State == PreloadAvailable {
-		_, err := gameres.BuildPlan(i.Snapshot.Manifest, i.Snapshot.Graph, i.Local, i.Capabilities, preloadAvailability(i.Availability, i.Now), i.Budget)
-		if err != nil {
+		plan, planErr = gameres.BuildPlan(i.Snapshot.Manifest, i.Snapshot.Graph, i.Local, i.Capabilities, preloadAvailability(i.Availability, i.Now), i.Budget)
+		if planErr != nil {
 			v.State = PreloadUnavailable
-			if errors.Is(err, gameres.ErrInsufficientSpace) {
+			if errors.Is(planErr, gameres.ErrInsufficientSpace) {
 				v.Reason = "disk-short"
 			} else {
 				v.Reason = "branch-unresolvable"
@@ -224,7 +231,7 @@ func EvaluatePreload(i PreloadInput) PreloadVerdict {
 	if i.CurrentBranch != "" && i.CurrentBranch != v.Branch && preloadBranchOK(v.Branch) {
 		v.Notes = []string{fmt.Sprintf("branch differs: %s → %s", i.CurrentBranch, v.Branch)}
 	}
-	return v
+	return v, plan, planErr
 }
 
 // StartPreload only plans. It never fetches, rebuilds, writes the install tree,
@@ -234,7 +241,7 @@ func StartPreload(ctx context.Context, i PreloadInput) (PreloadPlan, error) {
 		return PreloadPlan{}, err
 	}
 	i.Local = preloadContextLocal{ctx: ctx, local: i.Local}
-	v := EvaluatePreload(i)
+	v, p, _ := evaluatePreloadWithPlan(i)
 	if err := ctx.Err(); err != nil {
 		return PreloadPlan{}, err
 	}
@@ -244,22 +251,11 @@ func StartPreload(ctx context.Context, i PreloadInput) (PreloadPlan, error) {
 	if i.Now.IsZero() {
 		return PreloadPlan{}, fmt.Errorf("%w: missing clock snapshot", ErrPreloadBlocked)
 	}
-	p, err := gameres.BuildPlan(i.Snapshot.Manifest, i.Snapshot.Graph, preloadContextLocal{ctx: ctx, local: i.Local}, i.Capabilities, preloadAvailability(i.Availability, i.Now), i.Budget)
-	if e := ctx.Err(); e != nil {
-		return PreloadPlan{}, e
-	}
-	if err != nil {
-		if errors.Is(err, gameres.ErrInsufficientSpace) {
-			v.State = PreloadUnavailable
-			v.Reason = "disk-short"
-		}
-		return PreloadPlan{Verdict: v}, err
-	}
 	r := PreloadRecord{Budget: PreloadBudget{DownloadBytes: p.DownloadBytes, FullBytes: p.DownloadBytes - p.PatchBytes, PatchBytes: p.PatchBytes, ReusedBytes: p.ReusedBytes, PeakAllocBytes: p.PeakAllocBytes, ReserveBytes: i.Budget.ReserveBytes}, Schema: 1, State: PreloadPlanning, Branch: v.Branch, Version: v.Version, ListHash: i.Snapshot.Config.ListHash, Route: PreloadRouteFull, SavedAt: i.Now, UpdatedAt: i.Now, TargetVersionSeenAt: i.Now}
 	seenPatch := map[gameres.Object]bool{}
 	var patch, full bool
 	for _, t := range p.Targets {
-		if err = ctx.Err(); err != nil {
+		if err := ctx.Err(); err != nil {
 			return PreloadPlan{}, err
 		}
 		id := gameres.Object{MD5: t.MD5, Size: t.Size}

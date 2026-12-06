@@ -2,12 +2,15 @@
 package gameinstall
 
 import (
+	"cmp"
 	"context"
 	"crypto/md5"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -87,17 +90,6 @@ func (s *Store) verifyReadEntries(record InstallRecord, requireManifestMatch boo
 		}
 	}
 	return reusable, false, nil
-}
-func verifyFingerprint(f *os.File) (int64, time.Time, string, error) {
-	st, err := f.Stat()
-	if err != nil {
-		return 0, time.Time{}, "", err
-	}
-	if !st.Mode().IsRegular() {
-		return 0, time.Time{}, "", ErrInvalidState
-	}
-	id, err := verifyFileID(f)
-	return st.Size(), st.ModTime().UTC(), id, err
 }
 func verifyMatches(r *os.Root, t InstallTarget, e verifyEntry) bool {
 	if e.Path != t.Path || e.MD5 != t.MD5 || e.Size != t.Size {
@@ -408,10 +400,13 @@ func (s *Store) VerifyInstallation(ctx context.Context, selected string, report 
 			result.Verified++
 			filesDone++
 			done += target.Size
-			emitReport(target.Path, filesDone, done, 0, true, true)
+			emitReport(target.Path, filesDone, done, 0, true, false)
 			continue
 		}
 		toHash = append(toHash, hashTask{index: i, target: target})
+	}
+	if result.Reused > 0 {
+		emitReport(record.Targets[len(record.Targets)-1].Path, filesDone, done, 0, true, true)
 	}
 	if err := ctx.Err(); err != nil {
 		return result, err
@@ -419,6 +414,13 @@ func (s *Store) VerifyInstallation(ctx context.Context, selected string, report 
 
 	mismatchesByIdx := make([]string, len(record.Targets))
 	if len(toHash) > 0 {
+		// Schedule largest files first (LPT) so huge .pak files start on day-0
+		// of the worker pool instead of straggling at the tail.
+		if len(toHash) > 2 {
+			slices.SortStableFunc(toHash, func(a, b hashTask) int {
+				return cmp.Compare(b.target.Size, a.target.Size)
+			})
+		}
 		wctx, cancelWorkers := context.WithCancel(ctx)
 		defer cancelWorkers()
 		var progressBytes atomic.Int64
@@ -448,12 +450,12 @@ func (s *Store) VerifyInstallation(ctx context.Context, selected string, report 
 						return
 					}
 					var fileRead int64
-					entry, mismatch, herr := verifyHashFile(wctx, r, task.target, func(n int64) {
+					entry, mismatch, herr := verifyHashFileOpts(wctx, r, task.target, func(n int64) {
 						fileRead += n
 						h := hashedTotal.Add(n)
 						b := progressBytes.Add(n)
 						emitReport(task.target.Path, int(completedFiles.Load()), b, h, false, false)
-					})
+					}, false)
 					res := verifyDone{
 						index:    task.index,
 						target:   task.target,
@@ -481,7 +483,17 @@ func (s *Store) VerifyInstallation(ctx context.Context, selected string, report 
 			}
 		}()
 
-		var loopErr error
+		const (
+			verifyPersistBatchFiles = 64
+			verifyPersistBatchBytes = 256 << 20
+			verifyPersistInterval   = time.Second
+		)
+		var (
+			loopErr       error
+			dirtyFiles    int
+			dirtyBytes    int64
+			lastPersisted = time.Now()
+		)
 		for received := 0; received < len(toHash); received++ {
 			if err := ctx.Err(); err != nil {
 				loopErr = err
@@ -511,9 +523,16 @@ func (s *Store) VerifyInstallation(ctx context.Context, selected string, report 
 				previous[res.target.Path] = res.entry
 				result.Verified++
 			}
-			if err := persistVerify(); err != nil {
-				loopErr = err
-				break
+			dirtyFiles++
+			dirtyBytes += res.target.Size
+			if dirtyFiles >= verifyPersistBatchFiles || dirtyBytes >= verifyPersistBatchBytes || time.Since(lastPersisted) >= verifyPersistInterval {
+				if err := persistVerify(); err != nil {
+					loopErr = err
+					break
+				}
+				dirtyFiles = 0
+				dirtyBytes = 0
+				lastPersisted = time.Now()
 			}
 			if rem := res.target.Size - res.read; rem > 0 {
 				progressBytes.Add(rem)
@@ -525,6 +544,11 @@ func (s *Store) VerifyInstallation(ctx context.Context, selected string, report 
 		}
 		cancelWorkers()
 		wg.Wait()
+		if dirtyFiles > 0 {
+			if err := persistVerify(); err != nil && loopErr == nil {
+				loopErr = err
+			}
+		}
 		if loopErr != nil {
 			return result, loopErr
 		}
@@ -545,8 +569,8 @@ func (s *Store) VerifyInstallation(ctx context.Context, selected string, report 
 		return result, err
 	}
 	// Recheck all fingerprints: an early file may change while later files hash.
-	for _, t := range record.Targets {
-		if !verifyMatches(r, t, previous[t.Path]) && !verifyHasMismatch(result.Mismatches, t.Path) {
+	for i, t := range record.Targets {
+		if !verifyMatches(r, t, previous[t.Path]) && mismatchesByIdx[i] == "" {
 			result.Mismatches = append(result.Mismatches, Mismatch{t.Path, "changed_during_verification"})
 			result.Verified--
 		}
@@ -568,15 +592,11 @@ func (s *Store) VerifyInstallation(ctx context.Context, selected string, report 
 	result.Record = record
 	return result, nil
 }
-func verifyHasMismatch(m []Mismatch, path string) bool {
-	for _, v := range m {
-		if v.Path == path {
-			return true
-		}
-	}
-	return false
-}
 func verifyHashFile(ctx context.Context, r *os.Root, target InstallTarget, onRead func(int64)) (verifyEntry, string, error) {
+	return verifyHashFileOpts(ctx, r, target, onRead, true)
+}
+
+func verifyHashFileOpts(ctx context.Context, r *os.Root, target InstallTarget, onRead func(int64), recheckPath bool) (verifyEntry, string, error) {
 	f, err := r.Open(target.Path)
 	if errors.Is(err, os.ErrNotExist) {
 		return verifyEntry{}, "missing", nil
@@ -624,11 +644,11 @@ func verifyHashFile(ctx context.Context, r *os.Root, target InstallTarget, onRea
 	if afterSize != size || !afterTime.Equal(mtime) || afterID != id {
 		return verifyEntry{}, "changed_during_verification", nil
 	}
-	if fmt.Sprintf("%x", h.Sum(nil)) != target.MD5 {
+	if hex.EncodeToString(h.Sum(nil)) != target.MD5 {
 		return verifyEntry{}, "md5", nil
 	}
 	entry := verifyEntry{Path: target.Path, MD5: target.MD5, Size: size, Mtime: mtime, FileID: id, VerifiedAt: time.Now().UTC(), Source: "verify"}
-	if !verifyMatches(r, target, entry) {
+	if recheckPath && !verifyMatches(r, target, entry) {
 		return verifyEntry{}, "changed_during_verification", nil
 	}
 	return entry, "", nil

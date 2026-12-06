@@ -3,6 +3,8 @@
 package launcher
 
 import (
+	"sync"
+
 	"github.com/egoist/mygo/ui"
 
 	"github.com/nerv-base/Oddward/internal/branding"
@@ -91,7 +93,7 @@ func (s *Shell) navigation(c *ui.Context) {
 						ui.Box(c).Absolute().Left(18).Right(18).Bottom(2).Height(2).Radius(1).
 							Background(toneText).Shadow(0, 0, 8, 0, toneText.Alpha(.85)).PassThrough()
 					}
-					if icon := launcherIcons[item.icon]; icon != nil {
+					if icon := lookupLauncherIcon(item.icon); icon != nil {
 						ui.Icon(c, icon).FontSize(15).TextColor(color)
 					}
 					weight := 500
@@ -107,7 +109,9 @@ func (s *Shell) navigation(c *ui.Context) {
 	})
 }
 
-var brandSymbol = ui.MustParseSVG(branding.SymbolSVG)
+var brandSymbol = sync.OnceValue(func() *ui.SVG {
+	return ui.MustParseSVG(branding.SymbolSVG)
+})
 
 // railMark floats Oddward's Anomaly Eye + wordmark inside a top-left Prismatic
 // Liquid Glass capsule that doubles as a window drag handle.
@@ -127,7 +131,7 @@ func (s *Shell) railMark(c *ui.Context) {
 				}
 			})
 			crest.Children(func() {
-				ui.Icon(c, brandSymbol).Size(brandMarkSize, brandMarkSize).TextColor(paper).Label("Oddward 标志").PassThrough()
+				ui.Icon(c, brandSymbol()).Size(brandMarkSize, brandMarkSize).TextColor(paper).Label("Oddward 标志").PassThrough()
 			})
 			mono(c, "ODDWARD", 11.5).FontWeight(700).LetterSpacing(2.0).TextColor(paper.Alpha(.92)).PassThrough()
 		})

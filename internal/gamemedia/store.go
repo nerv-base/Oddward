@@ -168,8 +168,13 @@ func (c *Cache) flushUsage(ctx context.Context) error {
 		return nil
 	}
 	err := c.db.Tx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		stmt, err := tx.PrepareContext(ctx, touchRowSQL)
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
 		for key, at := range pending {
-			if _, err := tx.ExecContext(ctx, touchRowSQL, database.Stamp(at), assetKind, key.filename()); err != nil {
+			if _, err := stmt.ExecContext(ctx, database.Stamp(at), assetKind, key.filename()); err != nil {
 				return err
 			}
 		}

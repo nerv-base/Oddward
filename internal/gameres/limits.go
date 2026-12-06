@@ -39,7 +39,8 @@ func validMD5(s string) bool {
 	if len(s) != 32 {
 		return false
 	}
-	for _, c := range []byte(s) {
+	for i := 0; i < 32; i++ {
+		c := s[i]
 		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
 			return false
 		}
@@ -51,9 +52,40 @@ func validObject(o Object, limit int64) bool {
 	return o.Size > 0 && o.Size <= limit && validMD5(o.MD5)
 }
 
-// A protocol document is a single unnamespaced XML tree. Check the envelope
-// before unmarshalling so ignored fields and trailing input are checked too.
-func decodeXML(data []byte, root string, dst any) error {
+func checkXMLAttrs(attrs []xml.Attr) error {
+	const maxAttributes = 64
+	if len(attrs) > maxAttributes {
+		return ErrTooLarge
+	}
+	if len(attrs) <= 8 {
+		for i, attr := range attrs {
+			name := attr.Name.Local
+			if attr.Name.Space != "" || name == "xmlns" {
+				return ErrMalformedManifest
+			}
+			for j := 0; j < i; j++ {
+				if attrs[j].Name.Local == name {
+					return ErrMalformedManifest
+				}
+			}
+		}
+		return nil
+	}
+	attributes := make(map[string]struct{}, len(attrs))
+	for _, attr := range attrs {
+		name := attr.Name.Local
+		if _, duplicate := attributes[name]; duplicate || attr.Name.Space != "" || name == "xmlns" {
+			return ErrMalformedManifest
+		}
+		attributes[name] = struct{}{}
+	}
+	return nil
+}
+
+// walkXML validates the single unnamespaced XML envelope in one streaming pass
+// and invokes onStart/onEnd for each element so callers can parse without a
+// second xml.Unmarshal reflection pass.
+func walkXML(data []byte, root string, onStart func(depth int, tok xml.StartElement) error, onEnd func(depth int, name string)) error {
 	if len(data) > maxXMLBytes {
 		return ErrTooLarge
 	}
@@ -82,27 +114,43 @@ func decodeXML(data []byte, root string, dst any) error {
 			if depth > maxXMLDepth || tok.Name.Space != "" {
 				return ErrMalformedManifest
 			}
-			const maxAttributes = 64
-			if len(tok.Attr) > maxAttributes {
-				return ErrTooLarge
+			if err := checkXMLAttrs(tok.Attr); err != nil {
+				return err
 			}
-			attributes := make(map[string]struct{}, len(tok.Attr))
-			for _, attr := range tok.Attr {
-				name := attr.Name.Local
-				if _, duplicate := attributes[name]; duplicate || attr.Name.Space != "" || name == "xmlns" {
-					return ErrMalformedManifest
+			if onStart != nil {
+				if err := onStart(depth, tok); err != nil {
+					return err
 				}
-				attributes[name] = struct{}{}
 			}
 		case xml.EndElement:
+			if onEnd != nil {
+				onEnd(depth, tok.Name.Local)
+			}
 			depth--
 		case xml.CharData:
-			if depth == 0 && len(bytes.Trim(tok, " \t\r\n")) != 0 {
-				return ErrMalformedManifest
+			if depth == 0 {
+				for _, b := range tok {
+					if b != ' ' && b != '\t' && b != '\r' && b != '\n' {
+						return ErrMalformedManifest
+					}
+				}
 			}
 		}
 	}
-	if !seenRoot || depth != 0 || xml.Unmarshal(data, dst) != nil {
+	if !seenRoot || depth != 0 {
+		return ErrMalformedManifest
+	}
+	return nil
+}
+
+// A protocol document is a single unnamespaced XML tree. Check the envelope
+// before unmarshalling so ignored fields and trailing input are checked too.
+func decodeXML(data []byte, root string, dst any) error {
+	if err := walkXML(data, root, nil, nil); err != nil {
+		return err
+	}
+	data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
+	if xml.Unmarshal(data, dst) != nil {
 		return ErrMalformedManifest
 	}
 	return nil

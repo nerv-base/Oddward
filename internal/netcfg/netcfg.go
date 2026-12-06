@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -102,9 +103,16 @@ type SystemProxy struct {
 	Override string // ProxyOverride
 }
 
+type netState struct {
+	settings    Settings
+	customProxy *url.URL
+}
+
+const systemProxyCacheTTL = 3 * time.Second
+
 // Network is an http.RoundTripper applying the current Settings.
 type Network struct {
-	current atomic.Pointer[Settings]
+	current atomic.Pointer[netState]
 	system  func() SystemProxy
 	base    http.RoundTripper
 }
@@ -116,11 +124,37 @@ func New(s Settings, system func() SystemProxy) *Network {
 		s = Default()
 	}
 	if system == nil {
-		system = ReadSystemProxy
+		var mu sync.Mutex
+		var cached SystemProxy
+		var expires time.Time
+		system = func() SystemProxy {
+			now := time.Now()
+			mu.Lock()
+			if now.Before(expires) {
+				v := cached
+				mu.Unlock()
+				return v
+			}
+			mu.Unlock()
+			v := ReadSystemProxy()
+			mu.Lock()
+			cached = v
+			expires = time.Now().Add(systemProxyCacheTTL)
+			mu.Unlock()
+			return v
+		}
 	}
 	n := &Network{system: system}
-	n.current.Store(&s)
+	var customProxy *url.URL
+	if s.Proxy == Custom {
+		customProxy, _ = ParseProxyURL(s.ProxyURL)
+	}
+	n.current.Store(&netState{settings: s, customProxy: customProxy})
 	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.MaxIdleConns = 128
+	t.MaxIdleConnsPerHost = 32
+	t.ReadBufferSize = 128 << 10
+	t.WriteBufferSize = 32 << 10
 	t.Proxy = n.proxy
 	n.base = t
 	return n
@@ -132,12 +166,20 @@ func (n *Network) Set(s Settings) error {
 	if err := s.Validate(); err != nil {
 		return err
 	}
-	n.current.Store(&s)
+	var customProxy *url.URL
+	if s.Proxy == Custom {
+		var err error
+		customProxy, err = ParseProxyURL(s.ProxyURL)
+		if err != nil {
+			return err
+		}
+	}
+	n.current.Store(&netState{settings: s, customProxy: customProxy})
 	return nil
 }
 
 // Settings returns the settings in force.
-func (n *Network) Settings() Settings { return *n.current.Load() }
+func (n *Network) Settings() Settings { return n.current.Load().settings }
 
 // Client returns a client using this network. Callers keep their own
 // redirect and host policies on top.
@@ -148,7 +190,7 @@ func (n *Network) Client(timeout time.Duration) *http.Client {
 // RoundTrip sends r, through the mirror when it is on and r targets a GitHub
 // download host. The caller's request is never mutated.
 func (n *Network) RoundTrip(r *http.Request) (*http.Response, error) {
-	s := n.current.Load()
+	s := n.current.Load().settings
 	if s.Mirror && mirrored(r.URL) {
 		target, err := url.Parse(s.MirrorPrefix + r.URL.String())
 		if err != nil {
@@ -173,12 +215,15 @@ func mirrored(u *url.URL) bool {
 }
 
 func (n *Network) proxy(r *http.Request) (*url.URL, error) {
-	s := n.current.Load()
-	switch s.Proxy {
+	st := n.current.Load()
+	switch st.settings.Proxy {
 	case Direct:
 		return nil, nil
 	case Custom:
-		return ParseProxyURL(s.ProxyURL)
+		if st.customProxy != nil {
+			return st.customProxy, nil
+		}
+		return ParseProxyURL(st.settings.ProxyURL)
 	}
 	return systemRoute(n.system(), r.URL), nil
 }

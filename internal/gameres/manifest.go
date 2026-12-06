@@ -3,9 +3,10 @@
 package gameres
 
 import (
+	"encoding/xml"
 	"fmt"
+	"math"
 	"slices"
-	"strconv"
 	"strings"
 )
 
@@ -102,8 +103,127 @@ type xmlResList struct {
 // ParseResList parses the base and tag entries of a verified plaintext
 // delivery manifest or an official installed manifest.
 func ParseResList(data []byte) (ResList, error) {
+	const (
+		nodeIgnore uint8 = iota
+		nodeResList
+		nodeRes
+		nodePackage
+		nodePak
+		nodeBaseVersion
+		nodeNestedResList
+	)
 	var raw xmlResList
-	if err := decodeXML(data, "ResList", &raw); err != nil {
+	var stack [maxXMLDepth + 1]uint8
+	var curResources *xmlResources
+	var curFile *xmlFile
+	var curPak *xmlPak
+	err := walkXML(data, "ResList", func(depth int, tok xml.StartElement) error {
+		parent := stack[depth-1]
+		name := tok.Name.Local
+		stack[depth] = nodeIgnore
+		switch {
+		case depth == 1:
+			stack[depth] = nodeResList
+			curResources = &raw.xmlResources
+			for _, a := range tok.Attr {
+				switch a.Name.Local {
+				case "version":
+					raw.Version = a.Value
+				case "tag":
+					raw.Tag = a.Value
+				}
+			}
+		case parent == nodeResList && name == "BaseVersion":
+			stack[depth] = nodeBaseVersion
+			var tag xmlTag
+			for _, a := range tok.Attr {
+				switch a.Name.Local {
+				case "version":
+					tag.Version = a.Value
+				case "tag":
+					tag.Tag = a.Value
+				}
+			}
+			raw.Tags = append(raw.Tags, tag)
+			curResources = &raw.Tags[len(raw.Tags)-1].xmlResources
+		case parent == nodeBaseVersion && name == "ResList":
+			stack[depth] = nodeNestedResList
+			curResources = &raw.Tags[len(raw.Tags)-1].Nested
+		case (parent == nodeResList || parent == nodeBaseVersion || parent == nodeNestedResList) && name == "Res":
+			stack[depth] = nodeRes
+			var f xmlFile
+			for _, a := range tok.Attr {
+				switch a.Name.Local {
+				case "filename":
+					f.Path = a.Value
+				case "md5":
+					f.MD5 = a.Value
+				case "filesize":
+					f.Size = a.Value
+				}
+			}
+			curResources.Files = append(curResources.Files, f)
+			curFile = &curResources.Files[len(curResources.Files)-1]
+		case parent == nodeRes && name == "Block":
+			var b xmlBlock
+			for _, a := range tok.Attr {
+				switch a.Name.Local {
+				case "index":
+					b.Index = a.Value
+				case "start":
+					b.Start = a.Value
+				case "size":
+					b.Size = a.Value
+				case "md5":
+					b.MD5 = a.Value
+				}
+			}
+			curFile.Blocks = append(curFile.Blocks, b)
+		case (parent == nodeResList || parent == nodeBaseVersion || parent == nodeNestedResList) && name == "Package":
+			stack[depth] = nodePackage
+		case parent == nodePackage && name == "Pak":
+			stack[depth] = nodePak
+			var p xmlPak
+			for _, a := range tok.Attr {
+				switch a.Name.Local {
+				case "md5":
+					p.MD5 = a.Value
+				case "filesize":
+					p.Size = a.Value
+				}
+			}
+			curResources.Paks = append(curResources.Paks, p)
+			curPak = &curResources.Paks[len(curResources.Paks)-1]
+		case parent == nodePak && name == "Entry":
+			var e xmlEntry
+			for _, a := range tok.Attr {
+				switch a.Name.Local {
+				case "name":
+					e.Path = a.Value
+				case "md5":
+					e.MD5 = a.Value
+				case "size":
+					e.Size = a.Value
+				case "offset":
+					e.Offset = a.Value
+				}
+			}
+			curPak.Entries = append(curPak.Entries, e)
+		}
+		return nil
+	}, func(depth int, _ string) {
+		switch stack[depth] {
+		case nodeRes:
+			curFile = nil
+		case nodePak:
+			curPak = nil
+		case nodeNestedResList:
+			curResources = &raw.Tags[len(raw.Tags)-1].xmlResources
+		case nodeBaseVersion:
+			curResources = &raw.xmlResources
+		}
+	})
+	if err != nil {
 		return ResList{}, err
 	}
 	if raw.Version == "" || raw.Tag == "" {
@@ -145,8 +265,14 @@ func decodeResources(raw xmlResources, tally *manifestTally) ([]File, []Package,
 		return nil, nil, ErrTooLarge
 	}
 	var files []File
+	if len(raw.Files) > 0 {
+		files = make([]File, 0, len(raw.Files))
+	}
 	var packages []Package
-	targets := make(targetSet)
+	if len(raw.Paks) > 0 {
+		packages = make([]Package, 0, len(raw.Paks))
+	}
+	targets := make(targetSet, len(raw.Files))
 	for _, r := range raw.Files {
 		path, err := NormalizePath(r.Path)
 		if err != nil {
@@ -175,6 +301,9 @@ func decodeResources(raw xmlResources, tally *manifestTally) ([]File, []Package,
 			return nil, nil, ErrTooLarge
 		}
 		var entries []Entry
+		if len(p.Entries) > 0 {
+			entries = make([]Entry, 0, len(p.Entries))
+		}
 		for _, e := range p.Entries {
 			path, err := NormalizePath(e.Path)
 			if err != nil {
@@ -207,14 +336,20 @@ func decodeResources(raw xmlResources, tally *manifestTally) ([]File, []Package,
 
 // decimal uses a negative sentinel for missing, signed or invalid attributes.
 func decimal(s string) int64 {
-	for i := range len(s) {
-		if s[i] < '0' || s[i] > '9' {
+	if len(s) == 0 {
+		return -1
+	}
+	var v int64
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < '0' || c > '9' {
 			return -1
 		}
-	}
-	v, err := strconv.ParseInt(s, 10, 64)
-	if err != nil {
-		return -1
+		d := int64(c - '0')
+		if v > (math.MaxInt64-d)/10 {
+			return -1
+		}
+		v = v*10 + d
 	}
 	return v
 }
@@ -227,14 +362,20 @@ func decodeBlocks(raw []xmlBlock, size int64) ([]Block, error) {
 		return nil, ErrTooLarge
 	}
 	blocks := make([]Block, len(raw))
+	sorted := true
 	for i, b := range raw {
 		index, length := decimal(b.Index), decimal(b.Size)
 		if index < 0 || index >= int64(len(raw)) || decimal(b.Start) < 0 || length <= 0 || !validMD5(b.MD5) {
 			return nil, fmt.Errorf("%w: invalid block", ErrMalformedManifest)
 		}
+		if int(index) != i {
+			sorted = false
+		}
 		blocks[i] = Block{Index: int(index), Size: length, MD5: b.MD5}
 	}
-	slices.SortFunc(blocks, func(a, b Block) int { return a.Index - b.Index })
+	if !sorted {
+		slices.SortFunc(blocks, func(a, b Block) int { return a.Index - b.Index })
+	}
 	var offset int64
 	// Some official snapshots report a nonzero start for index 0. Index
 	// and size define relative offsets in the blob being validated.

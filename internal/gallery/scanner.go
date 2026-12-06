@@ -11,6 +11,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sync"
 	"time"
 )
 
@@ -103,38 +105,43 @@ func (sc *Scanner) ScanSource(ctx context.Context, src Source, opts ScanOptions)
 	now := sc.store.clock()
 	seen := make(map[string]bool, len(existing))
 	var touchIDs []int64
-	var pending []LocationUpsert
+	type scanCandidate struct {
+		normRel  string
+		fullPath string
+		st       fileStat
+	}
+	var toInspect []scanCandidate
 	type archiveCandidate struct {
+		assetID  int64
 		path     string
 		sha256   string
 		mimeType string
 	}
 	var toArchive []archiveCandidate
 
-	flush := func() error {
-		if len(pending) == 0 {
+	flushBatch := func(items []LocationUpsert) error {
+		if len(items) == 0 {
 			return nil
 		}
-		batchRes, err := sc.store.UpsertAssetLocationsBatch(ctx, pending)
+		batchRes, err := sc.store.UpsertAssetLocationsBatch(ctx, items)
 		if err != nil {
 			return err
 		}
 		report.Added += batchRes.Added
 		report.Updated += batchRes.Updated
 		if opts.AutoArchive && src.SourceType == SourceGameCache && opts.ArchiveDir != "" && !report.DiskFull {
-			for i, item := range pending {
+			for i, item := range items {
 				if item.Invalid {
 					continue
 				}
 				toArchive = append(toArchive, archiveCandidate{
+					assetID:  batchRes.AssetIDs[i],
 					path:     joinNormalized(cleanRoot, item.RelativePath),
 					sha256:   item.SHA256,
 					mimeType: item.Info.MIMEType,
 				})
-				_ = batchRes.AssetIDs[i]
 			}
 		}
-		pending = pending[:0]
 		return nil
 	}
 
@@ -193,24 +200,73 @@ func (sc *Scanner) ScanSource(ctx context.Context, src Source, opts ScanOptions)
 			return nil
 		}
 
-		item, ok := sc.inspectForIndex(ctx, src.ID, normRel, path, st, now)
-		if !ok {
-			return nil
-		}
-		if item.Invalid {
-			report.InvalidCount++
-		}
-		pending = append(pending, item)
-		if len(pending) >= scanBatchSize {
-			return flush()
-		}
+		toInspect = append(toInspect, scanCandidate{normRel: normRel, fullPath: path, st: st})
 		return nil
 	})
 	if walkErr != nil {
 		return report, walkErr
 	}
-	if err := flush(); err != nil {
-		return report, err
+
+	if len(toInspect) > 0 {
+		type inspectResult struct {
+			item LocationUpsert
+			ok   bool
+		}
+		results := make([]inspectResult, len(toInspect))
+		workers := min(4, runtime.NumCPU(), len(toInspect))
+		if workers <= 1 {
+			for i, cand := range toInspect {
+				if err := ctx.Err(); err != nil {
+					return report, err
+				}
+				item, ok := sc.inspectForIndex(ctx, src.ID, cand.normRel, cand.fullPath, cand.st, now)
+				results[i] = inspectResult{item: item, ok: ok}
+			}
+		} else {
+			jobs := make(chan int, len(toInspect))
+			for i := range toInspect {
+				jobs <- i
+			}
+			close(jobs)
+			var wg sync.WaitGroup
+			for w := 0; w < workers; w++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for i := range jobs {
+						if ctx.Err() != nil {
+							return
+						}
+						cand := toInspect[i]
+						item, ok := sc.inspectForIndex(ctx, src.ID, cand.normRel, cand.fullPath, cand.st, now)
+						results[i] = inspectResult{item: item, ok: ok}
+					}
+				}()
+			}
+			wg.Wait()
+			if err := ctx.Err(); err != nil {
+				return report, err
+			}
+		}
+		pending := make([]LocationUpsert, 0, min(len(results), scanBatchSize))
+		for _, r := range results {
+			if !r.ok {
+				continue
+			}
+			if r.item.Invalid {
+				report.InvalidCount++
+			}
+			pending = append(pending, r.item)
+			if len(pending) >= scanBatchSize {
+				if err := flushBatch(pending); err != nil {
+					return report, err
+				}
+				pending = pending[:0]
+			}
+		}
+		if err := flushBatch(pending); err != nil {
+			return report, err
+		}
 	}
 	if err := sc.store.TouchLocationsSeen(ctx, touchIDs, now); err != nil {
 		return report, err
@@ -223,16 +279,28 @@ func (sc *Scanner) ScanSource(ctx context.Context, src Source, opts ScanOptions)
 	_ = sc.store.TouchSourceScan(ctx, src.ID, now)
 
 	// Archive newly discovered game-cache files after indexing completes.
-	if opts.AutoArchive && src.SourceType == SourceGameCache && opts.ArchiveDir != "" && !report.DiskFull {
+	if opts.AutoArchive && src.SourceType == SourceGameCache && opts.ArchiveDir != "" && !report.DiskFull && len(toArchive) > 0 {
+		readyArchives := make(map[int64]bool)
+		if recs, rerr := sc.store.ListArchiveRecords(ctx); rerr == nil {
+			for _, rec := range recs {
+				if rec.Status == ArchiveStatusReady {
+					readyArchives[rec.AssetID] = true
+				}
+			}
+		}
 		for _, cand := range toArchive {
 			if err := ctx.Err(); err != nil {
 				return report, err
 			}
-			assetID, found, err := sc.store.AssetIDBySHA256(ctx, cand.sha256)
-			if err != nil || !found {
-				continue
+			assetID := cand.assetID
+			if assetID <= 0 {
+				var found bool
+				assetID, found, err = sc.store.AssetIDBySHA256(ctx, cand.sha256)
+				if err != nil || !found {
+					continue
+				}
 			}
-			if rec, has, err := sc.store.GetArchiveByAssetID(ctx, assetID); err == nil && has && rec.Status == ArchiveStatusReady {
+			if readyArchives[assetID] {
 				report.ArchiveSkipped++
 				continue
 			}
@@ -246,6 +314,7 @@ func (sc *Scanner) ScanSource(ctx context.Context, src Source, opts ScanOptions)
 				report.ArchiveErrors++
 				continue
 			}
+			readyArchives[assetID] = true
 			if res.Deduplicated {
 				report.ArchiveSkipped++
 			} else {

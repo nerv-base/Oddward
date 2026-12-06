@@ -370,6 +370,46 @@ func (s PreloadStore) List(ctx context.Context) ([]PreloadRecord, error) {
 	return records, ctx.Err()
 }
 
+// ImportPreloadLegacyAll adopts preload.json mirrors across every installation
+// directory beneath installsRoot with a single RunImport / MirrorStale pass.
+func ImportPreloadLegacyAll(ctx context.Context, db *database.DB, installsRoot string) error {
+	if db == nil {
+		return errors.New("preload store needs an open database")
+	}
+	if !filepath.IsAbs(installsRoot) {
+		return fmt.Errorf("%w: installs root must be absolute", ErrPreloadRecord)
+	}
+	entries, err := os.ReadDir(installsRoot)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("download state %s: %w", installsRoot, err)
+	}
+	dirs := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() {
+			dirs = append(dirs, filepath.Join(installsRoot, entry.Name()))
+		}
+	}
+	if len(dirs) == 0 {
+		return nil
+	}
+	_, err = db.RunImport(ctx, PreloadDomain, PreloadImportVersion, func(ctx context.Context) (string, string, error) {
+		for _, dir := range dirs {
+			store, err := NewPreloadStore(db, dir, dir, false)
+			if err != nil {
+				return dir, "", err
+			}
+			if _, _, err := store.ImportLegacy(ctx); err != nil {
+				return dir, "", err
+			}
+		}
+		return installsRoot, "", nil
+	})
+	return err
+}
+
 // ImportPreloadLegacy adopts the preload.json mirrors below one installation state
 // root. Startup knows the state roots before it knows their work roots, and this
 // import reads only the mirrors: it never touches a blob, so the work root it binds

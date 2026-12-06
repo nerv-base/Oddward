@@ -41,6 +41,20 @@ func ReconcileArchive(ctx context.Context, store *Store, archiveDir string) (Rec
 	var report RecoveryReport
 	originalsDir := filepath.Join(cleanArchive, "originals")
 
+	// Preload recorded archive rows once so steady-state reconciliation skips
+	// 2N per-file SQLite lookups for already-ready archive copies.
+	initialRecords, err := store.ListArchiveRecords(ctx)
+	if err != nil {
+		return report, err
+	}
+	readyBySHA := make(map[string]string, len(initialRecords))
+	for _, rec := range initialRecords {
+		if rec.Status == ArchiveStatusReady {
+			readyBySHA[strings.ToLower(rec.SHA256)] = rec.RelativePath
+		}
+	}
+	adoptedAny := false
+
 	// Step 1 & 2: walk originals/<xx>/ when the directory exists.
 	if _, err := checkLocalPath(ctx, originalsDir, true, false); err == nil {
 		buckets, err := os.ReadDir(originalsDir)
@@ -86,7 +100,11 @@ func ReconcileArchive(ctx context.Context, store *Store, archiveDir string) (Rec
 					continue
 				}
 				relPath := "originals/" + strings.ToLower(bucket.Name()) + "/" + stem + ext
-				// Check if already recorded as ready in SQLite.
+				// Fast path: already recorded as ready with exact relative path.
+				if recordedRel, ok := readyBySHA[stem]; ok && recordedRel == relPath {
+					continue
+				}
+				// Check if asset exists in SQLite.
 				assetID, found, err := store.AssetIDBySHA256(ctx, stem)
 				if err != nil {
 					return report, err
@@ -109,20 +127,25 @@ func ReconcileArchive(ctx context.Context, store *Store, archiveDir string) (Rec
 						return report, err
 					}
 					report.LinkedRecords++
+					adoptedAny = true
 				} else {
 					if _, err := store.UpsertArchivedOnlyAsset(ctx, stem, info, relPath, st.ModifiedAt); err != nil {
 						return report, err
 					}
 					report.OrphansAdopted++
+					adoptedAny = true
 				}
 			}
 		}
 	}
 
 	// Step 3: verify recorded archive rows still exist on disk.
-	records, err := store.ListArchiveRecords(ctx)
-	if err != nil {
-		return report, err
+	records := initialRecords
+	if adoptedAny {
+		records, err = store.ListArchiveRecords(ctx)
+		if err != nil {
+			return report, err
+		}
 	}
 	for _, rec := range records {
 		if err := ctx.Err(); err != nil {

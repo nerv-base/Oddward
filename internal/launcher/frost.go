@@ -307,6 +307,42 @@ func (cs crystallineSurface) PaintMaterial(p *ui.Painter, box ui.Rect, radii [4]
 
 func (cs crystallineSurface) String() string { return "crystalline" }
 
+var jewelDomeStops = []ui.GradientStop{
+	{Color: pureWhite.Alpha(.34), At: 0},
+	{Color: pureWhite.Alpha(.08), At: .62},
+	{Color: ui.Transparent, At: 1},
+}
+
+// appendCircularArc appends an exact cubic Bézier approximation of a circular
+// arc from startRad to endRad (<=90 deg per segment) and returns the endpoint.
+func appendCircularArc(p *ui.Path, cx, cy, rad float32, startRad, endRad float64) (float32, float32) {
+	sweep := endRad - startRad
+	segs := int(math.Ceil(math.Abs(sweep) / (math.Pi / 2)))
+	if segs < 1 {
+		segs = 1
+	}
+	step := sweep / float64(segs)
+	k := float64(4.0/3.0) * math.Tan(step/4.0)
+	s0, c0 := math.Sincos(startRad)
+	x0 := cx + rad*float32(c0)
+	y0 := cy + rad*float32(s0)
+	p.MoveTo(x0, y0)
+	for i := 0; i < segs; i++ {
+		a1 := startRad + step*float64(i+1)
+		s1, c1 := math.Sincos(a1)
+		x1 := cx + rad*float32(c1)
+		y1 := cy + rad*float32(s1)
+		kr := float64(rad) * k
+		cp1x := x0 - float32(kr*s0)
+		cp1y := y0 + float32(kr*c0)
+		cp2x := x1 + float32(kr*s1)
+		cp2y := y1 - float32(kr*c1)
+		p.CubeTo(cp1x, cp1y, cp2x, cp2y, x1, y1)
+		s0, c0, x0, y0 = s1, c1, x1, y1
+	}
+	return x0, y0
+}
+
 // paintJewelCapsule renders a luminous blown-glass liquid crystal pill used for
 // Oddward's signature Launch CTA and prominent safe actions.
 func paintJewelCapsule(p *ui.Painter, box ui.Rect, rad float32, fill, companion ui.Color, glow float32) {
@@ -351,11 +387,7 @@ func paintJewelCapsule(p *ui.Painter, box ui.Rect, rad float32, fill, companion 
 		dome := ui.Rect{X: box.X + 2, Y: box.Y + 1.5, W: box.W - 4, H: box.H * .48}
 		p.FillGradient(dome, ui.LinearGradient{
 			Angle: 180,
-			Stops: []ui.GradientStop{
-				{Color: pureWhite.Alpha(.34), At: 0},
-				{Color: pureWhite.Alpha(.08), At: .62},
-				{Color: ui.Transparent, At: 1},
-			},
+			Stops: jewelDomeStops,
 		}, max(rad-2, 0))
 	}
 
@@ -380,37 +412,16 @@ func paintOrbitalGauge(pt *ui.Painter, r ui.Rect, fraction, strokeWidth float32,
 	if rad <= 1 {
 		return
 	}
-	const steps = 48
-	var track ui.Path
-	for i := 0; i <= steps; i++ {
-		a := -math.Pi/2 + 2*math.Pi*float64(i)/steps
-		px, py := cx+rad*float32(math.Cos(a)), cy+rad*float32(math.Sin(a))
-		if i == 0 {
-			track.MoveTo(px, py)
-		} else {
-			track.LineTo(px, py)
-		}
-	}
-	track.Close()
-	pt.StrokePath(&track, strokeWidth, trackColor)
+	// Native analytic SDF circular stroke for the full ring track (zero trig/path).
+	outer := rad + strokeWidth/2
+	pt.Stroke(ui.Rect{X: cx - outer, Y: cy - outer, W: outer * 2, H: outer * 2}, trackColor, outer, strokeWidth)
 
 	f := min(max(fraction, 0), 1)
 	if f <= 0.005 {
 		return
 	}
-	arcSteps := max(int(math.Ceil(float64(steps)*float64(f))), 2)
 	var arc ui.Path
-	var headX, headY float32
-	for i := 0; i <= arcSteps; i++ {
-		a := -math.Pi/2 + 2*math.Pi*float64(f)*float64(i)/float64(arcSteps)
-		px, py := cx+rad*float32(math.Cos(a)), cy+rad*float32(math.Sin(a))
-		if i == 0 {
-			arc.MoveTo(px, py)
-		} else {
-			arc.LineTo(px, py)
-		}
-		headX, headY = px, py
-	}
+	headX, headY := appendCircularArc(&arc, cx, cy, rad, -math.Pi/2, -math.Pi/2+2*math.Pi*float64(f))
 	// Soft outer optical bloom behind the active progress arc.
 	if !pt.Preferences().HighContrast {
 		pt.StrokePath(&arc, strokeWidth+3.2, fillColor.Alpha(.22))
@@ -433,26 +444,14 @@ func paintAnomalyRingAccent(pt *ui.Painter, r ui.Rect, ringColor, nodeColor ui.C
 	if rad <= 4 {
 		return
 	}
-	drawArc := func(startDeg, endDeg float64, width float32, col ui.Color) {
-		const segs = 24
-		var p ui.Path
-		for i := 0; i <= segs; i++ {
-			deg := startDeg + (endDeg-startDeg)*float64(i)/segs
-			a := deg * math.Pi / 180
-			px, py := cx+rad*float32(math.Cos(a)), cy+rad*float32(math.Sin(a))
-			if i == 0 {
-				p.MoveTo(px, py)
-			} else {
-				p.LineTo(px, py)
-			}
-		}
-		pt.StrokePath(&p, width, col)
-	}
-	drawArc(-132, 34, 1.25, ringColor)
-	drawArc(64, 198, 1.0, ringColor.Alpha(.52))
+	var p1, p2 ui.Path
+	appendCircularArc(&p1, cx, cy, rad, -132*math.Pi/180, 34*math.Pi/180)
+	pt.StrokePath(&p1, 1.25, ringColor)
+	appendCircularArc(&p2, cx, cy, rad, 64*math.Pi/180, 198*math.Pi/180)
+	pt.StrokePath(&p2, 1.0, ringColor.Alpha(.52))
 	// Tiny orbital node pip resting on the ring break.
-	a := 49 * math.Pi / 180
-	nx, ny := cx+rad*float32(math.Cos(a)), cy+rad*float32(math.Sin(a))
+	const sin49, cos49 = 0.75470958, 0.65605903
+	nx, ny := cx+rad*cos49, cy+rad*sin49
 	pt.Fill(ui.Rect{X: nx - 2.2, Y: ny - 2.2, W: 4.4, H: 4.4}, nodeColor, 2.2)
 }
 
@@ -463,33 +462,21 @@ func paintAnomalyOrbitWatermark(pt *ui.Painter, r ui.Rect, accent ui.Color) {
 		return
 	}
 	cx, cy := r.X+r.W-72, r.Y+68
-	drawRing := func(rad, startDeg, endDeg, width float32, col ui.Color) {
-		const segs = 56
-		var p ui.Path
-		for i := 0; i <= segs; i++ {
-			deg := float64(startDeg) + float64(endDeg-startDeg)*float64(i)/segs
-			a := deg * math.Pi / 180
-			px, py := cx+rad*float32(math.Cos(a)), cy+rad*float32(math.Sin(a))
-			if i == 0 {
-				p.MoveTo(px, py)
-			} else {
-				p.LineTo(px, py)
-			}
-		}
-		pt.StrokePath(&p, width, col)
-	}
-	drawRing(320, 92, 232, 1.0, pureWhite.Alpha(.055))
-	drawRing(218, 108, 258, 1.15, accent.Alpha(.13))
-	drawRing(136, 78, 214, 0.9, pureWhite.Alpha(.045))
+	var p1, p2, p3, axis ui.Path
+	appendCircularArc(&p1, cx, cy, 320, 92*math.Pi/180, 232*math.Pi/180)
+	pt.StrokePath(&p1, 1.0, pureWhite.Alpha(.055))
+	appendCircularArc(&p2, cx, cy, 218, 108*math.Pi/180, 258*math.Pi/180)
+	pt.StrokePath(&p2, 1.15, accent.Alpha(.13))
+	appendCircularArc(&p3, cx, cy, 136, 78*math.Pi/180, 214*math.Pi/180)
+	pt.StrokePath(&p3, 0.9, pureWhite.Alpha(.045))
 
 	// Subtle diagonal transit axis.
-	var axis ui.Path
 	axis.MoveTo(cx-340, cy+210).LineTo(cx+90, cy-55)
 	pt.StrokePath(&axis, 0.8, pureWhite.Alpha(.04))
 
-	// Orbital intersection node.
-	a := 152.0 * math.Pi / 180
-	nx, ny := cx+218*float32(math.Cos(a)), cy+218*float32(math.Sin(a))
+	// Orbital intersection node (152 deg).
+	const sin152, cos152 = 0.46947156, -0.88294759
+	nx, ny := cx+218*cos152, cy+218*sin152
 	pt.Stroke(ui.Rect{X: nx - 6, Y: ny - 6, W: 12, H: 12}, accent.Alpha(.26), 6, 1)
 	pt.Fill(ui.Rect{X: nx - 2.2, Y: ny - 2.2, W: 4.4, H: 4.4}, accent.Alpha(.48), 2.2)
 }

@@ -10,10 +10,105 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
+
+type cachedPrivateACL struct {
+	userSID *windows.SID
+	sysSID  *windows.SID
+	fileSD  *windows.SECURITY_DESCRIPTOR
+	dirSD   *windows.SECURITY_DESCRIPTOR
+	fileACL *windows.ACL
+	dirACL  *windows.ACL
+}
+
+var loadPrivateACL = sync.OnceValues(func() (*cachedPrivateACL, error) {
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return nil, err
+	}
+	userSIDStr := user.User.Sid.String()
+	userSID, err := windows.StringToSid(userSIDStr)
+	if err != nil {
+		return nil, err
+	}
+	sysSID, err := windows.StringToSid("S-1-5-18")
+	if err != nil {
+		return nil, err
+	}
+	fileSD, err := windows.SecurityDescriptorFromString("D:P(A;;FA;;;" + userSIDStr + ")(A;;FA;;;SY)")
+	if err != nil {
+		return nil, err
+	}
+	dirSD, err := windows.SecurityDescriptorFromString("D:P(A;OICI;FA;;;" + userSIDStr + ")(A;OICI;FA;;;SY)")
+	if err != nil {
+		return nil, err
+	}
+	fileACL, _, err := fileSD.DACL()
+	if err != nil {
+		return nil, err
+	}
+	dirACL, _, err := dirSD.DACL()
+	if err != nil {
+		return nil, err
+	}
+	return &cachedPrivateACL{
+		userSID: userSID,
+		sysSID:  sysSID,
+		fileSD:  fileSD,
+		dirSD:   dirSD,
+		fileACL: fileACL,
+		dirACL:  dirACL,
+	}, nil
+})
+
+func hasPrivateDACL(h windows.Handle, directory bool) bool {
+	cached, err := loadPrivateACL()
+	if err != nil {
+		return false
+	}
+	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return false
+	}
+	control, _, err := sd.Control()
+	if err != nil || control&windows.SE_DACL_PROTECTED == 0 {
+		return false
+	}
+	acl, _, err := sd.DACL()
+	if err != nil || acl == nil || acl.AceCount != 2 {
+		return false
+	}
+	var wantFlags uint8
+	if directory {
+		wantFlags = windows.OBJECT_INHERIT_ACE | windows.CONTAINER_INHERIT_ACE
+	}
+	seenUser, seenSys := false, false
+	for i := uint32(0); i < 2; i++ {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(acl, i, &ace); err != nil {
+			return false
+		}
+		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE ||
+			ace.Header.AceFlags != wantFlags ||
+			ace.Mask&0x1f01ff != 0x1f01ff {
+			return false
+		}
+		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
+		switch {
+		case !seenUser && sid.Equals(cached.userSID):
+			seenUser = true
+		case !seenSys && sid.Equals(cached.sysSID):
+			seenSys = true
+		default:
+			return false
+		}
+	}
+	return seenUser && seenSys
+}
 
 // checkDataPath validates that path can only ever resolve to a plain local file.
 // The database holds account ciphertext, so following a junction, a symlink or a
@@ -55,23 +150,31 @@ func checkDataPath(path string) (string, error) {
 		}
 		current = filepath.Join(current, part)
 		last := i == len(parts)-1
-		info, err := os.Lstat(current)
-		if errors.Is(err, os.ErrNotExist) {
-			// The remaining components do not exist yet. ensureDataDir creates
-			// them and re-runs the same checks on what it created.
-			return clean, nil
+		if !last {
+			w, err := windows.UTF16PtrFromString(current)
+			if err != nil {
+				return "", err
+			}
+			attrs, err := windows.GetFileAttributes(w)
+			if err != nil {
+				if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, windows.ERROR_PATH_NOT_FOUND) {
+					return clean, nil
+				}
+				return "", &os.PathError{Op: "lstat", Path: current, Err: err}
+			}
+			if attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+				return "", fmt.Errorf("%w: %s is a reparse point", ErrUnsafePath, current)
+			}
+			if attrs&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
+				return "", fmt.Errorf("%w: %s has the wrong type", ErrUnsafePath, current)
+			}
+			continue
 		}
-		if err != nil {
+		if err := checkReparseFree(current, false); err != nil {
+			if errors.Is(err, os.ErrNotExist) || errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, windows.ERROR_PATH_NOT_FOUND) {
+				return clean, nil
+			}
 			return "", err
-		}
-		if info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
-			return "", fmt.Errorf("%w: %s is a link or irregular file", ErrUnsafePath, current)
-		}
-		if err := checkReparseFree(current, !last); err != nil {
-			return "", err
-		}
-		if last && !info.Mode().IsRegular() {
-			return "", fmt.Errorf("%w: %s is not a regular file", ErrUnsafePath, current)
 		}
 	}
 	return clean, nil
@@ -148,9 +251,6 @@ func ensureDataDir(dir string, writable bool) error {
 	if !writable {
 		return nil
 	}
-	if err := checkReparseFree(dir, true); err != nil {
-		return err
-	}
 	return protectDirectory(dir)
 }
 
@@ -174,53 +274,44 @@ func privateMkdirIfMissing(path string) error {
 	return nil
 }
 
-// protectFiles re-applies the private DACL to the database file and to the WAL
-// and shared-memory files when they already exist. They are not part of the
-// database inside SQLite; a checkpoint can leave account ciphertext pages in
-// them, so they are covered by the same protection as the main file.
+// protectFiles ensures the private DACL is applied to the database file and to
+// the WAL and shared-memory files when they exist.
 func (db *DB) protectFiles() error {
 	for _, suffix := range []string{"", "-wal", "-shm"} {
 		path := db.path + suffix
-		if _, err := os.Lstat(path); err != nil {
-			if errors.Is(err, os.ErrNotExist) {
+		if err := ensureFileProtected(path); err != nil {
+			if errors.Is(err, os.ErrNotExist) || errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, windows.ERROR_PATH_NOT_FOUND) {
 				continue
 			}
-			return err
-		}
-		if err := checkReparseFree(path, false); err != nil {
-			return err
-		}
-		if err := protectFile(path); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// privateSecurity builds a protected DACL granting full control to the current
-// user and SYSTEM only. Directories pass the inherited ACEs on to their children.
+// privateSecurity returns the cached protected DACL granting full control to
+// the current user and SYSTEM only.
 func privateSecurity(directory bool) (*windows.SECURITY_DESCRIPTOR, error) {
-	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	cached, err := loadPrivateACL()
 	if err != nil {
 		return nil, err
 	}
-	flags := ""
 	if directory {
-		flags = "OICI"
+		return cached.dirSD, nil
 	}
-	return windows.SecurityDescriptorFromString("D:P(A;" + flags + ";FA;;;" + user.User.Sid.String() + ")(A;" + flags + ";FA;;;SY)")
+	return cached.fileSD, nil
 }
 
 // setPrivateHandle replaces the DACL of an open handle and marks it protected so
 // the object stops inheriting from its parent.
 func setPrivateHandle(h windows.Handle, directory bool) error {
-	sd, err := privateSecurity(directory)
+	cached, err := loadPrivateACL()
 	if err != nil {
 		return err
 	}
-	acl, _, err := sd.DACL()
-	if err != nil {
-		return err
+	acl := cached.fileACL
+	if directory {
+		acl = cached.dirACL
 	}
 	return windows.SetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, acl, nil)
 }
@@ -235,26 +326,76 @@ func openReparseSafe(path string, access uint32, directory bool) (windows.Handle
 	if directory {
 		attrs |= windows.FILE_FLAG_BACKUP_SEMANTICS
 	}
-	h, err := windows.CreateFile(name, access|windows.READ_CONTROL|windows.WRITE_DAC, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, attrs, 0)
+	h, err := windows.CreateFile(name, access, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, attrs, 0)
 	if err != nil {
 		return 0, &os.PathError{Op: "open", Path: path, Err: err}
 	}
 	return h, nil
 }
 
-// protectDirectory gives an existing directory the private DACL.
+// protectDirectory verifies that dir is a plain directory and applies the
+// private DACL only when its existing DACL does not already match.
 func protectDirectory(path string) error {
-	h, err := openReparseSafe(path, windows.FILE_READ_ATTRIBUTES, true)
+	h, err := openReparseSafe(path, windows.FILE_READ_ATTRIBUTES|windows.READ_CONTROL, true)
 	if err != nil {
 		return err
 	}
-	defer windows.CloseHandle(h)
-	return setPrivateHandle(h, true)
+	var info windows.ByHandleFileInformation
+	err = windows.GetFileInformationByHandle(h, &info)
+	if err == nil && (info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 || info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0) {
+		windows.CloseHandle(h)
+		return fmt.Errorf("%w: %s is not a plain directory", ErrUnsafePath, path)
+	}
+	if err == nil && hasPrivateDACL(h, true) {
+		windows.CloseHandle(h)
+		return nil
+	}
+	windows.CloseHandle(h)
+	if err != nil {
+		return err
+	}
+	wh, err := openReparseSafe(path, windows.FILE_READ_ATTRIBUTES|windows.READ_CONTROL|windows.WRITE_DAC, true)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(wh)
+	return setPrivateHandle(wh, true)
+}
+
+func ensureFileProtected(path string) error {
+	h, err := openReparseSafe(path, windows.FILE_READ_ATTRIBUTES|windows.READ_CONTROL, false)
+	if err != nil {
+		return err
+	}
+	var info windows.ByHandleFileInformation
+	err = windows.GetFileInformationByHandle(h, &info)
+	if err != nil {
+		windows.CloseHandle(h)
+		return err
+	}
+	if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		windows.CloseHandle(h)
+		return fmt.Errorf("%w: %s is a reparse point", ErrUnsafePath, path)
+	}
+	if info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0 {
+		windows.CloseHandle(h)
+		return fmt.Errorf("%w: %s has the wrong type", ErrUnsafePath, path)
+	}
+	if info.NumberOfLinks != 1 {
+		windows.CloseHandle(h)
+		return fmt.Errorf("%w: %s has hard links", ErrUnsafePath, path)
+	}
+	if hasPrivateDACL(h, false) {
+		windows.CloseHandle(h)
+		return nil
+	}
+	windows.CloseHandle(h)
+	return protectFile(path)
 }
 
 // protectFile gives a regular file the private DACL.
 func protectFile(path string) error {
-	h, err := openReparseSafe(path, windows.FILE_READ_ATTRIBUTES, false)
+	h, err := openReparseSafe(path, windows.FILE_READ_ATTRIBUTES|windows.READ_CONTROL|windows.WRITE_DAC, false)
 	if err != nil {
 		return err
 	}

@@ -9,12 +9,39 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
+
+var mirrorHashBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 32<<10)
+		return &b
+	},
+}
+
+// DigestFile computes the SHA-256 hex digest of path without loading the whole
+// file into memory.
+func DigestFile(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	bp := mirrorHashBufPool.Get().(*[]byte)
+	defer mirrorHashBufPool.Put(bp)
+	if _, err := io.CopyBuffer(h, f, *bp); err != nil {
+		return "", err
+	}
+	var sum [sha256.Size]byte
+	return hex.EncodeToString(h.Sum(sum[:0])), nil
+}
 
 // The launcher can be rolled back to the previous build by the stub when a new
 // version fails to start. The previous build does not know about the database, so
@@ -207,9 +234,10 @@ func (db *DB) RecordMirrors(ctx context.Context, tx *sql.Tx, domain string, file
 // the previous build deleted stops being reported as changed forever.
 func (db *DB) DropMirrorsUnder(ctx context.Context, tx *sql.Tx, domain, dir string) error {
 	prefix := dir + string(os.PathSeparator)
+	upper := dir + string(os.PathSeparator+1)
 	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM compat_mirrors WHERE domain = ? AND substr(path, 1, length(?)) = ?`,
-		domain, prefix, prefix); err != nil {
+		`DELETE FROM compat_mirrors WHERE domain = ? AND path >= ? AND path < ?`,
+		domain, prefix, upper); err != nil {
 		return fmt.Errorf("database: drop %s mirrors: %w", domain, err)
 	}
 	return nil
@@ -224,14 +252,14 @@ func (db *DB) MirrorStale(ctx context.Context, domain string) (bool, error) {
 		return false, err
 	}
 	for _, record := range records {
-		current, err := os.ReadFile(record.Path)
+		digest, err := DigestFile(record.Path)
 		if errors.Is(err, os.ErrNotExist) {
 			return true, nil
 		}
 		if err != nil {
 			return false, err
 		}
-		if Digest(current) != record.Digest {
+		if digest != record.Digest {
 			return true, nil
 		}
 	}

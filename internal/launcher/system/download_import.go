@@ -4,9 +4,6 @@ package system
 
 import (
 	"context"
-	"errors"
-	"fmt"
-	"os"
 	"path/filepath"
 
 	"github.com/nerv-base/Oddward/internal/gamedl"
@@ -28,21 +25,5 @@ func (b *GameDownloadBackend) ImportLegacy(ctx context.Context) error {
 	if err := gamedl.ImportLegacy(ctx, b.DB, root); err != nil {
 		return err
 	}
-	entries, err := os.ReadDir(root)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("download state %s: %w", root, err)
-	}
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		dir := filepath.Join(root, entry.Name())
-		if err := gameinstall.ImportPreloadLegacy(ctx, b.DB, dir); err != nil {
-			return err
-		}
-	}
-	return nil
+	return gameinstall.ImportPreloadLegacyAll(ctx, b.DB, root)
 }

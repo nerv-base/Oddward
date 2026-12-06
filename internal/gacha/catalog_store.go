@@ -194,10 +194,17 @@ func (s *Store) importCatalog(ctx context.Context) (source, detail string, err e
 
 // putCatalog writes the filtered names and their catalog time inside tx.
 func putCatalog(ctx context.Context, tx *sql.Tx, items map[string]string, fetchedAt time.Time) error {
+	if len(items) == 0 {
+		return nil
+	}
+	stmt, err := tx.PrepareContext(ctx, `INSERT INTO gacha_item_names(item_id, name, updated_at) VALUES(?, ?, ?)`)
+	if err != nil {
+		return fmt.Errorf("prepare gacha item name: %w", err)
+	}
+	defer stmt.Close()
+	stamp := database.Stamp(fetchedAt)
 	for id, name := range items {
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO gacha_item_names(item_id, name, updated_at) VALUES(?, ?, ?)`,
-			id, name, database.Stamp(fetchedAt)); err != nil {
+		if _, err := stmt.ExecContext(ctx, id, name, stamp); err != nil {
 			return fmt.Errorf("store gacha item name: %w", err)
 		}
 	}

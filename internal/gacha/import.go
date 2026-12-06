@@ -73,7 +73,7 @@ func (s *Store) importArchives(ctx context.Context) (source, detail string, err 
 		if _, err := tx.ExecContext(ctx, `DELETE FROM gacha_archives`); err != nil {
 			return fmt.Errorf("replace gacha archives: %w", err)
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM compat_mirrors WHERE domain LIKE ?`, Domain+"/%"); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM compat_mirrors WHERE domain >= ? AND domain < ?`, Domain+"/", Domain+"0"); err != nil {
 			return fmt.Errorf("replace gacha mirror records: %w", err)
 		}
 		for _, file := range files {
@@ -133,30 +133,40 @@ func (s *Store) scanArchives(ctx context.Context) ([]legacyArchive, bool, error)
 // file, or an archive file exists that this build never recorded. Both mean an
 // older build wrote the directory after the last reconcile.
 func (s *Store) mirrorsChanged(ctx context.Context) (bool, error) {
-	rows, err := s.db.Query(ctx, `SELECT path, digest FROM compat_mirrors WHERE domain LIKE ?`, Domain+"/%")
+	rows, err := s.db.Query(ctx, `SELECT path, digest FROM compat_mirrors WHERE domain >= ? AND domain < ?`, Domain+"/", Domain+"0")
 	if err != nil {
 		return false, err
 	}
-	defer rows.Close()
-	recorded := map[string]bool{}
+	type recordedMirror struct {
+		path, digest string
+	}
+	var list []recordedMirror
 	for rows.Next() {
-		var path, digest string
-		if err := rows.Scan(&path, &digest); err != nil {
+		var m recordedMirror
+		if err := rows.Scan(&m.path, &m.digest); err != nil {
+			rows.Close()
 			return false, err
 		}
-		recorded[path] = true
-		data, err := os.ReadFile(path)
+		list = append(list, m)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return false, err
+	}
+	rows.Close()
+
+	recorded := make(map[string]bool, len(list))
+	for _, m := range list {
+		recorded[m.path] = true
+		digest, err := database.DigestFile(m.path)
 		if err != nil {
 			// A recorded file that is gone or unreadable is a change too; the
 			// importer reports the details and leaves the rows alone on failure.
 			return true, nil
 		}
-		if database.Digest(data) != digest {
+		if digest != m.digest {
 			return true, nil
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return false, err
 	}
 	entries, err := os.ReadDir(s.dir)
 	if errors.Is(err, os.ErrNotExist) {

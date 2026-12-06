@@ -169,19 +169,15 @@ func main() {
 		}
 		// The home account row lists the same saved accounts the login window
 		// offers; choosing one only changes which account the next login
-		// proposes.
+		// proposes. ListBasic skips DPAPI Tajiduo decryption on the home row.
 		s.HomeAccounts = func(ctx context.Context, _ uint64) ([]state.SavedAccount, string, error) {
-			list, _, err := accountStore.List()
+			list, last, err := accountStore.ListBasic(ctx)
 			if err != nil {
 				return nil, "", err
 			}
 			out := make([]state.SavedAccount, 0, len(list))
 			for _, account := range list {
 				out = append(out, state.SavedAccount{ID: account.ID, Label: account.Label})
-			}
-			last, err := accountStore.Last()
-			if err != nil {
-				return out, "", err
 			}
 			return out, last, nil
 		}
@@ -205,24 +201,35 @@ func main() {
 			adapter := brandingCacheAdapter{cache: brandingStore}
 			s.BrandingCache = adapter
 			if record, err := adapter.Load(context.Background()); err == nil {
-				if art, decodeErr := ui.DecodeBitmap(record.Image); decodeErr == nil {
-					s.Slogan = art
-					s.BrandingSlogan = record.Slogan
-					s.BrandingVersion = record.VersionName
+				if len(record.Logo) > 0 {
+					if art, decodeErr := ui.DecodeBitmap(record.Logo); decodeErr == nil {
+						s.Logo = art
+					}
+				}
+				if len(record.Image) > 0 {
+					if art, decodeErr := ui.DecodeBitmap(record.Image); decodeErr == nil {
+						s.Slogan = art
+						s.BrandingSlogan = record.Slogan
+						s.BrandingVersion = record.VersionName
+					}
 				}
 			}
 		}
-		if art, err := launcher.LoadPoster(*background, *poster); err == nil {
-			s.Poster = art
-			// The launch tone follows each version's key art.
-			if tone, ok := launcher.PosterAccent(*background, *poster); ok {
-				s.Accent = tone
+		if art, tone, ok, err := launcher.LoadPosterAndAccent(*background, *poster); err == nil {
+			if art != nil {
+				s.Poster = art
+				if ok {
+					s.Accent = tone
+				}
 			}
 		} else {
 			log.Printf("static background unavailable: %v", err)
 		}
 		if art, err := launcher.LoadArtwork(*logo); err == nil {
-			s.Logo = art
+			if art != nil {
+				s.Logo = art
+				s.LogoLocal = true
+			}
 		} else {
 			log.Printf("logo unavailable: %v", err)
 		}

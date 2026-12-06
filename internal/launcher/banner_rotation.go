@@ -22,6 +22,11 @@ type bannerRotation struct {
 // Advance before building the cover so its image, title and click target all
 // come from the same selected slide. Pausing starts a fresh viewing interval.
 func (s *Shell) updateBannerRotation(c *ui.Context, module ui.Element) {
+	if !s.bannerSlide.wheelAt.IsZero() {
+		if rem := bannerWheelInterval - c.Now().Sub(s.bannerSlide.wheelAt); rem > 0 {
+			c.After(rem)
+		}
+	}
 	r := &s.bannerRotation
 	_, _, inside := module.PointerPosition()
 	if s.Model.Page != state.Home || s.Model.Overlay != state.NoOverlay || s.Model.News != state.NewsPresent ||

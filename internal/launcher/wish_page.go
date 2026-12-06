@@ -342,6 +342,69 @@ func (s *Shell) wishEmpty(c *ui.Context, data wishPageData, top float32) {
 	})
 }
 
+func wishPoolIdx(pool gacha.Pool) int {
+	switch pool {
+	case gacha.Limited:
+		return 0
+	case gacha.Permanent:
+		return 1
+	default:
+		return 2
+	}
+}
+
+func (s *Shell) ensureWishPoolRows(data wishPageData) *[3][]wishPreparedRow {
+	vc := &s.wish.view
+	recs := data.Archive.Records
+	var first, last gacha.Record
+	if len(recs) > 0 {
+		first, last = recs[0], recs[len(recs)-1]
+	}
+	if vc.roleID == data.Archive.RoleID && vc.count == len(recs) && vc.firstRec == first && vc.lastRec == last && vc.catalogLen == len(data.Catalog.Items) && vc.loc == data.Location {
+		return &vc.pools
+	}
+	vc.roleID = data.Archive.RoleID
+	vc.count = len(recs)
+	vc.firstRec = first
+	vc.lastRec = last
+	vc.catalogLen = len(data.Catalog.Items)
+	vc.loc = data.Location
+	vc.pools = [3][]wishPreparedRow{}
+	for i, r := range recs {
+		idx := wishPoolIdx(r.Pool)
+		name, known := wishItemName(data.Catalog, r.ItemID)
+		at := gacha.FormatTime(r.At, data.Location)
+		featured := r.Pool == gacha.Weapon && gacha.IsUp(r.Pool, r.ItemID)
+		label := fmt.Sprintf("%s，%d 抽，%s", name, r.Pity, at)
+		if featured {
+			label += "，当期限定"
+		}
+		initial := "?"
+		if known {
+			firstRune, _ := utf8.DecodeRuneInString(name)
+			initial = string(firstRune)
+		}
+		vc.pools[idx] = append(vc.pools[idx], wishPreparedRow{
+			index:    i,
+			itemID:   r.ItemID,
+			name:     name,
+			known:    known,
+			initial:  initial,
+			pityText: fmt.Sprintf("%d 抽", r.Pity),
+			label:    label,
+			featured: featured,
+			band:     gacha.Band(r.Pool, r.Pity),
+			barFill:  wishPityBarColor(r.Pool, r.Pity),
+			barPct:   max(float32(gacha.Ratio(r.Pool, r.Pity))*100, 12),
+			isArc:    r.Pool == gacha.Weapon || gacha.Kind(r.ItemID) == gacha.Arc,
+			rowKey:   fmt.Sprintf("wish-record-row-%d", i),
+			iconKey:  fmt.Sprintf("wish-icon-%d", i),
+			btnKey:   fmt.Sprintf("wish-record-%d", i),
+			barKey:   fmt.Sprintf("wish-bar-%d", i),
+		})
+	}
+	return &vc.pools
+}
 func wishPoolName(pool gacha.Pool) string {
 	switch pool {
 	case gacha.Limited:
@@ -354,15 +417,8 @@ func wishPoolName(pool gacha.Pool) string {
 }
 
 func (s *Shell) wishWarningColor() ui.Color {
-	tone := s.toneText()
-	distance := func(candidate ui.Color) int {
-		r, g, b := int(candidate.R)-int(tone.R), int(candidate.G)-int(tone.G), int(candidate.B)-int(tone.B)
-		return r*r + g*g + b*b
-	}
-	if distance(wishWarningWarm) >= distance(wishWarningCool) {
-		return wishWarningWarm
-	}
-	return wishWarningCool
+	s.ensureAccentCache()
+	return s.accentCache.warning
 }
 
 func wishPoolStatValue(stats gacha.PoolStatistics, value string) string {
@@ -486,20 +542,29 @@ func (s *Shell) wishPool(c *ui.Context, data wishPageData, pool gacha.Pool, widt
 				ui.Text(c, fmt.Sprintf("%d 条", stats.SCount)).FontSize(wishTextFootnote).TextColor(muted).SingleLine()
 			})
 
-			ui.Scroll(c.Key("wish-records-" + string(pool))).FillWidth().Grow(1).MinHeight(wishRecordsMinHeight).Scrollbars(true).Children(func() {
-				ui.Column(c).FillWidth().Gap(wishRowGap).Children(func() {
-					empty := true
-					for i, r := range data.Archive.Records {
-						if r.Pool == pool {
-							empty = false
-							s.wishRecord(c, data, r, i, highlight, nextHighlight)
-						}
-					}
-					if empty {
-						ui.Text(c, "尚无 S 级出货记录").FontSize(wishTextBody).TextColor(muted).Padding(8, 0)
-					}
+			poolIdx := wishPoolIdx(pool)
+			prepared := s.ensureWishPoolRows(data)[poolIdx]
+			if len(prepared) == 0 {
+				ui.Scroll(c.Key("wish-records-" + string(pool))).FillWidth().Grow(1).MinHeight(wishRecordsMinHeight).Scrollbars(true).Children(func() {
+					ui.Text(c, "尚无 S 级出货记录").FontSize(wishTextBody).TextColor(muted).Padding(8, 0)
 				})
-			})
+			} else {
+				ls := &s.wish.view.lists[poolIdx]
+				ls.Key = func(rowIdx int) any {
+					if rowIdx >= 0 && rowIdx < len(prepared) {
+						return prepared[rowIdx].index
+					}
+					return rowIdx
+				}
+				ui.List(c.Key("wish-records-"+string(pool)), ls, len(prepared), func(rowIdx int) {
+					if rowIdx < 0 || rowIdx >= len(prepared) {
+						return
+					}
+					ui.Box(c).FillWidth().Height(wishRowHeight+wishRowGap).Padding(0, 0, wishRowGap, 0).Children(func() {
+						s.wishPreparedRecord(c, data, &prepared[rowIdx], highlight, nextHighlight)
+					})
+				}).FillWidth().Grow(1).MinHeight(wishRecordsMinHeight).Scrollbars(true)
+			}
 
 			now := data.Now
 			if now.IsZero() {
@@ -547,56 +612,42 @@ func wishItemName(catalog gacha.Catalog, id string) (string, bool) {
 	return id, false
 }
 
-func (s *Shell) wishRecord(c *ui.Context, data wishPageData, r gacha.Record, index int, highlight string, nextHighlight *string) {
-	name, known := wishItemName(data.Catalog, r.ItemID)
-	band := gacha.Band(r.Pool, r.Pity)
-	at := gacha.FormatTime(r.At, data.Location)
-	featured := r.Pool == gacha.Weapon && gacha.IsUp(r.Pool, r.ItemID)
-	label := fmt.Sprintf("%s，%d 抽，%s", name, r.Pity, at)
-	if featured {
-		label += "，当期限定"
-	}
+func (s *Shell) wishPreparedRecord(c *ui.Context, data wishPageData, pr *wishPreparedRow, highlight string, nextHighlight *string) {
 	toneText := s.toneText()
 	prefs := c.Preferences()
 	opaque := prefs.HighContrast || prefs.ReduceTransparency
 	bandColor := toneText
-	if band == gacha.Boosted || band == gacha.Abnormal {
+	if pr.band == gacha.Boosted || pr.band == gacha.Abnormal {
 		bandColor = s.wishWarningColor()
 	}
-	row := ui.Row(c.Key(fmt.Sprintf("wish-record-row-%d", index))).Height(wishRowHeight).FillWidth().
+	row := ui.Row(c.Key(pr.rowKey)).Height(wishRowHeight).FillWidth().
 		Padding(0, 4).Gap(6).AlignItems(ui.Center).Radius(8).TextColor(paper)
 	var record ui.Element
 	row.Children(func() {
-		var image *ui.Bitmap
-		bounds := row.Bounds()
-		_, viewportHeight := c.Size()
-		if data.Image != nil && bounds.H > 0 && bounds.Y+bounds.H > 0 && bounds.Y < viewportHeight {
-			image = data.Image(r.ItemID)
+		var img *ui.Bitmap
+		if data.Image != nil {
+			img = data.Image(pr.itemID)
 		}
-		iconKey := c.Key(fmt.Sprintf("wish-icon-%d", index))
-		if image != nil {
-			ui.Image(iconKey, image).Size(wishIconSize, wishIconSize).Shrink(0).Radius(wishIconRadius).Fit(ui.Contain).Label(name)
+		iconKey := c.Key(pr.iconKey)
+		if img != nil {
+			ui.Image(iconKey, img).Size(wishIconSize, wishIconSize).Shrink(0).Radius(wishIconRadius).Fit(ui.Contain).Label(pr.name)
 		} else {
 			ui.Box(iconKey).Size(wishIconSize, wishIconSize).Shrink(0).Radius(wishIconRadius).
 				Background(ui.RGBA(255, 255, 255, .07)).Border(1, ui.RGBA(255, 255, 255, .08)).
-				Role(ui.RoleImage).Label(name + "，图片不可用").Children(func() {
-				first := '?'
-				if known {
-					first, _ = utf8.DecodeRuneInString(name)
-				}
-				ui.Text(c, string(first)).FontSize(wishTextIcon).TextColor(muted).Absolute().Left(wishIconInitialLeft).Top(wishIconInitialTop).PassThrough()
-				if r.Pool == gacha.Weapon || gacha.Kind(r.ItemID) == gacha.Arc {
+				Role(ui.RoleImage).Label(pr.name + "，图片不可用").Children(func() {
+				ui.Text(c, pr.initial).FontSize(wishTextIcon).TextColor(muted).Absolute().Left(wishIconInitialLeft).Top(wishIconInitialTop).PassThrough()
+				if pr.isArc {
 					ui.Text(c, "◇").FontSize(wishTextIndex).TextColor(muted).Absolute().Right(wishIconCornerRight).Bottom(wishIconCornerBottom).PassThrough()
 				}
 			})
 		}
-		record = ui.ButtonBase(c.Key(fmt.Sprintf("wish-record-%d", index))).Label(label).Tooltip(label).Grow(1).MinWidth(0).Height(wishRowHeight).TextColor(paper)
+		record = ui.ButtonBase(c.Key(pr.btnKey)).Label(pr.label).Tooltip(pr.label).Grow(1).MinWidth(0).Height(wishRowHeight).TextColor(paper)
 		record.OnClick(func() { record.Focus() }).Children(func() {
 			ui.Row(c).FillWidth().Height(wishRowHeight).AlignItems(ui.Center).Gap(6).Children(func() {
 				ui.Box(c).Grow(1).MinWidth(0).Height(wishRowHeight).Children(func() {
-					fill := wishPityBarColor(r.Pool, r.Pity)
-					bar := ui.Box(c.Key(fmt.Sprintf("wish-bar-%d", index))).Absolute().Left(0).Top(wishRecordBarInsetTop).Bottom(wishRecordBarInsetBottom).
-						WidthPercent(max(float32(gacha.Ratio(r.Pool, r.Pity))*100, 12)).Radius(wishRecordBarRadius).PassThrough()
+					fill := pr.barFill
+					bar := ui.Box(c.Key(pr.barKey)).Absolute().Left(0).Top(wishRecordBarInsetTop).Bottom(wishRecordBarInsetBottom).
+						WidthPercent(pr.barPct).Radius(wishRecordBarRadius).PassThrough()
 					if opaque {
 						bar.Background(fill.Mix(ink, wishOpaqueBarMix))
 					} else {
@@ -610,8 +661,8 @@ func (s *Shell) wishRecord(c *ui.Context, data wishPageData, r gacha.Record, ind
 							Width(2.5).Radius(1.25).Background(fill.Mix(pureWhite, .20)).PassThrough()
 					}
 					ui.Row(c).FillWidth().Height(wishRowHeight).Padding(0, 8).Gap(6).AlignItems(ui.Center).Children(func() {
-						title := ui.Text(c, name).FontSize(wishTextBody).FontWeight(600).SingleLine().Grow(1).Shrink(1)
-						if !known {
+						title := ui.Text(c, pr.name).FontSize(wishTextBody).FontWeight(600).SingleLine().Grow(1).Shrink(1)
+						if !pr.known {
 							title.Font(wishMonospace)
 							ui.Row(c).Height(16).Padding(0, 5).Radius(5).AlignItems(ui.Center).
 								Background(ui.RGBA(255, 255, 255, .06)).Border(1, ui.RGBA(255, 255, 255, .08)).Children(func() {
@@ -622,23 +673,23 @@ func (s *Shell) wishRecord(c *ui.Context, data wishPageData, r gacha.Record, ind
 				})
 				ui.Column(c).Width(wishRecordPityWidth).Shrink(0).AlignItems(ui.End).Children(func() {
 					ui.Row(c).FillWidth().Justify(ui.End).AlignItems(ui.Center).Gap(4).Children(func() {
-						if featured {
+						if pr.featured {
 							ui.Row(c).Height(16).Padding(0, 4).Radius(5).AlignItems(ui.Center).
 								Background(wishUpAccent.Alpha(.18)).Children(func() {
 								ui.Text(c, "up!").FontSize(10).FontWeight(700).TextColor(wishUpAccent).SingleLine()
 							})
 						}
-						ui.Text(c, fmt.Sprintf("%d 抽", r.Pity)).Font(monoFont).FontSize(wishTextNumber).FontWeight(600).TextColor(bandColor).SingleLine()
+						ui.Text(c, pr.pityText).Font(monoFont).FontSize(wishTextNumber).FontWeight(600).TextColor(bandColor).SingleLine()
 					})
 				})
 			})
 		})
 	})
 	if row.Hovered() || record.Focused() {
-		*nextHighlight = r.ItemID
+		*nextHighlight = pr.itemID
 	}
 	fill := ui.Transparent
-	if highlight == r.ItemID {
+	if highlight == pr.itemID {
 		fill = toneText.Alpha(wishHighlightOpacity)
 		if opaque {
 			fill = toneText.Mix(ink, wishOpaqueHighlightMix)

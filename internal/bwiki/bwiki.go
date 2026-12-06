@@ -188,12 +188,21 @@ func normalRarity(v string) string {
 // the updater can roll the launcher back to a build that reads only files. Icon
 // bytes stay plain files: a lookup already costs one os.ReadFile, so an
 // asset_cache row would only duplicate size and digest without saving a read.
+type iconFlight struct {
+	done chan struct{}
+	data []byte
+	err  error
+}
+
 type Store struct {
 	db      *database.DB
 	dir     string
 	fetcher *Fetcher
 	now     func() time.Time
 	mu      sync.Mutex
+	cached  Catalog
+	hasMem  bool
+	flights map[string]*iconFlight
 }
 
 // Open binds the catalog to db and the icon cache to dir, which must be
@@ -217,7 +226,11 @@ func Open(db *database.DB, dir string, client *http.Client) (*Store, error) {
 func (s *Store) ImportLegacy(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, err := s.db.RunImport(ctx, Domain, ImportVersion, s.importLegacy)
+	ran, err := s.db.RunImport(ctx, Domain, ImportVersion, s.importLegacy)
+	if ran {
+		s.hasMem = false
+		s.cached = Catalog{}
+	}
 	return err
 }
 
@@ -228,9 +241,16 @@ func (s *Store) Catalog(ctx context.Context) (Catalog, error) {
 }
 
 func (s *Store) catalog(ctx context.Context) (Catalog, error) {
+	if s.hasMem && s.now().Sub(s.cached.FetchedAt) < cacheTTL {
+		return s.cached, nil
+	}
 	cached, cacheErr := s.load(ctx)
-	if cacheErr == nil && s.now().Sub(cached.FetchedAt) < cacheTTL {
-		return cached, nil
+	if cacheErr == nil {
+		s.cached = cached
+		s.hasMem = true
+		if s.now().Sub(cached.FetchedAt) < cacheTTL {
+			return cached, nil
+		}
 	}
 	fresh, err := s.fetcher.Fetch(ctx)
 	if err != nil {
@@ -242,6 +262,8 @@ func (s *Store) catalog(ctx context.Context) (Catalog, error) {
 	if err := s.save(ctx, fresh); err != nil {
 		return fresh, err
 	}
+	s.cached = fresh
+	s.hasMem = true
 	return fresh, nil
 }
 
@@ -255,6 +277,8 @@ func (s *Store) Refresh(ctx context.Context) (Catalog, error) {
 	if err := s.save(ctx, fresh); err != nil {
 		return fresh, err
 	}
+	s.cached = fresh
+	s.hasMem = true
 	return fresh, nil
 }
 
@@ -264,23 +288,52 @@ var imagePattern = regexp.MustCompile(`(?s)<div class="img-container">.*?<img[^>
 // Only the identifier's entry needs to exist in the arc cache.
 func (s *Store) Icon(ctx context.Context, id string) ([]byte, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	c, err := s.catalog(ctx)
 	if err != nil && len(c.Items) == 0 {
+		s.mu.Unlock()
 		return nil, err
 	}
 	entry, ok := c.Lookup(id)
 	if !ok {
+		s.mu.Unlock()
 		return nil, errors.New("bwiki: no arc for identifier")
 	}
 	file := filepath.Join(s.dir, "icons", id+".img")
 	if data, err := os.ReadFile(file); err == nil && len(data) > 0 && len(data) <= maxIconSize {
+		s.mu.Unlock()
 		return data, nil
 	}
+	if s.flights == nil {
+		s.flights = make(map[string]*iconFlight)
+	}
+	if fl, active := s.flights[id]; active {
+		s.mu.Unlock()
+		select {
+		case <-fl.done:
+			return fl.data, fl.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	fl := &iconFlight{done: make(chan struct{})}
+	s.flights[id] = fl
+	s.mu.Unlock()
+
+	data, fetchErr := s.fetchAndCacheIcon(ctx, file, entry.Name)
+
+	s.mu.Lock()
+	fl.data, fl.err = data, fetchErr
+	close(fl.done)
+	delete(s.flights, id)
+	s.mu.Unlock()
+	return data, fetchErr
+}
+
+func (s *Store) fetchAndCacheIcon(ctx context.Context, file, name string) ([]byte, error) {
 	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
 		return nil, err
 	}
-	iconURL, err := s.iconURL(ctx, entry.Name)
+	iconURL, err := s.iconURL(ctx, name)
 	if err != nil {
 		return nil, err
 	}
@@ -405,11 +458,17 @@ func putArcs(ctx context.Context, tx *sql.Tx, c Catalog) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM gacha_arcs_meta`); err != nil {
 		return fmt.Errorf("bwiki: replace arc cache time: %w", err)
 	}
-	for key, item := range c.Items {
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO gacha_arcs(item_id, name, rarity, updated_at) VALUES(?, ?, ?, ?)`,
-			"fork_"+key, item.Name, item.Rarity, database.Stamp(c.FetchedAt)); err != nil {
-			return fmt.Errorf("bwiki: store arc: %w", err)
+	if len(c.Items) > 0 {
+		stmt, err := tx.PrepareContext(ctx, `INSERT INTO gacha_arcs(item_id, name, rarity, updated_at) VALUES(?, ?, ?, ?)`)
+		if err != nil {
+			return fmt.Errorf("bwiki: prepare arc: %w", err)
+		}
+		defer stmt.Close()
+		stamp := database.Stamp(c.FetchedAt)
+		for key, item := range c.Items {
+			if _, err := stmt.ExecContext(ctx, "fork_"+key, item.Name, item.Rarity, stamp); err != nil {
+				return fmt.Errorf("bwiki: store arc: %w", err)
+			}
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `

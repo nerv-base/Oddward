@@ -4,6 +4,7 @@ package system
 
 import (
 	"context"
+	"image"
 	"net/http"
 
 	"github.com/nerv-base/Oddward/internal/launcher"
@@ -16,6 +17,14 @@ type launcherBackground struct {
 
 func NewLauncherBackground(dir string, transport http.RoundTripper) launcher.BackgroundSource {
 	return &launcherBackground{client: launchmedia.New(dir, transport)}
+}
+
+func (b *launcherBackground) CachedPoster() (image.Image, error) {
+	return b.client.CachedPoster()
+}
+
+func (b *launcherBackground) CachedVideo() []byte {
+	return b.client.CachedVideo()
 }
 
 func (b *launcherBackground) Cached() (launcher.BackgroundAssets, error) {

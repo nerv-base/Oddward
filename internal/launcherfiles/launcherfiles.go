@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 const (
@@ -175,6 +176,11 @@ func Install(ctx context.Context, client *http.Client, root string, m Manifest, 
 		return err
 	}
 	total := TotalSize(files)
+	type job struct {
+		file   File
+		target string
+	}
+	var missing []job
 	var done int64
 	if progress != nil {
 		progress(0, total)
@@ -186,22 +192,69 @@ func Install(ctx context.Context, client *http.Client, root string, m Manifest, 
 		}
 		if sameFile(target, f) {
 			done += f.Size
-			if progress != nil {
-				progress(done, total)
-			}
 			continue
 		}
-		base := done
-		if err := downloadFile(ctx, client, m.BaseURL, f, target, func(written int64) {
-			if progress != nil {
-				progress(base+min(written, f.Size), total)
+		missing = append(missing, job{file: f, target: target})
+	}
+	if done > 0 && progress != nil {
+		progress(done, total)
+	}
+	if len(missing) > 0 {
+		workers := min(4, len(missing))
+		wctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		var mu sync.Mutex
+		inFlight := make([]int64, len(missing))
+		var reported int64 = done
+		reportProgress := func(idx int, written int64) {
+			if progress == nil {
+				return
 			}
-		}); err != nil {
-			return err
+			mu.Lock()
+			if wctx.Err() == nil {
+				delta := written - inFlight[idx]
+				if delta > 0 {
+					inFlight[idx] = written
+					done += delta
+					if done > reported {
+						reported = done
+						progress(min(done, total), total)
+					}
+				}
+			}
+			mu.Unlock()
 		}
-		done = base + f.Size
-		if progress != nil {
-			progress(done, total)
+		jobs := make(chan int, len(missing))
+		for i := range missing {
+			jobs <- i
+		}
+		close(jobs)
+		var firstErr error
+		var errOnce sync.Once
+		var wg sync.WaitGroup
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for idx := range jobs {
+					if wctx.Err() != nil {
+						return
+					}
+					j := missing[idx]
+					err := downloadFile(wctx, client, m.BaseURL, j.file, j.target, func(written int64) {
+						reportProgress(idx, min(written, j.file.Size))
+					})
+					if err != nil {
+						errOnce.Do(func() { firstErr = err; cancel() })
+						return
+					}
+					reportProgress(idx, j.file.Size)
+				}
+			}()
+		}
+		wg.Wait()
+		if firstErr != nil {
+			return firstErr
 		}
 	}
 	return writePointer(root)
@@ -329,16 +382,25 @@ func pointerMatches(root string) bool {
 	return err == nil
 }
 
+var hashBufPool = sync.Pool{New: func() any { b := make([]byte, 64<<10); return &b }}
+
 func sameFile(target string, f File) bool {
 	s, err := os.Stat(target)
 	if err != nil || !s.Mode().IsRegular() || s.Size() != f.Size {
 		return false
 	}
-	data, err := os.ReadFile(target)
+	file, err := os.Open(target)
 	if err != nil {
 		return false
 	}
-	return md5Hex(data) == f.MD5
+	defer file.Close()
+	h := md5.New()
+	ptr := hashBufPool.Get().(*[]byte)
+	defer hashBufPool.Put(ptr)
+	if _, err := io.CopyBuffer(h, file, *ptr); err != nil {
+		return false
+	}
+	return hex.EncodeToString(h.Sum(nil)) == f.MD5
 }
 
 func targetPath(dir, manifestPath string) (string, error) {

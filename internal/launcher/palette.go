@@ -4,6 +4,7 @@ package launcher
 
 import (
 	"image"
+	"image/color"
 	_ "image/jpeg"
 	_ "image/png"
 	"math"
@@ -12,6 +13,21 @@ import (
 
 	"github.com/egoist/mygo/ui"
 )
+
+// srgbLinearLUT precomputes the exact WCAG 2.x sRGB-to-linear transfer curve
+// for all 256 uint8 channel levels, avoiding repeated math.Pow(..., 2.4) calls.
+var srgbLinearLUT = func() [256]float64 {
+	var lut [256]float64
+	for i := range lut {
+		f := float64(i) / 255
+		if f <= .04045 {
+			lut[i] = f / 12.92
+		} else {
+			lut[i] = math.Pow((f+.055)/1.055, 2.4)
+		}
+	}
+	return lut
+}()
 
 // defaultAccent is the launch tone when no key art is loaded or the art has no
 // usable hue: a warm radiant amber-gold that reads crisply on dark glass.
@@ -33,24 +49,70 @@ func ArtAccent(img image.Image) (ui.Color, bool) {
 	var sumS [bins]float64
 	samples := 0
 	stepX, stepY := max(b.Dx()/96, 1), max(b.Dy()/54, 1)
-	for y := b.Min.Y; y < b.Max.Y; y += stepY {
-		for x := b.Min.X; x < b.Max.X; x += stepX {
-			samples++
-			r, g, bl, a := img.At(x, y).RGBA()
-			if a < 0x8000 {
-				continue
+	accumulate := func(r, g, bl float64) {
+		h, s, v := hsv(r, g, bl)
+		if s < .28 || v < .2 {
+			return
+		}
+		w := s * s * v
+		i := int(h/10) % bins
+		weight[i] += w
+		sin, cos := math.Sincos(h * math.Pi / 180)
+		sumX[i] += w * cos
+		sumY[i] += w * sin
+		sumS[i] += w * s
+	}
+	const inv255 = 1.0 / 255.0
+	const inv65535 = 1.0 / 65535.0
+	switch src := img.(type) {
+	case *image.RGBA:
+		for y := b.Min.Y; y < b.Max.Y; y += stepY {
+			rowOff := (y - src.Rect.Min.Y) * src.Stride
+			for x := b.Min.X; x < b.Max.X; x += stepX {
+				samples++
+				off := rowOff + (x-src.Rect.Min.X)*4
+				a := src.Pix[off+3]
+				if a < 0x80 {
+					continue
+				}
+				accumulate(float64(src.Pix[off])*inv255, float64(src.Pix[off+1])*inv255, float64(src.Pix[off+2])*inv255)
 			}
-			h, s, v := hsv(float64(r)/0xffff, float64(g)/0xffff, float64(bl)/0xffff)
-			if s < .28 || v < .2 {
-				continue
+		}
+	case *image.NRGBA:
+		for y := b.Min.Y; y < b.Max.Y; y += stepY {
+			rowOff := (y - src.Rect.Min.Y) * src.Stride
+			for x := b.Min.X; x < b.Max.X; x += stepX {
+				samples++
+				off := rowOff + (x-src.Rect.Min.X)*4
+				a := src.Pix[off+3]
+				if a < 0x80 {
+					continue
+				}
+				// Match color.NRGBA.RGBA() premultiplied channel scaling.
+				scale := (float64(a) / 255.0) * inv255
+				accumulate(float64(src.Pix[off])*scale, float64(src.Pix[off+1])*scale, float64(src.Pix[off+2])*scale)
 			}
-			w := s * s * v
-			i := int(h/10) % bins
-			weight[i] += w
-			rad := h * math.Pi / 180
-			sumX[i] += w * math.Cos(rad)
-			sumY[i] += w * math.Sin(rad)
-			sumS[i] += w * s
+		}
+	case *image.YCbCr:
+		for y := b.Min.Y; y < b.Max.Y; y += stepY {
+			for x := b.Min.X; x < b.Max.X; x += stepX {
+				samples++
+				yi := src.YOffset(x, y)
+				ci := src.COffset(x, y)
+				rr, gg, bb := color.YCbCrToRGB(src.Y[yi], src.Cb[ci], src.Cr[ci])
+				accumulate(float64(rr)*inv255, float64(gg)*inv255, float64(bb)*inv255)
+			}
+		}
+	default:
+		for y := b.Min.Y; y < b.Max.Y; y += stepY {
+			for x := b.Min.X; x < b.Max.X; x += stepX {
+				samples++
+				r, g, bl, a := img.At(x, y).RGBA()
+				if a < 0x8000 {
+					continue
+				}
+				accumulate(float64(r)*inv65535, float64(g)*inv65535, float64(bl)*inv65535)
+			}
 		}
 	}
 	best, bestScore, total := -1, 0., 0.
@@ -199,14 +261,7 @@ func hslColor(h, s, l float64) ui.Color {
 }
 
 func luminance(c ui.Color) float64 {
-	lin := func(v uint8) float64 {
-		f := float64(v) / 255
-		if f <= .04045 {
-			return f / 12.92
-		}
-		return math.Pow((f+.055)/1.055, 2.4)
-	}
-	return .2126*lin(c.R) + .7152*lin(c.G) + .0722*lin(c.B)
+	return .2126*srgbLinearLUT[c.R] + .7152*srgbLinearLUT[c.G] + .0722*srgbLinearLUT[c.B]
 }
 
 func contrastRatio(a, b ui.Color) float64 {

@@ -182,22 +182,35 @@ func (db *DB) prepare(ctx context.Context, existed bool) error {
 	if err != nil {
 		return err
 	}
-	if existed && version > 0 {
-		// A quick check costs a few milliseconds on a healthy file and catches a
-		// truncated or overwritten database before any migration touches it.
+	latest := SchemaVersion()
+	if existed && version > 0 && (version < latest || hasNonEmptyWAL(db.path)) {
+		// Run a full structural quick_check before schema upgrades or after an
+		// unclean shutdown (non-empty WAL). Clean steady-state opens still read
+		// the database header (user_version) and verify schema_migrations
+		// checksums synchronously.
 		if err := db.QuickCheck(ctx); err != nil {
 			return err
 		}
 	}
-	if err := db.migrate(ctx, version); err != nil {
-		return err
-	}
-	current, err := db.userVersion(ctx)
+	applied, err := db.migrate(ctx, version)
 	if err != nil {
 		return err
 	}
-	db.version = current
+	if applied {
+		current, err := db.userVersion(ctx)
+		if err != nil {
+			return err
+		}
+		db.version = current
+	} else {
+		db.version = version
+	}
 	return db.protectFiles()
+}
+
+func hasNonEmptyWAL(dbPath string) bool {
+	info, err := os.Lstat(dbPath + "-wal")
+	return err == nil && info.Size() > 0
 }
 
 func (db *DB) openPools(writable bool) error {
@@ -241,21 +254,27 @@ func (db *DB) dsn(primary bool) string {
 	b.WriteString("file:")
 	b.WriteString(escapeURI(db.path))
 	b.WriteString("?mode=")
-	if db.opts.ReadOnly {
+	switch {
+	case db.opts.ReadOnly:
 		b.WriteString("ro")
-	} else {
+	case primary:
 		b.WriteString("rwc")
+	default:
+		b.WriteString("rw")
 	}
 	b.WriteString("&_pragma=busy_timeout(")
 	b.WriteString(strconv.FormatInt(db.opts.BusyTimeout.Milliseconds(), 10))
 	b.WriteString(")")
 	b.WriteString("&_pragma=foreign_keys(1)")
-	if !db.opts.ReadOnly {
+	b.WriteString("&_pragma=cache_size(-8000)")
+	if primary && !db.opts.ReadOnly {
 		b.WriteString("&_pragma=journal_mode(WAL)")
 		b.WriteString("&_pragma=synchronous(FULL)")
 		b.WriteString("&_pragma=wal_autocheckpoint(")
 		b.WriteString(strconv.Itoa(walAutocheckpointPages))
 		b.WriteString(")")
+	} else if !primary && !db.opts.ReadOnly {
+		b.WriteString("&_pragma=query_only(1)")
 	}
 	b.WriteString("&_pragma=temp_store(memory)")
 	if primary && !db.opts.ReadOnly {
@@ -383,6 +402,11 @@ func (db *DB) Close() error {
 	db.closeOnce.Do(func() {
 		db.closed.Store(true)
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if !db.opts.ReadOnly && db.write != nil {
+			db.mu.Lock()
+			_, _ = db.write.ExecContext(ctx, "PRAGMA optimize")
+			db.mu.Unlock()
+		}
 		if cerr := db.checkpoint(ctx); cerr != nil {
 			err = cerr
 		}

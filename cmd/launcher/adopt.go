@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nerv-base/Oddward/internal/brandingcache"
@@ -46,28 +47,68 @@ func adoptLegacyRecords(
 ) error {
 	ctx, cancel := context.WithTimeout(context.Background(), adoptTimeout)
 	defer cancel()
-	var failed []string
-	keep := func(what string, err error) {
-		if err != nil {
-			failed = append(failed, fmt.Sprintf("%s: %v", what, err))
-		}
+
+	// Independent domains touch disjoint mirror files and tables; verifying
+	// their mirrors concurrently overlaps disk I/O and SHA-256 hashing across
+	// CPU cores while db.Tx still serializes any actual SQLite writes.
+	type outcome struct {
+		name  string
+		fatal bool
+		err   error
 	}
-	report := func(what string, err error) {
-		if err != nil {
-			log.Printf("%s not adopted, keeping stored records: %v", what, err)
-		}
+	tasks := []struct {
+		name  string
+		fatal bool
+		run   func() error
+	}{
+		{"launcher settings", true, func() error {
+			_, err := db.RunImport(ctx, launchsettings.Domain, launchsettings.ImportVersion, settings.ImportLegacy)
+			return err
+		}},
+		{"gacha archives", true, func() error { return archives.ImportLegacy(ctx) }},
+		{"account records", true, func() error { return accountStore.ImportLegacy(ctx) }},
+		{"check-in records", true, func() error { return records.ImportLegacy(ctx) }},
+		{"download, install and preload records", true, func() error { return downloads.ImportLegacy(ctx) }},
+		{"news cache", false, func() error {
+			_, err := db.RunImport(ctx, news.Domain, news.ImportVersion, announcements.ImportLegacy)
+			return err
+		}},
 	}
-	_, err := db.RunImport(ctx, launchsettings.Domain, launchsettings.ImportVersion, settings.ImportLegacy)
-	keep("launcher settings", err)
-	keep("gacha archives", archives.ImportLegacy(ctx))
-	keep("account records", accountStore.ImportLegacy(ctx))
-	keep("check-in records", records.ImportLegacy(ctx))
-	keep("download, install and preload records", downloads.ImportLegacy(ctx))
-	_, err = db.RunImport(ctx, news.Domain, news.ImportVersion, announcements.ImportLegacy)
-	report("news cache", err)
 	if brandingStore != nil {
-		_, err = db.RunImport(ctx, brandingcache.Domain, brandingcache.ImportVersion, brandingStore.ImportLegacy)
-		report("branding cache", err)
+		tasks = append(tasks, struct {
+			name  string
+			fatal bool
+			run   func() error
+		}{"branding cache", false, func() error {
+			_, err := db.RunImport(ctx, brandingcache.Domain, brandingcache.ImportVersion, brandingStore.ImportLegacy)
+			return err
+		}})
+	}
+	results := make([]outcome, len(tasks))
+	var wg sync.WaitGroup
+	wg.Add(len(tasks))
+	for i, task := range tasks {
+		go func(idx int, t struct {
+			name  string
+			fatal bool
+			run   func() error
+		}) {
+			defer wg.Done()
+			results[idx] = outcome{name: t.name, fatal: t.fatal, err: t.run()}
+		}(i, task)
+	}
+	wg.Wait()
+
+	var failed []string
+	for _, r := range results {
+		if r.err == nil {
+			continue
+		}
+		if r.fatal {
+			failed = append(failed, fmt.Sprintf("%s: %v", r.name, r.err))
+		} else {
+			log.Printf("%s not adopted, keeping stored records: %v", r.name, r.err)
+		}
 	}
 	if len(failed) > 0 {
 		return fmt.Errorf("legacy records could not be adopted: %s", strings.Join(failed, "; "))

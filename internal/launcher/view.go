@@ -272,24 +272,57 @@ func launcherTheme() *ui.Theme {
 	return &t
 }
 
+func (s *Shell) ensureAccentCache() {
+	if s.accentCache.valid && s.accentCache.accent == s.Accent && s.accentCache.follow == s.Model.AccentFollow {
+		return
+	}
+	tone := defaultAccent
+	if s.Accent.A != 0 && s.Model.AccentFollow {
+		tone = s.Accent
+	}
+	toneText := accentReadable(tone)
+	dist := func(candidate ui.Color) int {
+		r, g, b := int(candidate.R)-int(toneText.R), int(candidate.G)-int(toneText.G), int(candidate.B)-int(toneText.B)
+		return r*r + g*g + b*b
+	}
+	warning := wishWarningCool
+	if dist(wishWarningWarm) >= dist(wishWarningCool) {
+		warning = wishWarningWarm
+	}
+	s.accentCache.valid = true
+	s.accentCache.accent = s.Accent
+	s.accentCache.follow = s.Model.AccentFollow
+	s.accentCache.tone = tone
+	s.accentCache.onTone = accentForeground(tone)
+	s.accentCache.toneText = toneText
+	s.accentCache.companion = accentCompanion(tone)
+	s.accentCache.warning = warning
+}
+
 // tone is the launch colour: the key art's own vivid hue when one was derived,
 // the default signal gold otherwise.
 func (s *Shell) tone() ui.Color {
-	if s.Accent.A == 0 || !s.Model.AccentFollow {
-		return defaultAccent
-	}
-	return s.Accent
+	s.ensureAccentCache()
+	return s.accentCache.tone
 }
 
 // onTone returns crisp dark ink or pure white over a tone-filled control.
 func (s *Shell) onTone() ui.Color {
-	return accentForeground(s.tone())
+	s.ensureAccentCache()
+	return s.accentCache.onTone
 }
 
 // toneText returns a high-legibility foreground accent for text, links and fine
 // indicators painted over dark glass surfaces.
 func (s *Shell) toneText() ui.Color {
-	return accentReadable(s.tone())
+	s.ensureAccentCache()
+	return s.accentCache.toneText
+}
+
+// toneCompanion returns the cached prismatic hue-shifted companion of s.tone().
+func (s *Shell) toneCompanion() ui.Color {
+	s.ensureAccentCache()
+	return s.accentCache.companion
 }
 
 func (s *Shell) motion() bool { return !s.Model.ReducedMotion && !s.Model.SystemReducedMotion }
@@ -326,8 +359,10 @@ func (s *Shell) stage(c *ui.Context) {
 		// Mount while loading: construction advances the native decoder. Hiding
 		// an unready/paused surface must not stop its initialization.
 		if s.Player != nil && !s.Model.MediaPreview && s.Model.Media != state.MediaUnavailable {
+			occluded := s.Model.Page == state.LauncherSettings ||
+				(s.Model.Page == state.Gallery && (s.Model.Gallery.ViewerOpen || (s.Model.Gallery.ViewMode == state.GalleryViewCanvas && len(s.gallery.assets) > 0)))
 			v := ui.Video(c, s.Player).Label("背景视频").Absolute().Left(0).Top(0).Right(0).Bottom(0).Fit(ui.Cover)
-			if s.Model.Page == state.LauncherSettings || s.Model.Media == state.MediaLoading || !s.Model.AnimateBackground() {
+			if occluded || s.Model.Media == state.MediaLoading || !s.Model.AnimateBackground() {
 				v.Opacity(0)
 			}
 		}
@@ -770,15 +805,25 @@ func (s *Shell) primary(c *ui.Context, p state.Presentation) {
 	}
 	b.Children(func() {
 		if s.motion() && p.Enabled && glow < .6 {
-			phase := b.Loop("sheen", 6*time.Second, ui.Linear)
+			const cycle = 6 * time.Second
+			const sweep = time.Duration(float64(cycle) * 0.22)
+			start := ui.Local(b, "sheen-start", func() time.Time { return c.Now() })
 			ui.Box(c.Key("sheen")).Fill().PassThrough().Draw(func(pt *ui.Painter, r ui.Rect) {
-				t := min(phase/.22, 1)
-				if t >= 1 {
+				elapsed := pt.Now().Sub(*start)
+				if elapsed < 0 {
+					elapsed = 0
+				}
+				rem := elapsed % cycle
+				if rem >= sweep {
+					pt.After(cycle - rem)
 					return
 				}
+				t := float32(rem) / float32(sweep)
 				x := r.X - 90 + (r.W+180)*t
-				band := (&ui.Path{}).MoveTo(x, r.Y).LineTo(x+46, r.Y).LineTo(x+16, r.Y+r.H).LineTo(x-30, r.Y+r.H).Close()
-				pt.FillPath(band, ui.RGBA(255, 255, 255, .20))
+				var band ui.Path
+				band.MoveTo(x, r.Y).LineTo(x+46, r.Y).LineTo(x+16, r.Y+r.H).LineTo(x-30, r.Y+r.H).Close()
+				pt.FillPath(&band, ui.RGBA(255, 255, 255, .20))
+				pt.AnimationFrame()
 			})
 		}
 		discBg, discFg, ringCol := ink, tone, ink.Alpha(.58)

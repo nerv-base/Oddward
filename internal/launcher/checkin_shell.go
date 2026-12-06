@@ -188,15 +188,22 @@ func (s *Shell) syncCheckIn(c *ui.Context) {
 	if s.CheckInBackend == nil {
 		return
 	}
-	if !s.checkinStarted {
-		// The ledger is local: this load reads no network. A refresh only
-		// happens when the page is opened or a write is about to go out.
-		s.checkinStarted = true
-		s.Dispatch(state.Event{Kind: state.CheckInStateRequested, Check: state.CheckInPayload{}})
-	}
 	dataPage := s.Model.Page == state.CheckIn || s.Model.Page == state.GameData || s.Model.Page == state.Home
-	if dataPage && !s.checkinVisit {
+	if !s.checkinStarted {
+		// The ledger is local: this load reads no network. When the launcher
+		// opens directly on a data page (including Home), issue only the single
+		// Enabled: true read instead of immediately superseding a first request.
+		s.checkinStarted = true
+		if dataPage {
+			s.checkinVisit = true
+			s.checkinVisitPage = s.Model.Page
+			s.Dispatch(state.Event{Kind: state.CheckInStateRequested, Check: state.CheckInPayload{Enabled: true}})
+		} else {
+			s.Dispatch(state.Event{Kind: state.CheckInStateRequested, Check: state.CheckInPayload{}})
+		}
+	} else if dataPage && (!s.checkinVisit || s.checkinVisitPage != s.Model.Page) {
 		s.checkinVisit = true
+		s.checkinVisitPage = s.Model.Page
 		s.Dispatch(state.Event{Kind: state.CheckInStateRequested, Check: state.CheckInPayload{Enabled: true}})
 	} else if !dataPage {
 		s.checkinVisit = false

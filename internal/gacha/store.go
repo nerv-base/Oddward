@@ -165,8 +165,14 @@ func (s *Store) Save(ctx context.Context, a Archive) error {
 	if err != nil {
 		return err
 	}
-	if _, err := s.load(ctx, canonical.RoleID); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("previous gacha archive retained: %w", err)
+	exists, err := s.archiveExists(ctx, canonical.RoleID)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if _, _, legacyErr := s.readLegacyArchive(ctx, canonical.RoleID); legacyErr != nil && !errors.Is(legacyErr, os.ErrNotExist) {
+			return fmt.Errorf("previous gacha archive retained: %w", legacyErr)
+		}
 	}
 	// Checked before the transaction: an unsafe mirror path must never accompany
 	// committed rows.
@@ -185,16 +191,20 @@ func (s *Store) Save(ctx context.Context, a Archive) error {
 		if err := putArchive(ctx, tx, canonical, sourceSaved, now); err != nil {
 			return err
 		}
-		stored, err := loadArchive(ctx, tx.QueryContext, tx.QueryRowContext, canonical.RoleID)
-		if err != nil {
-			return err
+		stored := canonical
+		if exists {
+			var err error
+			stored, err = loadArchive(ctx, tx.QueryContext, tx.QueryRowContext, canonical.RoleID)
+			if err != nil {
+				return err
+			}
 		}
 		// The mirror is serialized from the stored archive, not from the input:
 		// records the database already held are part of the file a rollback build
 		// has to see. It is written inside the transaction; a refused commit puts
 		// the previous bytes back below, so a reported failure never reappears as
 		// an import on the next start.
-		mirror, err := ExportOddward(stored, now)
+		mirror, err := exportNormalizedOddward(stored, now)
 		if err != nil {
 			return err
 		}
@@ -338,22 +348,29 @@ func loadArchive(ctx context.Context, query queryFunc, queryRow queryRowFunc, ro
 			records.Close()
 			return Archive{}, err
 		}
-		archive.Records = append(archive.Records, Record{Pool: Pool(pool), ItemID: itemID, At: time.UnixMilli(atMS).UTC(), Pity: pity, Luck: luck})
+		var p Pool
+		switch pool {
+		case string(Limited):
+			p = Limited
+		case string(Permanent):
+			p = Permanent
+		case string(Weapon):
+			p = Weapon
+		default:
+			p = Pool(pool)
+		}
+		archive.Records = append(archive.Records, Record{Pool: p, ItemID: itemID, At: time.UnixMilli(atMS).UTC(), Pity: pity, Luck: luck})
 	}
 	if err := records.Err(); err != nil {
 		records.Close()
 		return Archive{}, err
 	}
 	records.Close()
-	type snapshotRow struct {
-		id   int64
-		meta SnapshotMeta
-	}
-	var snapshots []snapshotRow
 	rows, err := query(ctx, `SELECT id, fetched_at, luck_type, luck_title FROM gacha_snapshots WHERE role_id = ?`, roleID)
 	if err != nil {
 		return Archive{}, err
 	}
+	var snapIdx map[int64]int
 	for rows.Next() {
 		var id, fetchedAt int64
 		var luckType int
@@ -362,33 +379,43 @@ func loadArchive(ctx context.Context, query queryFunc, queryRow queryRowFunc, ro
 			rows.Close()
 			return Archive{}, err
 		}
-		snapshots = append(snapshots, snapshotRow{id: id, meta: SnapshotMeta{FetchedAt: database.StampInt(fetchedAt), LuckType: luckType, LuckTitle: luckTitle, Pools: []PoolMeta{}}})
+		if snapIdx == nil {
+			snapIdx = make(map[int64]int, 8)
+		}
+		snapIdx[id] = len(archive.Snapshots)
+		archive.Snapshots = append(archive.Snapshots, SnapshotMeta{FetchedAt: database.StampInt(fetchedAt), LuckType: luckType, LuckTitle: luckTitle, Pools: []PoolMeta{}})
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
 		return Archive{}, err
 	}
 	rows.Close()
-	for _, snapshot := range snapshots {
-		pools, err := query(ctx, `SELECT pool, m, draw_count, rare_count, average, player_over, rule_mismatch FROM gacha_snapshot_pools WHERE snapshot_id = ?`, snapshot.id)
+	if len(snapIdx) > 0 {
+		pools, err := query(ctx, `
+			SELECT p.snapshot_id, p.pool, p.m, p.draw_count, p.rare_count, p.average, p.player_over, p.rule_mismatch
+			FROM gacha_snapshot_pools p
+			JOIN gacha_snapshots s ON s.id = p.snapshot_id
+			WHERE s.role_id = ?`, roleID)
 		if err != nil {
 			return Archive{}, err
 		}
 		for pools.Next() {
+			var sid int64
 			var pool, average, playerOver string
 			var m, draws, rares, mismatch int
-			if err := pools.Scan(&pool, &m, &draws, &rares, &average, &playerOver, &mismatch); err != nil {
+			if err := pools.Scan(&sid, &pool, &m, &draws, &rares, &average, &playerOver, &mismatch); err != nil {
 				pools.Close()
 				return Archive{}, err
 			}
-			snapshot.meta.Pools = append(snapshot.meta.Pools, PoolMeta{Pool: Pool(pool), M: m, DrawCount: draws, RareCount: rares, Average: average, PlayerOver: playerOver, RuleMismatch: mismatch == 1})
+			if idx, ok := snapIdx[sid]; ok {
+				archive.Snapshots[idx].Pools = append(archive.Snapshots[idx].Pools, PoolMeta{Pool: Pool(pool), M: m, DrawCount: draws, RareCount: rares, Average: average, PlayerOver: playerOver, RuleMismatch: mismatch == 1})
+			}
 		}
 		if err := pools.Err(); err != nil {
 			pools.Close()
 			return Archive{}, err
 		}
 		pools.Close()
-		archive.Snapshots = append(archive.Snapshots, snapshot.meta)
 	}
 	return normalizeArchive(archive, false)
 }
@@ -399,49 +426,89 @@ func loadArchive(ctx context.Context, query queryFunc, queryRow queryRowFunc, ro
 // replaced by a larger one. Snapshot rows are replaced because an archive
 // carries its complete snapshot metadata set.
 func putArchive(ctx context.Context, tx *sql.Tx, a Archive, source string, now time.Time) error {
+	nowStamp := database.Stamp(now)
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO gacha_archives(role_id, source, imported_at, updated_at)
 		VALUES(?, ?, ?, ?)
 		ON CONFLICT(role_id) DO UPDATE SET updated_at = excluded.updated_at`,
-		a.RoleID, source, database.Stamp(now), database.Stamp(now)); err != nil {
+		a.RoleID, source, nowStamp, nowStamp); err != nil {
 		return fmt.Errorf("store gacha archive: %w", err)
 	}
-	for _, r := range a.Records {
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO gacha_records(role_id, pool, item_id, at_ms, pity, luck, created_at)
-			VALUES(?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT(role_id, pool, item_id, at_ms, pity) DO UPDATE SET
-				luck = CASE
-					WHEN gacha_records.luck = -1 THEN excluded.luck
-					WHEN excluded.luck = -1 THEN gacha_records.luck
-					WHEN excluded.luck < gacha_records.luck THEN excluded.luck
-					ELSE gacha_records.luck
-				END`,
-			a.RoleID, string(r.Pool), r.ItemID, r.At.UnixMilli(), r.Pity, r.Luck, database.Stamp(now)); err != nil {
-			return fmt.Errorf("store gacha record: %w", err)
+	if len(a.Records) > 0 {
+		// Batch multi-row upserts (128 rows = 896 params, well below SQLite's
+		// SQLITE_MAX_VARIABLE_NUMBER) and reuse a single prepared statement.
+		const batchSize = 128
+		const upsertPrefix = `INSERT INTO gacha_records(role_id, pool, item_id, at_ms, pity, luck, created_at) VALUES `
+		const upsertSuffix = ` ON CONFLICT(role_id, pool, item_id, at_ms, pity) DO UPDATE SET
+			luck = CASE
+				WHEN gacha_records.luck = -1 THEN excluded.luck
+				WHEN excluded.luck = -1 THEN gacha_records.luck
+				WHEN excluded.luck < gacha_records.luck THEN excluded.luck
+				ELSE gacha_records.luck
+			END`
+		fullPlaceholders := strings.TrimSuffix(strings.Repeat("(?,?,?,?,?,?,?),", batchSize), ",")
+		var batchStmt *sql.Stmt
+		if len(a.Records) >= batchSize {
+			var err error
+			batchStmt, err = tx.PrepareContext(ctx, upsertPrefix+fullPlaceholders+upsertSuffix)
+			if err != nil {
+				return fmt.Errorf("prepare gacha record batch: %w", err)
+			}
+			defer batchStmt.Close()
+		}
+		args := make([]any, 0, batchSize*7)
+		i := 0
+		for ; i+batchSize <= len(a.Records); i += batchSize {
+			args = args[:0]
+			for _, r := range a.Records[i : i+batchSize] {
+				args = append(args, a.RoleID, string(r.Pool), r.ItemID, r.At.UnixMilli(), r.Pity, r.Luck, nowStamp)
+			}
+			if _, err := batchStmt.ExecContext(ctx, args...); err != nil {
+				return fmt.Errorf("store gacha record: %w", err)
+			}
+		}
+		if rem := len(a.Records) - i; rem > 0 {
+			remPlaceholders := strings.TrimSuffix(strings.Repeat("(?,?,?,?,?,?,?),", rem), ",")
+			args = args[:0]
+			for _, r := range a.Records[i:] {
+				args = append(args, a.RoleID, string(r.Pool), r.ItemID, r.At.UnixMilli(), r.Pity, r.Luck, nowStamp)
+			}
+			if _, err := tx.ExecContext(ctx, upsertPrefix+remPlaceholders+upsertSuffix, args...); err != nil {
+				return fmt.Errorf("store gacha record: %w", err)
+			}
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM gacha_snapshots WHERE role_id = ?`, a.RoleID); err != nil {
 		return fmt.Errorf("replace gacha snapshots: %w", err)
 	}
-	for _, m := range a.Snapshots {
-		result, err := tx.ExecContext(ctx, `
+	if len(a.Snapshots) > 0 {
+		snapStmt, err := tx.PrepareContext(ctx, `
 			INSERT INTO gacha_snapshots(role_id, meta_key, fetched_at, luck_type, luck_title, created_at)
-			VALUES(?, ?, ?, ?, ?, ?)`,
-			a.RoleID, metaKey(m), database.Stamp(m.FetchedAt), m.LuckType, m.LuckTitle, database.Stamp(now))
+			VALUES(?, ?, ?, ?, ?, ?)`)
 		if err != nil {
-			return fmt.Errorf("store gacha snapshot: %w", err)
+			return fmt.Errorf("prepare gacha snapshot: %w", err)
 		}
-		id, err := result.LastInsertId()
+		defer snapStmt.Close()
+		poolStmt, err := tx.PrepareContext(ctx, `
+			INSERT INTO gacha_snapshot_pools(snapshot_id, pool, m, draw_count, rare_count, average, player_over, rule_mismatch)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?)`)
 		if err != nil {
-			return fmt.Errorf("store gacha snapshot: %w", err)
+			return fmt.Errorf("prepare gacha snapshot pool: %w", err)
 		}
-		for _, p := range m.Pools {
-			if _, err := tx.ExecContext(ctx, `
-				INSERT INTO gacha_snapshot_pools(snapshot_id, pool, m, draw_count, rare_count, average, player_over, rule_mismatch)
-				VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
-				id, string(p.Pool), p.M, p.DrawCount, p.RareCount, p.Average, p.PlayerOver, flag(p.RuleMismatch)); err != nil {
-				return fmt.Errorf("store gacha snapshot pool: %w", err)
+		defer poolStmt.Close()
+		for _, m := range a.Snapshots {
+			result, err := snapStmt.ExecContext(ctx, a.RoleID, metaKey(m), database.Stamp(m.FetchedAt), m.LuckType, m.LuckTitle, nowStamp)
+			if err != nil {
+				return fmt.Errorf("store gacha snapshot: %w", err)
+			}
+			id, err := result.LastInsertId()
+			if err != nil {
+				return fmt.Errorf("store gacha snapshot: %w", err)
+			}
+			for _, p := range m.Pools {
+				if _, err := poolStmt.ExecContext(ctx, id, string(p.Pool), p.M, p.DrawCount, p.RareCount, p.Average, p.PlayerOver, flag(p.RuleMismatch)); err != nil {
+					return fmt.Errorf("store gacha snapshot pool: %w", err)
+				}
 			}
 		}
 	}

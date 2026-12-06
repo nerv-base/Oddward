@@ -70,11 +70,11 @@ func mergeArchives(a, incoming Archive) (Archive, MergeReport, error) {
 	if a.RoleID != "" && a.RoleID != incoming.RoleID {
 		return a, MergeReport{}, ErrRoleMismatch
 	}
-	old, err := normalizeArchive(a, true)
+	old, err := normalizeArchiveOrdered(a, true, false)
 	if err != nil {
 		return a, MergeReport{}, err
 	}
-	fresh, err := normalizeArchive(incoming, false)
+	fresh, err := normalizeArchiveOrdered(incoming, false, false)
 	if err != nil {
 		return a, MergeReport{}, err
 	}
@@ -88,7 +88,7 @@ func mergeArchives(a, incoming Archive) (Archive, MergeReport, error) {
 	}
 	for key, r := range newRecords {
 		previous, ok := oldRecords[key]
-		conflict := newConflicts[key]
+		conflict := newConflicts != nil && newConflicts[key]
 		if !ok {
 			oldRecords[key] = r
 			report.Added++
@@ -105,7 +105,7 @@ func mergeArchives(a, incoming Archive) (Archive, MergeReport, error) {
 			report.Conflicts++
 		}
 	}
-	result := Archive{RoleID: fresh.RoleID}
+	result := Archive{RoleID: fresh.RoleID, Records: make([]Record, 0, len(oldRecords))}
 	for _, r := range oldRecords {
 		result.Records = append(result.Records, r)
 	}
@@ -120,8 +120,8 @@ func mergeArchives(a, incoming Archive) (Archive, MergeReport, error) {
 // Contradictory duplicate input keys pick the smallest known luck, so shuffled
 // input is deterministic. Conflicts are counted once per unique incoming key.
 func indexRecords(records []Record) (map[recordKey]Record, map[recordKey]bool) {
-	out := map[recordKey]Record{}
-	conflicts := map[recordKey]bool{}
+	out := make(map[recordKey]Record, len(records))
+	var conflicts map[recordKey]bool
 	for _, r := range records {
 		key := keyOf(r)
 		old, ok := out[key]
@@ -130,6 +130,9 @@ func indexRecords(records []Record) (map[recordKey]Record, map[recordKey]bool) {
 			continue
 		}
 		if old.Luck != LuckUnknown && r.Luck != LuckUnknown && old.Luck != r.Luck {
+			if conflicts == nil {
+				conflicts = map[recordKey]bool{}
+			}
 			conflicts[key] = true
 		}
 		if old.Luck == LuckUnknown || r.Luck != LuckUnknown && r.Luck < old.Luck {

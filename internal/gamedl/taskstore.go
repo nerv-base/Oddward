@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -200,47 +199,76 @@ func putTask(ctx context.Context, tx *sql.Tx, task Task) error {
 			return err
 		}
 	}
-	for ordinal, tr := range task.Transfers {
-		blocks, err := json.Marshal(tr.Blocks)
-		if err != nil {
-			return err
-		}
-		marks, err := json.Marshal(tr.Marks)
-		if err != nil {
-			return err
-		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO download_transfers
+	if len(task.Transfers) > 0 {
+		stmt, err := tx.PrepareContext(ctx, `INSERT INTO download_transfers
 			(task_id, ordinal, object_md5, object_size, object_key, source_kind, source_md5, source_size,
 			 source_offset, source_length, chunk_size, bytes_done, state, patch_blocks_trusted, blocks, marks, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			task.ID, ordinal, tr.Object.MD5, storedObjectSize(tr.Object.Size), tr.Object.String(),
-			int(tr.Source.Kind), tr.Source.Object.MD5, tr.Source.Object.Size, tr.Source.Offset, tr.Source.Size,
-			tr.ChunkSize, tr.BytesDone, int(tr.State), boolInt(tr.PatchBlocksTrusted), string(blocks), string(marks),
-			database.Stamp(task.UpdatedAt))
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 		if err != nil {
 			return err
+		}
+		defer stmt.Close()
+		stamp := database.Stamp(task.UpdatedAt)
+		for ordinal, tr := range task.Transfers {
+			blocks := "null"
+			if len(tr.Blocks) > 0 {
+				b, err := json.Marshal(tr.Blocks)
+				if err != nil {
+					return err
+				}
+				blocks = string(b)
+			}
+			marks := "null"
+			if len(tr.Marks) > 0 {
+				m, err := json.Marshal(tr.Marks)
+				if err != nil {
+					return err
+				}
+				marks = string(m)
+			}
+			_, err = stmt.ExecContext(ctx,
+				task.ID, ordinal, tr.Object.MD5, storedObjectSize(tr.Object.Size), tr.Object.String(),
+				int(tr.Source.Kind), tr.Source.Object.MD5, tr.Source.Object.Size, tr.Source.Offset, tr.Source.Size,
+				tr.ChunkSize, tr.BytesDone, int(tr.State), boolInt(tr.PatchBlocksTrusted), blocks, marks, stamp)
+			if err != nil {
+				return err
+			}
 		}
 	}
-	for ordinal, rebuild := range task.Rebuilds {
-		steps, err := json.Marshal(rebuild.Steps)
+	if len(task.Rebuilds) > 0 {
+		stmt, err := tx.PrepareContext(ctx, `INSERT INTO download_rebuilds
+			(task_id, ordinal, target_md5, target_size, output, state, steps) VALUES (?, ?, ?, ?, ?, ?, ?)`)
 		if err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO download_rebuilds
-			(task_id, ordinal, target_md5, target_size, output, state, steps) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			task.ID, ordinal, rebuild.Target.MD5, rebuild.Target.Size, rebuild.Output, int(rebuild.State), string(steps))
-		if err != nil {
-			return err
+		defer stmt.Close()
+		for ordinal, rebuild := range task.Rebuilds {
+			steps, err := json.Marshal(rebuild.Steps)
+			if err != nil {
+				return err
+			}
+			_, err = stmt.ExecContext(ctx,
+				task.ID, ordinal, rebuild.Target.MD5, rebuild.Target.Size, rebuild.Output, int(rebuild.State), string(steps))
+			if err != nil {
+				return err
+			}
 		}
 	}
 	// download_targets has no ordinal column, so insertion order is the only
 	// ordering signal; the primary key keeps paths unique per task.
-	for _, target := range task.Targets {
-		_, err = tx.ExecContext(ctx, `INSERT INTO download_targets
-			(task_id, path, object_md5, object_size, action, state) VALUES (?, ?, ?, ?, ?, ?)`,
-			task.ID, target.Path, target.Object.MD5, target.Object.Size, int(target.Action), int(target.State))
+	if len(task.Targets) > 0 {
+		stmt, err := tx.PrepareContext(ctx, `INSERT INTO download_targets
+			(task_id, path, object_md5, object_size, action, state) VALUES (?, ?, ?, ?, ?, ?)`)
 		if err != nil {
 			return err
+		}
+		defer stmt.Close()
+		for _, target := range task.Targets {
+			_, err = stmt.ExecContext(ctx,
+				task.ID, target.Path, target.Object.MD5, target.Object.Size, int(target.Action), int(target.State))
+			if err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -508,8 +536,16 @@ func validID(id string) bool {
 }
 
 func validMD5(value string) bool {
-	b, err := hex.DecodeString(value)
-	return err == nil && len(b) == 16 && strings.ToLower(value) == value
+	if len(value) != 32 {
+		return false
+	}
+	for i := 0; i < 32; i++ {
+		c := value[i]
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 func validObject(obj gameres.Object) bool {

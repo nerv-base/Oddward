@@ -304,14 +304,16 @@ func (s *Store) Commit(ctx context.Context, in TxnInput) (RecoveryStatus, error)
 		j.Base = base
 		j.Candidate.RootFileID = base.RootFileID
 	}
-	if err := txnCheckpoint(in, "before-journal"); err != nil {
-		return RecoveryStatus{}, err
-	}
-	if err := s.txnSave(j); err != nil {
-		return RecoveryStatus{}, err
-	}
-	if err := txnCheckpoint(in, "after-journal"); err != nil {
-		return RecoveryStatus{}, err
+	if in.Checkpoint != nil {
+		if err := txnCheckpoint(in, "before-journal"); err != nil {
+			return RecoveryStatus{}, err
+		}
+		if err := s.txnSave(j); err != nil {
+			return RecoveryStatus{}, err
+		}
+		if err := txnCheckpoint(in, "after-journal"); err != nil {
+			return RecoveryStatus{}, err
+		}
 	}
 	j.Phase = "staged"
 	if err := s.txnSave(j); err != nil {
@@ -445,7 +447,7 @@ func (s *Store) txnPrepare(ctx context.Context, r *txnRoots, j *txnJournal, in T
 		key := strings.ToUpper(f.Path)
 		declared, owned := old[key]
 		if in.AllowMetadataBaseline && owned && !txnBootstrapPath(f.Path) {
-			st, serr := txnStatStamp(r.install, f.Path)
+			st, serr := txnStatStampLedger(r.install, f.Path, ledger)
 			if errors.Is(serr, os.ErrNotExist) {
 				return nil
 			}
@@ -594,7 +596,7 @@ func (s *Store) txnPrepare(ctx context.Context, r *txnRoots, j *txnJournal, in T
 		}
 		f := all[i]
 		stage := txnStage(j, i)
-		if err := txnSafe(r.work, stage, true); err != nil {
+		if err := txnSafeLedger(r.work, stage, true, ledger); err != nil {
 			return err
 		}
 		_, lerr := r.work.Lstat(stage)
@@ -735,16 +737,24 @@ func (s *Store) txnPrepare(ctx context.Context, r *txnRoots, j *txnJournal, in T
 
 	// Phase C: stage verified candidates into txn/<id>/staged/*. Same-volume
 	// renames preserve NTFS FileID so post-rename verification hits the ledger.
+	stagedDir := txnDir(j) + "/staged"
+	stagedDirReady := false
 	for i, e := range j.Files {
 		if e.Prune || e.Reuse || stageExists[i] {
 			continue
 		}
 		f := all[i]
 		stage := txnStage(j, i)
-		if err := txnSafe(r.work, stage, true); err != nil {
-			return err
+		if !stagedDirReady {
+			if err := txnSafeLedger(r.work, stagedDir, true, ledger); err != nil {
+				return err
+			}
+			if err := r.work.MkdirAll(stagedDir, 0700); err != nil {
+				return err
+			}
+			stagedDirReady = true
 		}
-		if err := r.work.MkdirAll(filepath.Dir(stage), 0700); err != nil {
+		if err := txnSafeLedger(r.work, stage, true, ledger); err != nil {
 			return err
 		}
 		if in.SourceRoot != "" && i < len(in.Files) {
@@ -815,9 +825,6 @@ func (s *Store) txnCommit(ctx context.Context, r *txnRoots, j *txnJournal, in Tx
 		if err := txnCheckpoint(in, "after-prune-rename"); err != nil {
 			return blocked, err
 		}
-		if err := s.txnSave(j); err != nil {
-			return blocked, err
-		}
 		if err := txnCheckpoint(in, "after-prune"); err != nil {
 			return blocked, err
 		}
@@ -833,9 +840,6 @@ func (s *Store) txnCommit(ctx context.Context, r *txnRoots, j *txnJournal, in Tx
 		if err := txnCheckpoint(in, "after-backup-rename"); err != nil {
 			return blocked, err
 		}
-		if err := s.txnSave(j); err != nil {
-			return blocked, err
-		}
 		if !backed {
 			backed = true
 			if err := txnCheckpoint(in, "after-first-backup"); err != nil {
@@ -844,6 +848,9 @@ func (s *Store) txnCommit(ctx context.Context, r *txnRoots, j *txnJournal, in Tx
 		}
 	}
 	if err := txnCheckpoint(in, "after-all-backups"); err != nil {
+		return blocked, err
+	}
+	if err := s.txnPrepareParents(r, j); err != nil {
 		return blocked, err
 	}
 	placed := false
@@ -868,10 +875,7 @@ func (s *Store) txnCommit(ctx context.Context, r *txnRoots, j *txnJournal, in Tx
 		if err := txnVerifyLedger(ctx, r.work, stage, *e.Target, ledger, nil); err != nil {
 			return blocked, err
 		}
-		if err := s.txnCreateParents(r, j, e.Path); err != nil {
-			return blocked, err
-		}
-		if err := txnSafe(r.install, e.Path, true); err != nil {
+		if err := txnSafeLedger(r.install, e.Path, true, ledger); err != nil {
 			return blocked, err
 		}
 		if err := r.install.Rename(r.workRel+"/"+stage, e.Path); err != nil {
@@ -881,9 +885,6 @@ func (s *Store) txnCommit(ctx context.Context, r *txnRoots, j *txnJournal, in Tx
 			return blocked, err
 		}
 		j.Files[i].Step = "placed"
-		if err := s.txnSave(j); err != nil {
-			return blocked, err
-		}
 		if !placed {
 			placed = true
 			if err := txnCheckpoint(in, "after-first-placement"); err != nil {
@@ -917,7 +918,7 @@ func (s *Store) txnCommit(ctx context.Context, r *txnRoots, j *txnJournal, in Tx
 	if err := txnCheckpoint(in, "after-committed"); err != nil {
 		return published, err
 	}
-	return s.txnFinish(ctx, r, j, in, ledger)
+	return s.txnFinishCommitted(ctx, r, j, in, ledger, in.Checkpoint == nil)
 }
 func txnMoveOld(ctx context.Context, r *txnRoots, j *txnJournal, i int, ledger *txnLedger) error {
 	e := j.Files[i]
@@ -928,7 +929,7 @@ func txnMoveOld(ctx context.Context, r *txnRoots, j *txnJournal, i int, ledger *
 		return err
 	}
 	backup := txnBackup(j, i)
-	if err := txnSafe(r.work, backup, true); err != nil {
+	if err := txnSafeLedger(r.work, backup, true, ledger); err != nil {
 		return err
 	}
 	if _, err := r.work.Lstat(backup); !errors.Is(err, os.ErrNotExist) {
@@ -943,32 +944,77 @@ func txnMoveOld(ctx context.Context, r *txnRoots, j *txnJournal, i int, ledger *
 	}
 	return nil
 }
-func (s *Store) txnCreateParents(r *txnRoots, j *txnJournal, name string) error {
-	parts := strings.Split(name, "/")
-	path := ""
-	for _, part := range parts[:len(parts)-1] {
-		if path != "" {
-			path += "/"
-		}
-		path += part
-		if err := txnSafe(r.install, path, true); err != nil {
-			return err
-		}
-		st, err := r.install.Lstat(path)
-		if err == nil {
-			if !st.IsDir() {
-				return ErrUnsafeTarget
-			}
+
+// txnPrepareParents records all missing parent directories into j.CreatedDirs
+// and persists the journal once before creating any of them. Rollback already
+// ignores missing directories, so a crash mid-Mkdir stays fully recoverable.
+func (s *Store) txnPrepareParents(r *txnRoots, j *txnJournal) error {
+	existingCreated := make(map[string]bool, len(j.CreatedDirs))
+	for _, d := range j.CreatedDirs {
+		existingCreated[d] = true
+	}
+	checked := make(map[string]bool)
+	var toCreate []string
+	for _, e := range j.Files {
+		if e.Prune || e.Reuse {
 			continue
 		}
-		if !errors.Is(err, os.ErrNotExist) {
-			return err
+		lastSlash := strings.LastIndexByte(e.Path, '/')
+		if lastSlash <= 0 {
+			continue
 		}
-		j.CreatedDirs = append(j.CreatedDirs, path)
-		if err := s.txnSave(j); err != nil {
-			return err
+		parentDir := e.Path[:lastSlash]
+		if checked[parentDir] {
+			continue
 		}
-		if err := r.install.Mkdir(path, 0700); err != nil {
+		path := ""
+		rest := parentDir
+		for {
+			var part string
+			if idx := strings.IndexByte(rest, '/'); idx >= 0 {
+				part = rest[:idx]
+				rest = rest[idx+1:]
+			} else {
+				part = rest
+				rest = ""
+			}
+			if path != "" {
+				path += "/"
+			}
+			path += part
+			if !checked[path] {
+				if err := txnSafe(r.install, path, true); err != nil {
+					return err
+				}
+				st, err := r.install.Lstat(path)
+				if err == nil {
+					if !st.IsDir() {
+						return ErrUnsafeTarget
+					}
+				} else if errors.Is(err, os.ErrNotExist) {
+					if !existingCreated[path] {
+						existingCreated[path] = true
+						j.CreatedDirs = append(j.CreatedDirs, path)
+					}
+					toCreate = append(toCreate, path)
+				} else {
+					return err
+				}
+				checked[path] = true
+			}
+			if rest == "" {
+				break
+			}
+		}
+	}
+	if len(toCreate) == 0 {
+		return nil
+	}
+	if err := s.txnSave(j); err != nil {
+		return err
+	}
+	for _, dir := range toCreate {
+		if err := r.install.Mkdir(dir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 			return err
 		}
 	}

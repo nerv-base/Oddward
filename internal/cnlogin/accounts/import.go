@@ -67,32 +67,64 @@ func (s *Store) ImportLegacy(ctx context.Context) error {
 	if err := s.checkDir(); err != nil {
 		return err
 	}
-	// Publish the index before the staleness check. A file another build changed,
-	// added or deleted changes the digest, so RunImport re-runs the importer
-	// instead of trusting rows that no longer describe the files.
-	changed, err := s.mirrorChanged(ctx)
+	// Snapshot the legacy directory once: compute the current index digest and
+	// newest modtime in a single pass instead of re-reading every file multiple
+	// times on steady-state cold starts.
+	files, newest, err := s.mirrorSnapshotWithNewest()
 	if err != nil {
 		return err
 	}
+	index, err := mirrorIndexBytes(files)
+	if err != nil {
+		return err
+	}
+	indexDigest := database.Digest(index)
+	mirrors, err := s.db.Mirrors(ctx, accountsDomain)
+	if err != nil {
+		return err
+	}
+	changed := len(mirrors) == 0 || mirrors[0].Digest != indexDigest
 	if !changed {
 		// The files are exactly what this build published. A row written after
 		// them is this build's own write whose file publication failed, so the
 		// rows are the authority and the files are repaired from them. Importing
 		// there would undo the account the caller was told had not been saved.
-		ahead, err := s.rowsAreAhead(ctx)
+		ahead, err := s.rowsAreAheadWithNewest(ctx, newest)
 		if err != nil {
 			return err
 		}
 		if ahead {
-			if err := s.republishFromRows(ctx); err != nil {
+			if err := s.republishFromRows(ctx, files); err != nil {
 				return err
 			}
+			// republishFromRows updated the mirror files, index file, and DB record.
+			state, found, err := s.db.MigrationState(ctx, accountsDomain)
+			if err != nil {
+				return err
+			}
+			if found && state.Status == database.MigrationDone && state.Version >= legacyVersion {
+				return nil
+			}
+		} else {
+			if err := s.writeMirrorIndexIfChanged(index); err != nil {
+				return err
+			}
+			// Fast path: index on disk matches recorded digest and migration is
+			// already complete, so RunImport would be a no-op.
+			state, found, err := s.db.MigrationState(ctx, accountsDomain)
+			if err != nil {
+				return err
+			}
+			if found && state.Status == database.MigrationDone && state.Version >= legacyVersion {
+				return nil
+			}
 		}
-	}
-	// Publish the index before the staleness check: a file another build edited,
-	// added or deleted changes it and makes RunImport re-run the importer.
-	if err := s.refreshMirrorIndex(); err != nil {
-		return err
+	} else {
+		// Publish the updated index before RunImport checks MirrorStale so a file
+		// another build edited, added or deleted triggers the importer.
+		if err := s.writeMirrorIndexIfChanged(index); err != nil {
+			return err
+		}
 	}
 	_, err = s.db.RunImport(ctx, accountsDomain, legacyVersion, s.importLegacy)
 	return err

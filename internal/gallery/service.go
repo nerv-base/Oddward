@@ -370,6 +370,15 @@ func (s *Service) ClearThumbCache(ctx context.Context) error {
 	return s.thumbs.Clear()
 }
 
+// LoadCachedThumbnail returns an already-cached decoded thumbnail without
+// triggering a full image decode on a cache miss.
+func (s *Service) LoadCachedThumbnail(ctx context.Context, asset Asset, edge int) *image.RGBA {
+	if s == nil || s.thumbs == nil || asset.SHA256 == "" {
+		return nil
+	}
+	return s.thumbs.Load(ctx, asset.SHA256, edge)
+}
+
 // DecodeThumbnail returns a cached or freshly decoded RGBA thumbnail.
 func (s *Service) DecodeThumbnail(ctx context.Context, sha256Hex, sourcePath string, edge int) (*image.RGBA, bool, error) {
 	if s.thumbs != nil {

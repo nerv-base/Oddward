@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -49,9 +50,10 @@ const (
 type ThumbCache struct {
 	dir string
 
-	mu    sync.Mutex
-	ready bool
-	saves int
+	mu      sync.Mutex
+	ready   bool
+	saves   int
+	pruning atomic.Bool
 	// now is overridable in tests; production uses time.Now.
 	now func() time.Time
 }
@@ -78,19 +80,39 @@ func (c *ThumbCache) Load(id string, edge int) *image.RGBA {
 		return nil
 	}
 	path := filepath.Join(c.dir, thumbName(id, edge))
-	if err := checkLocalPath(context.Background(), path, false); err != nil {
-		return nil
-	}
-	f, err := os.Open(path)
+	f, err := openVerifiedReadFile(context.Background(), path)
 	if err != nil {
 		return nil
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, thumbFileMaxBytes+1))
-	if err != nil || len(data) > thumbFileMaxBytes {
+	var hdr [thumbHeaderSize]byte
+	if _, err := io.ReadFull(f, hdr[:]); err != nil {
 		return nil
 	}
-	return parseThumb(data, edge, c.timestamp())
+	if string(hdr[0:4]) != thumbMagic || hdr[4] != thumbVersion {
+		return nil
+	}
+	storedEdge := int(binary.LittleEndian.Uint16(hdr[5:7]))
+	w := int(binary.LittleEndian.Uint16(hdr[7:9]))
+	h := int(binary.LittleEndian.Uint16(hdr[9:11]))
+	savedAt := int64(binary.LittleEndian.Uint64(hdr[11:19]))
+	if storedEdge != edge || storedEdge <= 0 || storedEdge > thumbMaxEdge || w <= 0 || h <= 0 || w > edge || h > edge {
+		return nil
+	}
+	now := c.timestamp()
+	saved := time.Unix(savedAt, 0)
+	if now.Sub(saved) > thumbTTL || saved.After(now.Add(thumbClockSkew)) {
+		return nil
+	}
+	pixels := image.NewRGBA(image.Rect(0, 0, w, h))
+	if _, err := io.ReadFull(f, pixels.Pix); err != nil {
+		return nil
+	}
+	var extra [1]byte
+	if n, err := f.Read(extra[:]); n > 0 || (err != nil && err != io.EOF) {
+		return nil
+	}
+	return pixels
 }
 
 // Save writes one thumbnail. The caller keeps ownership of pixels; the payload
@@ -109,23 +131,25 @@ func (c *ThumbCache) Save(id string, edge int, pixels *image.RGBA) error {
 		pixels.Rect != image.Rect(0, 0, w, h) || pixels.Stride != 4*w || len(pixels.Pix) < 4*w*h {
 		return errors.New("gamemedia: invalid thumbnail size")
 	}
-	data := make([]byte, thumbHeaderSize, thumbHeaderSize+4*w*h)
-	copy(data[0:4], thumbMagic)
-	data[4] = thumbVersion
-	binary.LittleEndian.PutUint16(data[5:7], uint16(edge))
-	binary.LittleEndian.PutUint16(data[7:9], uint16(w))
-	binary.LittleEndian.PutUint16(data[9:11], uint16(h))
-	binary.LittleEndian.PutUint64(data[11:19], uint64(c.timestamp().Unix()))
-	data = append(data, pixels.Pix[:4*w*h]...)
-	if err := c.write(thumbName(id, edge), data); err != nil {
+	var hdr [thumbHeaderSize]byte
+	copy(hdr[0:4], thumbMagic)
+	hdr[4] = thumbVersion
+	binary.LittleEndian.PutUint16(hdr[5:7], uint16(edge))
+	binary.LittleEndian.PutUint16(hdr[7:9], uint16(w))
+	binary.LittleEndian.PutUint16(hdr[9:11], uint16(h))
+	binary.LittleEndian.PutUint64(hdr[11:19], uint64(c.timestamp().Unix()))
+	if err := c.writeParts(thumbName(id, edge), hdr[:], pixels.Pix[:4*w*h]); err != nil {
 		return err
 	}
 	c.mu.Lock()
 	c.saves++
 	prune := c.saves%thumbPruneEvery == 0
 	c.mu.Unlock()
-	if prune {
-		return c.pruneTo(thumbTargetBytes)
+	if prune && c.pruning.CompareAndSwap(false, true) {
+		go func() {
+			defer c.pruning.Store(false)
+			_ = c.pruneTo(thumbTargetBytes)
+		}()
 	}
 	return nil
 }
@@ -178,9 +202,9 @@ func (c *ThumbCache) pruneTo(target int64) error {
 	return nil
 }
 
-// write stages the file beside its destination and renames it into place, so a
-// reader never sees a partial payload.
-func (c *ThumbCache) write(name string, data []byte) (result error) {
+// writeParts stages header + pixel payload beside destination and atomically
+// renames it into place without allocating an intermediate combined copy.
+func (c *ThumbCache) writeParts(name string, header, pixels []byte) (result error) {
 	c.mu.Lock()
 	if !c.ready {
 		if err := os.MkdirAll(c.dir, 0700); err != nil {
@@ -212,48 +236,20 @@ func (c *ThumbCache) write(name string, data []byte) (result error) {
 			}
 		}
 	}()
-	if _, err := stage.Write(data); err != nil {
+	if _, err := stage.Write(header); err != nil {
+		return err
+	}
+	if _, err := stage.Write(pixels); err != nil {
 		return err
 	}
 	if err := stage.Close(); err != nil {
 		return err
 	}
-	if err := checkLocalPath(context.Background(), stageName, false); err != nil {
-		return err
-	}
-	if err := replaceFile(stageName, target); err != nil {
+	if err := replaceFileNoFlush(stageName, target); err != nil {
 		return err
 	}
 	committed = true
 	return nil
-}
-
-// parseThumb validates a stored thumbnail before its pixels are used.
-func parseThumb(data []byte, edge int, now time.Time) *image.RGBA {
-	if len(data) < thumbHeaderSize || string(data[0:4]) != thumbMagic || data[4] != thumbVersion {
-		return nil
-	}
-	storedEdge := int(binary.LittleEndian.Uint16(data[5:7]))
-	w := int(binary.LittleEndian.Uint16(data[7:9]))
-	h := int(binary.LittleEndian.Uint16(data[9:11]))
-	savedAt := int64(binary.LittleEndian.Uint64(data[11:19]))
-	if storedEdge != edge || storedEdge <= 0 || storedEdge > thumbMaxEdge {
-		return nil
-	}
-	if w <= 0 || h <= 0 || w > edge || h > edge {
-		return nil
-	}
-	saved := time.Unix(savedAt, 0)
-	if now.Sub(saved) > thumbTTL || saved.After(now.Add(thumbClockSkew)) {
-		return nil
-	}
-	payload := data[thumbHeaderSize:]
-	if len(payload) != 4*w*h {
-		return nil
-	}
-	pixels := image.NewRGBA(image.Rect(0, 0, w, h))
-	copy(pixels.Pix, payload)
-	return pixels
 }
 
 func thumbName(id string, edge int) string {

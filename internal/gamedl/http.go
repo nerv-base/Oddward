@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"io"
 	"math/rand/v2"
 	"net/http"
@@ -56,7 +55,7 @@ func setConditional(req *http.Request, marks []ObjectMark) {
 		}
 	}
 }
-func (f *fileTransfer) client() *http.Client {
+func (f *fileTransfer) newClient() *http.Client {
 	client := *f.engine.options.Client
 	previous := client.CheckRedirect
 	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
@@ -77,10 +76,9 @@ func (f *fileTransfer) client() *http.Client {
 	}
 	return &client
 }
-func (f *fileTransfer) request(ctx context.Context, method, raw string, start, end int64, sequential bool) (*http.Response, func(), error) {
-	u, err := trustedURL(raw)
-	if err != nil {
-		return nil, func() {}, err
+func (f *fileTransfer) request(ctx context.Context, method string, u *url.URL, start, end int64, sequential bool) (*http.Response, func(), error) {
+	if u == nil {
+		return nil, func() {}, failure(ErrHTTP, "HTTPS URL", "", nil)
 	}
 	if err := f.engine.admission.acquire(ctx, f); err != nil {
 		return nil, func() {}, classify("request admission", f.transfer.Object.String(), err)
@@ -109,13 +107,13 @@ func (f *fileTransfer) request(ctx context.Context, method, raw string, start, e
 	req.Header.Set("Accept-Encoding", "identity")
 	req.Header.Set("User-Agent", f.engine.options.UserAgent)
 	if method == "GET" && !sequential {
-		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
+		req.Header.Set("Range", "bytes="+strconv.FormatInt(start, 10)+"-"+strconv.FormatInt(end, 10))
 		f.mu.Lock()
 		marks := append([]ObjectMark(nil), f.transfer.Marks...)
 		f.mu.Unlock()
 		setConditional(req, marks)
 	}
-	resp, err := f.client().Do(req)
+	resp, err := f.httpClient.Do(req)
 	if err != nil {
 		cause := context.Cause(reqCtx)
 		cleanup()
@@ -130,25 +128,30 @@ func (f *fileTransfer) request(ctx context.Context, method, raw string, start, e
 	}
 	// Continue the idle deadline while reading instead of bounding the duration
 	// of a rate-limited whole-object fallback.
-	resp.Body = &idleBody{ReadCloser: resp.Body, timer: timer, ctx: reqCtx}
+	resp.Body = &idleBody{ReadCloser: resp.Body, timer: timer, ctx: reqCtx, lastReset: time.Now()}
 	return resp, cleanup, nil
 }
 
 type idleBody struct {
 	io.ReadCloser
-	timer *time.Timer
-	ctx   context.Context
+	timer     *time.Timer
+	ctx       context.Context
+	lastReset time.Time
 }
 
 func (b *idleBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
 	if n > 0 {
-		b.timer.Reset(30 * time.Second)
+		now := time.Now()
+		if now.Sub(b.lastReset) >= 2*time.Second {
+			b.timer.Reset(30 * time.Second)
+			b.lastReset = now
+		}
 	}
 	return n, err
 }
-func (f *fileTransfer) head(ctx context.Context, raw string) error {
-	resp, cleanup, err := f.request(ctx, "HEAD", raw, 0, 0, true)
+func (f *fileTransfer) head(ctx context.Context, u *url.URL) error {
+	resp, cleanup, err := f.request(ctx, "HEAD", u, 0, 0, true)
 	if err != nil {
 		return err
 	}
@@ -192,13 +195,12 @@ func (f *fileTransfer) observe(resp *http.Response) error {
 		}
 		f.transfer.Marks = append(f.transfer.Marks, mark)
 	}
-	snapshot := f.snapshotLocked()
 	f.mu.Unlock()
-	return f.save(snapshot)
+	return nil
 }
-func (f *fileTransfer) fetch(ctx context.Context, raw string, start, length, destination int64, sequential bool) (string, error) {
+func (f *fileTransfer) fetch(ctx context.Context, u *url.URL, start, length, destination int64, sequential bool) (string, error) {
 	end := start + length - 1
-	resp, cleanup, err := f.request(ctx, "GET", raw, start, end, sequential)
+	resp, cleanup, err := f.request(ctx, "GET", u, start, end, sequential)
 	if err != nil {
 		return "", err
 	}
@@ -227,7 +229,7 @@ func (f *fileTransfer) fetch(ctx context.Context, raw string, start, length, des
 		}
 		return "", taskErr(kind, "range get", nil)
 	}
-	expected := fmt.Sprintf("bytes %d-%d/%d", start, end, f.transfer.Source.Object.Size)
+	expected := "bytes " + strconv.FormatInt(start, 10) + "-" + strconv.FormatInt(end, 10) + "/" + strconv.FormatInt(f.transfer.Source.Object.Size, 10)
 	if (!sequential && resp.Header.Get("Content-Range") != expected) || resp.ContentLength != length || !identityEncoding(resp) {
 		return "", taskErr(ErrRangeMismatch, "response envelope", nil)
 	}
@@ -238,16 +240,22 @@ func (f *fileTransfer) fetch(ctx context.Context, raw string, start, length, des
 	ptr := buffers.Get().(*[]byte)
 	defer buffers.Put(ptr)
 	buffer := *ptr
+	body := resp.Body.(*idleBody)
 	var copied int64
 	for copied < length {
 		want := int(min(int64(len(buffer)), length-copied))
 		// Waiting for this engine's rate budget is not remote inactivity.
-		body := resp.Body.(*idleBody)
-		body.timer.Stop()
-		if err = f.engine.limiter.wait(ctx, want); err != nil {
+		if f.engine.limiter.limited() {
+			body.timer.Stop()
+			if err = f.engine.limiter.wait(ctx, want); err != nil {
+				return "", classify("rate wait", f.transfer.Object.String(), err)
+			}
+			now := time.Now()
+			body.timer.Reset(30 * time.Second)
+			body.lastReset = now
+		} else if err := ctx.Err(); err != nil {
 			return "", classify("rate wait", f.transfer.Object.String(), err)
 		}
-		body.timer.Reset(30 * time.Second)
 		n, readErr := io.ReadFull(resp.Body, buffer[:want])
 		if n > 0 {
 			f.progress.addIO(n, false)

@@ -3,12 +3,17 @@
 package launcher
 
 import (
+	"bytes"
 	"context"
+	"image"
+	_ "image/jpeg"
+	_ "image/png"
 	"log"
 	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	xdraw "golang.org/x/image/draw"
 
 	"github.com/nerv-base/Oddward/internal/launcher/state"
 	"github.com/nerv-base/Oddward/internal/news"
@@ -69,12 +74,31 @@ const brandingRetryDelay = 30 * time.Second
 
 type brandingResult struct {
 	logo        []byte
+	logoImg     image.Image
 	image       []byte
+	sloganImg   image.Image
 	slogan      news.Slogan
 	versionName news.VersionName
 	logoOnly    bool
 	retry       bool
 	err         error
+}
+
+func decodeImageRGBA(data []byte) image.Image {
+	if len(data) == 0 {
+		return nil
+	}
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil
+	}
+	if rgba, ok := img.(*image.RGBA); ok {
+		return rgba
+	}
+	b := img.Bounds()
+	dst := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+	xdraw.Copy(dst, image.Point{}, img, b, xdraw.Src, nil)
+	return dst
 }
 
 // Shell owns UI-thread state. No element or build context escapes a frame.
@@ -140,7 +164,32 @@ type Shell struct {
 	locateShown bool
 	// Accent is the launch tone derived from the poster (PosterAccent); the
 	// zero value keeps the default tone.
-	Accent          ui.Color
+	Accent      ui.Color
+	accentCache struct {
+		valid     bool
+		accent    ui.Color
+		follow    bool
+		tone      ui.Color
+		onTone    ui.Color
+		toneText  ui.Color
+		companion ui.Color
+		warning   ui.Color
+	}
+	auraCache struct {
+		canvas   *ui.Canvas
+		w, h     int
+		scale    float32
+		tone     ui.Color
+		toneText ui.Color
+	}
+	backdropCache struct {
+		canvas *ui.Canvas
+		w, h   int
+		scale  float32
+		poster *ui.Bitmap
+		tint   ui.Color
+		tone   ui.Color
+	}
 	bannerMedia     bannerMedia
 	bannerRotation  bannerRotation
 	bannerSlide     bannerSlide
@@ -173,6 +222,7 @@ type Shell struct {
 	BrandingSlogan  news.Slogan
 	BrandingVersion news.VersionName
 	SloganLocal     bool
+	LogoLocal       bool
 	// RequestFrame must be safe to call from a worker. Set it before Source
 	// begins work; production binds the native window's Invalidate method.
 	RequestFrame    func()
@@ -200,10 +250,11 @@ type Shell struct {
 	checkinOut     chan state.Event
 	checkinStarted bool
 	// The home account row reads the saved list once, off the UI thread.
-	accountOut      chan state.Event
-	accountsPending bool
-	accountsStarted bool
-	checkinVisit    bool
+	accountOut       chan state.Event
+	accountsPending  bool
+	accountsStarted  bool
+	checkinVisit     bool
+	checkinVisitPage state.Page
 	// checkinAutoBusy serializes automatic-switch writes; checkinLaunch asks
 	// for one automatic attempt after the user starts the game.
 	checkinAutoBusy bool
@@ -396,14 +447,31 @@ func (s *Shell) beginBranding() {
 	}
 	s.brandingStarted, s.brandingPending = true, true
 	ctx, wake, prior, priorVersion, cache := s.ctx, s.RequestFrame, s.BrandingSlogan, s.BrandingVersion, s.BrandingCache
-	needLogo := s.Logo == nil
+	needLogo := !s.LogoLocal && s.Logo == nil
+	haveCachedLogo := !s.LogoLocal && s.Logo != nil
+	haveSloganBitmap := s.Slogan != nil
 	go func() {
 		result := brandingResult{slogan: prior, versionName: priorVersion}
+		var cachedRec BrandingRecord
+		var cachedLoaded bool
+		loadCacheOnce := func() (BrandingRecord, bool) {
+			if cachedLoaded || cache == nil {
+				return cachedRec, cachedLoaded && (len(cachedRec.Logo) > 0 || len(cachedRec.Image) > 0)
+			}
+			if rec, loadErr := cache.Load(ctx); loadErr == nil {
+				cachedRec = rec
+				cachedLoaded = true
+				return cachedRec, true
+			}
+			cachedLoaded = true
+			return BrandingRecord{}, false
+		}
 		if needLogo && cache != nil {
-			if cached, loadErr := cache.Load(ctx); loadErr == nil && len(cached.Logo) > 0 {
+			if cached, ok := loadCacheOnce(); ok && len(cached.Logo) > 0 {
 				result.logo = cached.Logo
+				logoImg := decodeImageRGBA(result.logo)
 				select {
-				case s.brandingOut <- brandingResult{logo: result.logo, logoOnly: true}:
+				case s.brandingOut <- brandingResult{logo: result.logo, logoImg: logoImg, logoOnly: true}:
 					if wake != nil {
 						wake()
 					}
@@ -412,24 +480,34 @@ func (s *Shell) beginBranding() {
 				}
 			}
 		}
-		if needLogo {
-			result.logo, _ = src.LogoAsset(ctx)
-			if len(result.logo) > 0 && ctx.Err() == nil {
-				select {
-				case s.brandingOut <- brandingResult{logo: result.logo, logoOnly: true}:
-					if wake != nil {
-						wake()
+		if needLogo || haveCachedLogo {
+			fetchedLogo, _ := src.LogoAsset(ctx)
+			if len(fetchedLogo) > 0 && ctx.Err() == nil {
+				unchanged := bytes.Equal(fetchedLogo, result.logo)
+				if !unchanged && haveCachedLogo {
+					if cached, ok := loadCacheOnce(); ok && bytes.Equal(fetchedLogo, cached.Logo) {
+						unchanged = true
 					}
-				case <-ctx.Done():
-					return
 				}
-				if cache != nil {
-					_ = cache.Save(ctx, BrandingRecord{Logo: result.logo})
+				result.logo = fetchedLogo
+				if !unchanged {
+					logoImg := decodeImageRGBA(result.logo)
+					select {
+					case s.brandingOut <- brandingResult{logo: result.logo, logoImg: logoImg, logoOnly: true}:
+						if wake != nil {
+							wake()
+						}
+					case <-ctx.Done():
+						return
+					}
+					if cache != nil {
+						_ = cache.Save(ctx, BrandingRecord{Logo: result.logo})
+					}
 				}
 			}
 		}
-		image, slogan, sloganErr := src.SloganAsset(ctx, prior)
-		result.image = image
+		imgBytes, slogan, sloganErr := src.SloganAsset(ctx, prior)
+		result.image = imgBytes
 		if sloganErr == nil {
 			result.slogan = slogan
 		}
@@ -444,7 +522,7 @@ func (s *Shell) beginBranding() {
 			result.versionName = priorVersion
 			result.err = sloganErr
 			if cache != nil {
-				if cached, loadErr := cache.Load(ctx); loadErr == nil {
+				if cached, ok := loadCacheOnce(); ok {
 					result.image = cached.Image
 					result.slogan = cached.Slogan
 					result.versionName = cached.VersionName
@@ -456,19 +534,40 @@ func (s *Shell) beginBranding() {
 			}
 		}
 		if result.err == nil && cache != nil && sloganErr == nil && versionErr == nil {
-			if len(result.image) == 0 {
-				if cached, loadErr := cache.Load(ctx); loadErr == nil {
-					result.image = cached.Image
-					if result.slogan == (news.Slogan{}) {
-						result.slogan = cached.Slogan
-					}
-					if result.versionName == (news.VersionName{}) {
-						result.versionName = cached.VersionName
+			notModified := len(result.image) == 0 && result.slogan == prior && result.versionName == priorVersion
+			if notModified && haveSloganBitmap {
+				// HTTP 304 and metadata unchanged: keep existing bitmap and skip
+				// redundant cache read/write/decode.
+				result.logo = nil
+			} else {
+				if len(result.image) == 0 {
+					if cached, ok := loadCacheOnce(); ok {
+						result.image = cached.Image
+						if result.slogan == (news.Slogan{}) {
+							result.slogan = cached.Slogan
+						}
+						if result.versionName == (news.VersionName{}) {
+							result.versionName = cached.VersionName
+						}
 					}
 				}
+				if len(result.image) > 0 {
+					_ = cache.Save(ctx, BrandingRecord{Logo: result.logo, Image: result.image, Slogan: result.slogan, VersionName: result.versionName})
+				}
 			}
-			if len(result.image) > 0 {
-				_ = cache.Save(ctx, BrandingRecord{Logo: result.logo, Image: result.image, Slogan: result.slogan, VersionName: result.versionName})
+		}
+		// Pre-decode images off the UI thread so syncBranding avoids PNG decode hitches.
+		if result.err == nil {
+			if len(result.logo) > 0 && !haveCachedLogo {
+				// Already delivered via logoOnly message above; avoid re-decoding on final message.
+				result.logo = nil
+			} else if len(result.logo) > 0 {
+				result.logo = nil
+			}
+			if len(result.image) > 0 && (!haveSloganBitmap || len(imgBytes) > 0) {
+				result.sloganImg = decodeImageRGBA(result.image)
+			} else if haveSloganBitmap && len(imgBytes) == 0 {
+				result.image = nil
 			}
 		}
 		select {
@@ -484,7 +583,9 @@ func (s *Shell) beginBranding() {
 func (s *Shell) syncBranding() {
 	select {
 	case result := <-s.brandingOut:
-		if len(result.logo) > 0 {
+		if result.logoImg != nil {
+			s.Logo = ui.NewBitmap(result.logoImg)
+		} else if len(result.logo) > 0 {
 			if bitmap, err := ui.DecodeBitmap(result.logo); err == nil {
 				s.Logo = bitmap
 			}
@@ -504,9 +605,13 @@ func (s *Shell) syncBranding() {
 		}
 		s.BrandingSlogan = result.slogan
 		s.BrandingVersion = result.versionName
-		if !s.SloganLocal && len(result.image) > 0 {
-			if bitmap, err := ui.DecodeBitmap(result.image); err == nil {
-				s.Slogan = bitmap
+		if !s.SloganLocal {
+			if result.sloganImg != nil {
+				s.Slogan = ui.NewBitmap(result.sloganImg)
+			} else if len(result.image) > 0 {
+				if bitmap, err := ui.DecodeBitmap(result.image); err == nil {
+					s.Slogan = bitmap
+				}
 			}
 		}
 	default:
@@ -590,7 +695,7 @@ func (s *Shell) tick(c *ui.Context) {
 				s.Dispatch(state.Event{Kind: state.Progressed, Token: op.effect.Token, Progress: p})
 			}
 			if s.pending != nil {
-				c.After(40 * time.Millisecond)
+				c.AnimationFrame()
 			}
 		}
 	}
@@ -611,7 +716,12 @@ func (s *Shell) tick(c *ui.Context) {
 		}
 	}
 	if s.Player != nil && !s.Model.MediaPreview {
-		play := s.Model.Page != state.LauncherSettings && s.Model.AnimateBackground()
+		// Pause the background video when completely occluded (settings page,
+		// fullscreen gallery viewer, or the opaque infinite gallery wall) so
+		// Media Foundation stops forcing 30-60 FPS full-window redraws.
+		occluded := s.Model.Page == state.LauncherSettings ||
+			(s.Model.Page == state.Gallery && (s.Model.Gallery.ViewerOpen || (s.Model.Gallery.ViewMode == state.GalleryViewCanvas && len(s.gallery.assets) > 0)))
+		play := !occluded && s.Model.AnimateBackground()
 		if play && !s.Player.Playing() {
 			s.Player.Play()
 		} else if !play && s.Player.Playing() {
@@ -652,7 +762,7 @@ func (s *Shell) tick(c *ui.Context) {
 	s.syncGallery()
 	// The home stamina card shows a live "next point" countdown; without a
 	// scheduled frame it would freeze until another state change.
-	if s.Model.Page == state.Home && s.Model.CheckIn.Linked && !s.Model.CheckIn.NeedsRelink {
+	if s.Model.Page == state.Home && s.Model.Overlay == state.NoOverlay && s.Model.CheckIn.Linked && !s.Model.CheckIn.NeedsRelink {
 		if f, ok := state.ForecastStamina(s.Model.CheckIn.Role, s.now); ok && !f.Full {
 			c.After(time.Second)
 		}

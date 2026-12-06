@@ -3,6 +3,7 @@
 package gallery
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -297,8 +298,39 @@ func (s *Store) UpsertAssetLocationsBatch(ctx context.Context, items []LocationU
 	}
 	res := UpsertBatchResult{AssetIDs: make([]int64, len(items))}
 	err := s.db.Tx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		findStmt, err := tx.PrepareContext(ctx, `SELECT id, invalid FROM gallery_assets WHERE sha256 = ?`)
+		if err != nil {
+			return err
+		}
+		defer findStmt.Close()
+		insertAssetStmt, err := tx.PrepareContext(ctx, `
+			INSERT INTO gallery_assets(
+				sha256, media_type, mime_type, byte_size, width, height, duration_ms,
+				video_codec, audio_codec, poster_path,
+				captured_at, discovered_at, invalid, invalid_reason)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		if err != nil {
+			return err
+		}
+		defer insertAssetStmt.Close()
+		locStmt, err := tx.PrepareContext(ctx, `
+			INSERT INTO gallery_asset_locations(
+				asset_id, source_id, relative_path, file_size, modified_at, file_identity, available, last_seen_at)
+			VALUES(?, ?, ?, ?, ?, ?, 1, ?)
+			ON CONFLICT(source_id, relative_path) DO UPDATE SET
+				asset_id = excluded.asset_id,
+				file_size = excluded.file_size,
+				modified_at = excluded.modified_at,
+				file_identity = excluded.file_identity,
+				available = 1,
+				last_seen_at = excluded.last_seen_at`)
+		if err != nil {
+			return err
+		}
+		defer locStmt.Close()
+
 		for i, item := range items {
-			assetID, created, err := upsertAssetTx(ctx, tx, item)
+			assetID, created, err := upsertAssetTxStmt(ctx, tx, findStmt, insertAssetStmt, item)
 			if err != nil {
 				return err
 			}
@@ -308,17 +340,7 @@ func (s *Store) UpsertAssetLocationsBatch(ctx context.Context, items []LocationU
 			} else {
 				res.Updated++
 			}
-			_, err = tx.ExecContext(ctx, `
-				INSERT INTO gallery_asset_locations(
-					asset_id, source_id, relative_path, file_size, modified_at, file_identity, available, last_seen_at)
-				VALUES(?, ?, ?, ?, ?, ?, 1, ?)
-				ON CONFLICT(source_id, relative_path) DO UPDATE SET
-					asset_id = excluded.asset_id,
-					file_size = excluded.file_size,
-					modified_at = excluded.modified_at,
-					file_identity = excluded.file_identity,
-					available = 1,
-					last_seen_at = excluded.last_seen_at`,
+			_, err = locStmt.ExecContext(ctx,
 				assetID, item.SourceID, item.RelativePath, item.FileSize,
 				database.Stamp(item.ModifiedAt), nullString(item.FileIdentity), database.Stamp(item.SeenAt),
 			)
@@ -332,9 +354,17 @@ func (s *Store) UpsertAssetLocationsBatch(ctx context.Context, items []LocationU
 }
 
 func upsertAssetTx(ctx context.Context, tx *sql.Tx, item LocationUpsert) (assetID int64, created bool, err error) {
+	return upsertAssetTxStmt(ctx, tx, nil, nil, item)
+}
+
+func upsertAssetTxStmt(ctx context.Context, tx *sql.Tx, findStmt, insertStmt *sql.Stmt, item LocationUpsert) (assetID int64, created bool, err error) {
 	var existingID int64
 	var existingInvalid int
-	err = tx.QueryRowContext(ctx, `SELECT id, invalid FROM gallery_assets WHERE sha256 = ?`, item.SHA256).Scan(&existingID, &existingInvalid)
+	if findStmt != nil {
+		err = findStmt.QueryRowContext(ctx, item.SHA256).Scan(&existingID, &existingInvalid)
+	} else {
+		err = tx.QueryRowContext(ctx, `SELECT id, invalid FROM gallery_assets WHERE sha256 = ?`, item.SHA256).Scan(&existingID, &existingInvalid)
+	}
 	if err == nil {
 		// Upgrade previously invalid row if valid bytes with same digest exist,
 		// or backfill missing EXIF/video metadata discovered from another location.
@@ -400,18 +430,29 @@ func upsertAssetTx(ctx context.Context, tx *sql.Tx, item LocationUpsert) (assetI
 	if len(reason) > 128 {
 		reason = reason[:128]
 	}
-	r, err := tx.ExecContext(ctx, `
-		INSERT INTO gallery_assets(
-			sha256, media_type, mime_type, byte_size, width, height, duration_ms,
-			video_codec, audio_codec, poster_path,
-			captured_at, discovered_at, invalid, invalid_reason)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		item.SHA256, string(mediaType), mime, byteSize, item.Info.Width, item.Info.Height,
-		nullInt64(item.Info.DurationMS),
-		item.Info.VideoCodec, item.Info.AudioCodec, item.Info.PosterPath,
-		database.Stamp(item.Info.CapturedAt), database.Stamp(item.SeenAt),
-		boolInt(item.Invalid), reason,
-	)
+	var r sql.Result
+	if insertStmt != nil {
+		r, err = insertStmt.ExecContext(ctx,
+			item.SHA256, string(mediaType), mime, byteSize, item.Info.Width, item.Info.Height,
+			nullInt64(item.Info.DurationMS),
+			item.Info.VideoCodec, item.Info.AudioCodec, item.Info.PosterPath,
+			database.Stamp(item.Info.CapturedAt), database.Stamp(item.SeenAt),
+			boolInt(item.Invalid), reason,
+		)
+	} else {
+		r, err = tx.ExecContext(ctx, `
+			INSERT INTO gallery_assets(
+				sha256, media_type, mime_type, byte_size, width, height, duration_ms,
+				video_codec, audio_codec, poster_path,
+				captured_at, discovered_at, invalid, invalid_reason)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			item.SHA256, string(mediaType), mime, byteSize, item.Info.Width, item.Info.Height,
+			nullInt64(item.Info.DurationMS),
+			item.Info.VideoCodec, item.Info.AudioCodec, item.Info.PosterPath,
+			database.Stamp(item.Info.CapturedAt), database.Stamp(item.SeenAt),
+			boolInt(item.Invalid), reason,
+		)
+	}
 	if err != nil {
 		return 0, false, err
 	}
@@ -476,8 +517,16 @@ func (s *Store) MarkMissingLocations(ctx context.Context, sourceID int64, seen m
 			return err
 		}
 		rows.Close()
+		if len(ids) == 0 {
+			return nil
+		}
+		stmt, err := tx.PrepareContext(ctx, `UPDATE gallery_asset_locations SET available = 0 WHERE id = ?`)
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
 		for _, id := range ids {
-			if _, err := tx.ExecContext(ctx, `UPDATE gallery_asset_locations SET available = 0 WHERE id = ?`, id); err != nil {
+			if _, err := stmt.ExecContext(ctx, id); err != nil {
 				return err
 			}
 			marked++
@@ -619,6 +668,11 @@ func (s *Store) ListArchiveRecords(ctx context.Context) ([]struct {
 // organization metadata (favorites/albums/tags), applies filter/sort and
 // returns aggregate Stats in one consistent read pass.
 func (s *Store) QueryAssets(ctx context.Context, archiveDir string, filter Filter) ([]Asset, Stats, []string, bool, error) {
+	var estCount int
+	_ = s.db.QueryRow(ctx, `SELECT COUNT(*) FROM gallery_assets`).Scan(&estCount)
+	if estCount < 16 {
+		estCount = 16
+	}
 	assetRows, err := s.db.Query(ctx, `
 		SELECT a.id, a.sha256, a.media_type, a.mime_type, a.byte_size, a.width, a.height,
 		       a.duration_ms, a.video_codec, a.audio_codec, a.poster_path,
@@ -631,8 +685,8 @@ func (s *Store) QueryAssets(ctx context.Context, archiveDir string, filter Filte
 	}
 	defer assetRows.Close()
 
-	byID := make(map[int64]*Asset)
-	all := make([]*Asset, 0, 256)
+	byID := make(map[int64]int, estCount)
+	all := make([]Asset, 0, estCount)
 	for assetRows.Next() {
 		var a Asset
 		var mediaType string
@@ -666,9 +720,8 @@ func (s *Store) QueryAssets(ctx context.Context, archiveDir string, filter Filte
 				a.PrimaryPath = a.ArchivePath
 			}
 		}
-		ptr := &a
-		byID[a.ID] = ptr
-		all = append(all, ptr)
+		byID[a.ID] = len(all)
+		all = append(all, a)
 	}
 	if err := assetRows.Err(); err != nil {
 		return nil, Stats{}, nil, false, err
@@ -679,32 +732,36 @@ func (s *Store) QueryAssets(ctx context.Context, archiveDir string, filter Filte
 		for favRows.Next() {
 			var aid int64
 			if favRows.Scan(&aid) == nil {
-				if a, ok := byID[aid]; ok {
-					a.Favorited = true
+				if idx, ok := byID[aid]; ok {
+					all[idx].Favorited = true
 				}
 			}
 		}
 		_ = favRows.Close()
 	}
 
-	// Load album names and memberships for filtering & search.
-	albumNames := make(map[int64]string)
-	if albRows, aerr := s.db.Query(ctx, `SELECT id, name FROM gallery_albums`); aerr == nil {
-		for albRows.Next() {
-			var id int64
-			var name string
-			if albRows.Scan(&id, &name) == nil {
-				albumNames[id] = name
+	// Load album names (only needed for query search) and memberships.
+	var albumNamesLower map[int64]string
+	queryTrimmed := strings.TrimSpace(filter.Query)
+	if queryTrimmed != "" {
+		albumNamesLower = make(map[int64]string)
+		if albRows, aerr := s.db.Query(ctx, `SELECT id, name FROM gallery_albums`); aerr == nil {
+			for albRows.Next() {
+				var id int64
+				var name string
+				if albRows.Scan(&id, &name) == nil {
+					albumNamesLower[id] = strings.ToLower(name)
+				}
 			}
+			_ = albRows.Close()
 		}
-		_ = albRows.Close()
 	}
 	if itemRows, ierr := s.db.Query(ctx, `SELECT album_id, asset_id FROM gallery_album_items ORDER BY album_id`); ierr == nil {
 		for itemRows.Next() {
 			var albID, aid int64
 			if itemRows.Scan(&albID, &aid) == nil {
-				if a, ok := byID[aid]; ok {
-					a.AlbumIDs = append(a.AlbumIDs, albID)
+				if idx, ok := byID[aid]; ok {
+					all[idx].AlbumIDs = append(all[idx].AlbumIDs, albID)
 				}
 			}
 		}
@@ -721,8 +778,8 @@ func (s *Store) QueryAssets(ctx context.Context, archiveDir string, filter Filte
 			var aid int64
 			var name string
 			if tagRows.Scan(&aid, &name) == nil {
-				if a, ok := byID[aid]; ok {
-					a.Tags = append(a.Tags, name)
+				if idx, ok := byID[aid]; ok {
+					all[idx].Tags = append(all[idx].Tags, name)
 				}
 			}
 		}
@@ -740,8 +797,8 @@ func (s *Store) QueryAssets(ctx context.Context, archiveDir string, filter Filte
 	}
 	defer locRows.Close()
 
-	uidSets := make(map[int64]map[string]bool)
 	allUIDSet := make(map[string]bool)
+	sourceRootClean := make(map[int64]string)
 	hasUnknownUID := false
 
 	for locRows.Next() {
@@ -756,10 +813,11 @@ func (s *Store) QueryAssets(ctx context.Context, archiveDir string, filter Filte
 		); err != nil {
 			return nil, Stats{}, nil, false, err
 		}
-		a, ok := byID[loc.AssetID]
+		idx, ok := byID[loc.AssetID]
 		if !ok {
 			continue
 		}
+		a := &all[idx]
 		loc.SourceType = SourceType(st)
 		loc.UID = uid.String
 		loc.ModifiedAt = database.StampInt(mod)
@@ -772,16 +830,34 @@ func (s *Store) QueryAssets(ctx context.Context, archiveDir string, filter Filte
 			a.ModifiedAt = loc.ModifiedAt
 		}
 		if a.FileName == "" || (loc.Available && a.SourcePath == "") {
-			a.FileName = filepath.Base(filepath.FromSlash(loc.RelativePath))
+			if slash := strings.LastIndexByte(loc.RelativePath, '/'); slash >= 0 {
+				a.FileName = loc.RelativePath[slash+1:]
+			} else {
+				a.FileName = loc.RelativePath
+			}
 		}
 		if loc.Available {
 			a.Available = true
-			full := loc.FullPath()
-			if a.SourcePath == "" {
-				a.SourcePath = full
-			}
-			if a.PrimaryPath == "" {
-				a.PrimaryPath = full
+			if a.SourcePath == "" || a.PrimaryPath == "" {
+				cleanRoot, ok := sourceRootClean[loc.SourceID]
+				if !ok {
+					cleanRoot = filepath.Clean(loc.SourceRoot)
+					sourceRootClean[loc.SourceID] = cleanRoot
+				}
+				var full string
+				if cleanRoot != "" && loc.RelativePath != "" {
+					if strings.IndexByte(loc.RelativePath, '/') < 0 {
+						full = cleanRoot + `\` + loc.RelativePath
+					} else {
+						full = cleanRoot + `\` + filepath.FromSlash(loc.RelativePath)
+					}
+				}
+				if a.SourcePath == "" {
+					a.SourcePath = full
+				}
+				if a.PrimaryPath == "" {
+					a.PrimaryPath = full
+				}
 			}
 			switch loc.SourceType {
 			case SourceGameCache:
@@ -793,12 +869,9 @@ func (s *Store) QueryAssets(ctx context.Context, archiveDir string, filter Filte
 			}
 		}
 		if loc.UID != "" {
-			set := uidSets[a.ID]
-			if set == nil {
-				set = make(map[string]bool)
-				uidSets[a.ID] = set
+			if !slices.Contains(a.UIDs, loc.UID) {
+				a.UIDs = append(a.UIDs, loc.UID)
 			}
-			set[loc.UID] = true
 			allUIDSet[loc.UID] = true
 		}
 	}
@@ -806,9 +879,33 @@ func (s *Store) QueryAssets(ctx context.Context, archiveDir string, filter Filte
 		return nil, Stats{}, nil, false, err
 	}
 
+	var pf preparedFilter
+	pf.filter = filter
+	pf.tag = strings.TrimSpace(filter.Tag)
+	if queryTrimmed != "" {
+		pf.tokens = strings.Fields(strings.ToLower(queryTrimmed))
+		for _, tok := range pf.tokens {
+			for i := 0; i < len(tok); i++ {
+				c := tok[i]
+				if (c >= '0' && c <= '9') || c == '-' || c == '/' {
+					pf.needDate = true
+					break
+				}
+			}
+			if !pf.needDate && (strings.Contains(tok, "年") || strings.Contains(tok, "月") || strings.Contains(tok, "日")) {
+				pf.needDate = true
+			}
+		}
+	}
+	pf.albumNamesLower = albumNamesLower
+
 	var stats Stats
-	filtered := make([]Asset, 0, len(all))
-	for _, a := range all {
+	var scratch strings.Builder
+	// Compact filtered assets directly in-place inside `all` to avoid a second
+	// full allocation and copy of up to 10,000+ Asset structs.
+	outLen := 0
+	for i := range all {
+		a := &all[i]
 		// Drop assets that neither have any location in an enabled source nor an archive record.
 		if len(a.Locations) == 0 && !a.HasArchived && a.ArchivePath == "" {
 			continue
@@ -824,15 +921,11 @@ func (s *Store) QueryAssets(ctx context.Context, archiveDir string, filter Filte
 			a.DisplayTime = a.DiscoveredAt
 		}
 		if a.MediaType == MediaVideo {
-			a.PosterPath = resolveVideoPosterPath(archiveDir, *a)
+			a.PosterPath = resolveVideoPosterPath(archiveDir, a)
 		}
-		if set := uidSets[a.ID]; len(set) > 0 {
-			a.UIDs = make([]string, 0, len(set))
-			for u := range set {
-				a.UIDs = append(a.UIDs, u)
-			}
+		if len(a.UIDs) > 1 {
 			sort.Strings(a.UIDs)
-		} else {
+		} else if len(a.UIDs) == 0 {
 			hasUnknownUID = true
 		}
 
@@ -871,10 +964,14 @@ func (s *Store) QueryAssets(ctx context.Context, archiveDir string, filter Filte
 			}
 		}
 
-		if matchesFilter(*a, filter, albumNames) {
-			filtered = append(filtered, *a)
+		if matchesPreparedFilter(a, &pf, &scratch) {
+			if outLen != i {
+				all[outLen] = *a
+			}
+			outLen++
 		}
 	}
+	filtered := all[:outLen]
 
 	sortAssets(filtered, filter.Sort)
 
@@ -886,9 +983,9 @@ func (s *Store) QueryAssets(ctx context.Context, archiveDir string, filter Filte
 	return filtered, stats, uids, hasUnknownUID, nil
 }
 
-func resolveVideoPosterPath(archiveDir string, a Asset) string {
+func resolveVideoPosterPath(archiveDir string, a *Asset) string {
 	// Prefer Oddward's archived poster backup so video thumbnails survive game cache cleanup.
-	if archiveDir != "" && ValidSHA256Hex(a.SHA256) {
+	if archiveDir != "" && (a.HasArchived || a.PosterPath == "") && ValidSHA256Hex(a.SHA256) {
 		if rel, err := ArchivePosterRelativePath(a.SHA256); err == nil {
 			cand := joinNormalized(archiveDir, rel)
 			if st, serr := statRegularFile(cand); serr == nil && !st.Reparse && !st.IsDir && st.Size > 0 {
@@ -909,7 +1006,16 @@ func resolveVideoPosterPath(archiveDir string, a Asset) string {
 	return ""
 }
 
-func matchesFilter(a Asset, f Filter, albumNames map[int64]string) bool {
+type preparedFilter struct {
+	filter          Filter
+	tag             string
+	tokens          []string
+	needDate        bool
+	albumNamesLower map[int64]string
+}
+
+func matchesPreparedFilter(a *Asset, pf *preparedFilter, scratch *strings.Builder) bool {
+	f := pf.filter
 	switch f.Scope {
 	case ScopeCached:
 		if !a.HasCached {
@@ -946,10 +1052,10 @@ func matchesFilter(a Asset, f Filter, albumNames map[int64]string) bool {
 			return false
 		}
 	}
-	if tag := strings.TrimSpace(f.Tag); tag != "" {
+	if pf.tag != "" {
 		found := false
 		for _, t := range a.Tags {
-			if strings.EqualFold(t, tag) {
+			if strings.EqualFold(t, pf.tag) {
 				found = true
 				break
 			}
@@ -958,10 +1064,9 @@ func matchesFilter(a Asset, f Filter, albumNames map[int64]string) bool {
 			return false
 		}
 	}
-	if q := strings.TrimSpace(f.Query); q != "" {
-		tokens := strings.Fields(strings.ToLower(q))
-		haystack := buildSearchHaystack(a, albumNames)
-		for _, tok := range tokens {
+	if len(pf.tokens) > 0 {
+		haystack := buildSearchHaystack(a, pf.albumNamesLower, pf.needDate, scratch)
+		for _, tok := range pf.tokens {
 			if !strings.Contains(haystack, tok) {
 				return false
 			}
@@ -970,9 +1075,25 @@ func matchesFilter(a Asset, f Filter, albumNames map[int64]string) bool {
 	return true
 }
 
-func buildSearchHaystack(a Asset, albumNames map[int64]string) string {
-	var b strings.Builder
-	b.WriteString(strings.ToLower(a.FileName))
+func writeLowerASCIIOrUnicode(b *strings.Builder, s string) {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			b.WriteString(strings.ToLower(s))
+			return
+		}
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		b.WriteByte(c)
+	}
+}
+
+func buildSearchHaystack(a *Asset, albumNamesLower map[int64]string, needDate bool, b *strings.Builder) string {
+	b.Reset()
+	writeLowerASCIIOrUnicode(b, a.FileName)
 	b.WriteByte(' ')
 	if a.MediaType == MediaVideo {
 		b.WriteString("video 视频 mp4 ")
@@ -980,28 +1101,28 @@ func buildSearchHaystack(a Asset, albumNames map[int64]string) string {
 		b.WriteString("photo image 照片 图片 ")
 	}
 	if a.VideoCodec != "" {
-		b.WriteString(strings.ToLower(a.VideoCodec))
+		writeLowerASCIIOrUnicode(b, a.VideoCodec)
 		b.WriteByte(' ')
 	}
 	if a.AudioCodec != "" {
-		b.WriteString(strings.ToLower(a.AudioCodec))
+		writeLowerASCIIOrUnicode(b, a.AudioCodec)
 		b.WriteByte(' ')
 	}
 	for _, u := range a.UIDs {
-		b.WriteString(strings.ToLower(u))
+		writeLowerASCIIOrUnicode(b, u)
 		b.WriteByte(' ')
 	}
 	for _, t := range a.Tags {
-		b.WriteString(strings.ToLower(t))
+		writeLowerASCIIOrUnicode(b, t)
 		b.WriteByte(' ')
 	}
 	for _, id := range a.AlbumIDs {
-		if name := albumNames[id]; name != "" {
-			b.WriteString(strings.ToLower(name))
+		if name := albumNamesLower[id]; name != "" {
+			b.WriteString(name)
 			b.WriteByte(' ')
 		}
 	}
-	if !a.DisplayTime.IsZero() {
+	if needDate && !a.DisplayTime.IsZero() {
 		lt := a.DisplayTime.Local()
 		b.WriteString(lt.Format("2006-01-02 2006/01/02 2006年01月02日"))
 	}
@@ -1009,26 +1130,34 @@ func buildSearchHaystack(a Asset, albumNames map[int64]string) string {
 }
 
 func sortAssets(items []Asset, order SortOrder) {
-	sort.Slice(items, func(i, j int) bool {
-		a, b := items[i], items[j]
+	slices.SortFunc(items, func(a, b Asset) int {
 		switch order {
 		case SortOldest:
 			if !a.DisplayTime.Equal(b.DisplayTime) {
-				return a.DisplayTime.Before(b.DisplayTime)
+				if a.DisplayTime.Before(b.DisplayTime) {
+					return -1
+				}
+				return 1
 			}
 		case SortLargest:
 			if a.ByteSize != b.ByteSize {
-				return a.ByteSize > b.ByteSize
+				return cmp.Compare(b.ByteSize, a.ByteSize)
 			}
 			if !a.DisplayTime.Equal(b.DisplayTime) {
-				return a.DisplayTime.After(b.DisplayTime)
+				if a.DisplayTime.After(b.DisplayTime) {
+					return -1
+				}
+				return 1
 			}
 		default: // SortNewest
 			if !a.DisplayTime.Equal(b.DisplayTime) {
-				return a.DisplayTime.After(b.DisplayTime)
+				if a.DisplayTime.After(b.DisplayTime) {
+					return -1
+				}
+				return 1
 			}
 		}
-		return a.ID > b.ID
+		return cmp.Compare(b.ID, a.ID)
 	})
 }
 

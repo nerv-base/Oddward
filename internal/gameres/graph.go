@@ -72,9 +72,15 @@ func (g *PatchGraph) routes(source, target Object, cached func(Object) bool, max
 	if byOld == nil {
 		byOld = indexPatchEdges(g.Edges)
 	}
+	if len(byOld[source]) == 0 {
+		return nil, false
+	}
 	var routes []Route
-	var steps []PatchEntry
-	seen := map[Object]bool{source: true}
+	var stepsBuf [defaultChainSteps]PatchEntry
+	steps := stepsBuf[:0]
+	var seenBuf [defaultChainSteps + 1]Object
+	seenBuf[0] = source
+	seenLen := 1
 	visits := 0
 	var walk func(Object) bool
 	walk = func(current Object) bool {
@@ -90,7 +96,14 @@ func (g *PatchGraph) routes(source, target Object, cached func(Object) bool, max
 				*remaining -= 1
 			}
 			edge := g.Edges[index]
-			if seen[edge.New] || (eligible != nil && !eligible(edge)) {
+			dup := false
+			for j := 0; j < seenLen; j++ {
+				if seenBuf[j] == edge.New {
+					dup = true
+					break
+				}
+			}
+			if dup || (eligible != nil && !eligible(edge)) {
 				continue
 			}
 			steps = append(steps, edge)
@@ -100,11 +113,12 @@ func (g *PatchGraph) routes(source, target Object, cached func(Object) bool, max
 				}
 				routes = append(routes, Route{Source: source, Target: target, Steps: slices.Clone(steps)})
 			} else {
-				seen[edge.New] = true
+				seenBuf[seenLen] = edge.New
+				seenLen++
 				if !walk(edge.New) {
 					return false
 				}
-				delete(seen, edge.New)
+				seenLen--
 			}
 			steps = steps[:len(steps)-1]
 		}
@@ -113,21 +127,38 @@ func (g *PatchGraph) routes(source, target Object, cached func(Object) bool, max
 	if !walk(source) {
 		return nil, true
 	}
-	cacheHits := make(map[Object]bool)
-	seenBlobs := make(map[Object]bool)
+	if len(routes) == 0 {
+		return nil, false
+	}
+	var cacheHits map[Object]bool
+	if cached != nil && len(routes) > 1 {
+		cacheHits = make(map[Object]bool, len(routes))
+	}
 	for i := range routes {
-		clear(seenBlobs)
-		for _, edge := range routes[i].Steps {
+		rSteps := routes[i].Steps
+		for k, edge := range rSteps {
 			blob := edge.Blob
-			if seenBlobs[blob] {
+			dupBlob := false
+			for j := 0; j < k; j++ {
+				if rSteps[j].Blob == blob {
+					dupBlob = true
+					break
+				}
+			}
+			if dupBlob {
 				continue
 			}
-			seenBlobs[blob] = true
 			if cached != nil {
-				hit, checked := cacheHits[blob]
-				if !checked {
+				var hit bool
+				if cacheHits != nil {
+					var checked bool
+					hit, checked = cacheHits[blob]
+					if !checked {
+						hit = cached(blob)
+						cacheHits[blob] = hit
+					}
+				} else {
 					hit = cached(blob)
-					cacheHits[blob] = hit
 				}
 				if hit {
 					continue
@@ -136,9 +167,11 @@ func (g *PatchGraph) routes(source, target Object, cached func(Object) bool, max
 			routes[i].PatchBytes += blob.Size
 		}
 	}
-	// Stable sorting preserves document order at each divergence on a tie.
-	slices.SortStableFunc(routes, func(a, b Route) int {
-		return cmp.Or(cmp.Compare(a.PatchBytes, b.PatchBytes), cmp.Compare(len(a.Steps), len(b.Steps)))
-	})
+	if len(routes) > 1 {
+		// Stable sorting preserves document order at each divergence on a tie.
+		slices.SortStableFunc(routes, func(a, b Route) int {
+			return cmp.Or(cmp.Compare(a.PatchBytes, b.PatchBytes), cmp.Compare(len(a.Steps), len(b.Steps)))
+		})
+	}
 	return routes, false
 }

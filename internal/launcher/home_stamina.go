@@ -188,7 +188,7 @@ func (s *Shell) homeStaminaMain(c *ui.Context, f state.StaminaForecast, status s
 			if s.StaminaIcon != nil {
 				ui.Image(c, s.StaminaIcon).Size(30, 30).Fit(ui.Contain).PassThrough()
 			} else {
-				ui.Icon(c, launcherIcons["\uE9D8"]).FontSize(26).TextColor(toneText)
+				ui.Icon(c, lookupLauncherIcon("\uE9D8")).FontSize(26).TextColor(toneText)
 			}
 			ui.Column(c).Gap(1).Children(func() {
 				ui.Text(c, "本性像素").FontSize(11).TextColor(muted).SingleLine()
@@ -219,7 +219,7 @@ func (s *Shell) homeStaminaCity(c *ui.Context, role state.CheckInRole) {
 		if s.CityStaminaIcon != nil {
 			ui.Image(c, s.CityStaminaIcon).Size(20, 20).Fit(ui.Contain).PassThrough()
 		} else {
-			ui.Icon(c, launcherIcons["\uE9D7"]).FontSize(18).TextColor(s.toneText())
+			ui.Icon(c, lookupLauncherIcon("\uE9D7")).FontSize(18).TextColor(s.toneText())
 		}
 		ui.Column(c).Gap(1).Children(func() {
 			ui.Text(c, "都市活力").FontSize(11).TextColor(muted).SingleLine()

@@ -7,24 +7,117 @@ package accounts
 import (
 	"errors"
 	"os"
+	"sync"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
-// privateSecurity builds a protected DACL that grants full control to the
-// current user and SYSTEM only. Containers created inside an inheriting
-// directory keep the same two entries and inherit nothing else.
-func privateSecurity(directory bool) (*windows.SECURITY_DESCRIPTOR, error) {
+type cachedPrivateACL struct {
+	userSID *windows.SID
+	sysSID  *windows.SID
+	fileSD  *windows.SECURITY_DESCRIPTOR
+	dirSD   *windows.SECURITY_DESCRIPTOR
+	fileACL *windows.ACL
+	dirACL  *windows.ACL
+}
+
+var loadPrivateACL = sync.OnceValues(func() (*cachedPrivateACL, error) {
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
 		return nil, err
 	}
-	flags := ""
-	if directory {
-		flags = "OICI"
+	userSIDStr := user.User.Sid.String()
+	userSID, err := windows.StringToSid(userSIDStr)
+	if err != nil {
+		return nil, err
 	}
-	return windows.SecurityDescriptorFromString("D:P(A;" + flags + ";FA;;;" + user.User.Sid.String() + ")(A;" + flags + ";FA;;;SY)")
+	sysSID, err := windows.StringToSid("S-1-5-18")
+	if err != nil {
+		return nil, err
+	}
+	fileSD, err := windows.SecurityDescriptorFromString("D:P(A;;FA;;;" + userSIDStr + ")(A;;FA;;;SY)")
+	if err != nil {
+		return nil, err
+	}
+	dirSD, err := windows.SecurityDescriptorFromString("D:P(A;OICI;FA;;;" + userSIDStr + ")(A;OICI;FA;;;SY)")
+	if err != nil {
+		return nil, err
+	}
+	fileACL, _, err := fileSD.DACL()
+	if err != nil {
+		return nil, err
+	}
+	dirACL, _, err := dirSD.DACL()
+	if err != nil {
+		return nil, err
+	}
+	return &cachedPrivateACL{
+		userSID: userSID,
+		sysSID:  sysSID,
+		fileSD:  fileSD,
+		dirSD:   dirSD,
+		fileACL: fileACL,
+		dirACL:  dirACL,
+	}, nil
+})
+
+func hasPrivateDACL(h windows.Handle, directory bool) bool {
+	cached, err := loadPrivateACL()
+	if err != nil {
+		return false
+	}
+	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return false
+	}
+	control, _, err := sd.Control()
+	if err != nil || control&windows.SE_DACL_PROTECTED == 0 {
+		return false
+	}
+	acl, _, err := sd.DACL()
+	if err != nil || acl == nil || acl.AceCount != 2 {
+		return false
+	}
+	var wantFlags uint8
+	if directory {
+		wantFlags = windows.OBJECT_INHERIT_ACE | windows.CONTAINER_INHERIT_ACE
+	}
+	seenUser, seenSys := false, false
+	for i := uint32(0); i < 2; i++ {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(acl, i, &ace); err != nil {
+			return false
+		}
+		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE ||
+			ace.Header.AceFlags != wantFlags ||
+			ace.Mask&0x1f01ff != 0x1f01ff {
+			return false
+		}
+		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
+		switch {
+		case !seenUser && sid.Equals(cached.userSID):
+			seenUser = true
+		case !seenSys && sid.Equals(cached.sysSID):
+			seenSys = true
+		default:
+			return false
+		}
+	}
+	return seenUser && seenSys
+}
+
+// privateSecurity returns the cached protected DACL that grants full control to
+// the current user and SYSTEM only.
+func privateSecurity(directory bool) (*windows.SECURITY_DESCRIPTOR, error) {
+	cached, err := loadPrivateACL()
+	if err != nil {
+		return nil, err
+	}
+	if directory {
+		return cached.dirSD, nil
+	}
+	return cached.fileSD, nil
 }
 
 func securityAttributes(sd *windows.SECURITY_DESCRIPTOR) *windows.SecurityAttributes {
@@ -54,13 +147,13 @@ func privateMkdir(path string) error {
 // setPrivateHandle replaces the DACL of an open handle with the private one and
 // marks it protected, so the object stops inheriting from its parent.
 func setPrivateHandle(h windows.Handle, directory bool) error {
-	sd, err := privateSecurity(directory)
+	cached, err := loadPrivateACL()
 	if err != nil {
 		return err
 	}
-	acl, _, err := sd.DACL()
-	if err != nil {
-		return err
+	acl := cached.fileACL
+	if directory {
+		acl = cached.dirACL
 	}
 	return windows.SetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, acl, nil)
 }
@@ -77,7 +170,10 @@ func openPrivate(path string, access uint32, directory bool) (*os.File, error) {
 	if directory {
 		attrs |= windows.FILE_FLAG_BACKUP_SEMANTICS
 	}
-	h, err := windows.CreateFile(name, access|windows.READ_CONTROL|windows.WRITE_DAC, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, attrs, 0)
+	// First try without WRITE_DAC: on steady-state reads and startup checks the
+	// object already has the protected private DACL, avoiding NTFS metadata
+	// writes and antivirus hooks.
+	h, err := windows.CreateFile(name, access|windows.READ_CONTROL, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, attrs, 0)
 	if err != nil {
 		return nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}
@@ -89,14 +185,34 @@ func openPrivate(path string, access uint32, directory bool) (*os.File, error) {
 		(!directory && info.NumberOfLinks != 1)) {
 		err = ErrUnsafePath
 	}
-	if err == nil {
-		err = setPrivateHandle(h, directory)
-	}
 	if err != nil {
 		f.Close()
 		return nil, err
 	}
-	return f, nil
+	if hasPrivateDACL(h, directory) {
+		return f, nil
+	}
+	f.Close()
+	// Upgrade to WRITE_DAC only when the DACL actually needs repair.
+	wh, err := windows.CreateFile(name, access|windows.READ_CONTROL|windows.WRITE_DAC, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, attrs, 0)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	wf := os.NewFile(uintptr(wh), path)
+	err = windows.GetFileInformationByHandle(wh, &info)
+	if err == nil && (info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 ||
+		(info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0) != directory ||
+		(!directory && info.NumberOfLinks != 1)) {
+		err = ErrUnsafePath
+	}
+	if err == nil {
+		err = setPrivateHandle(wh, directory)
+	}
+	if err != nil {
+		wf.Close()
+		return nil, err
+	}
+	return wf, nil
 }
 
 // protectDirectory gives an existing directory the private DACL.

@@ -4,6 +4,7 @@ package gamedl
 import (
 	"context"
 	"errors"
+	"net/http"
 	"net/url"
 	"os"
 	"sync"
@@ -19,10 +20,13 @@ type fileTransfer struct {
 	file           *os.File
 	bm             *bitmap
 	mu             sync.Mutex
+	bmWriteMu      sync.Mutex
 	mirrorMu       sync.Mutex
 	mirror         int
 	approved       map[int]bool
 	urls           []string
+	parsedURLs     []*url.URL
+	httpClient     *http.Client
 	save           func(Transfer) error
 	progressSave   func(int64) error
 	progress       *progressState
@@ -57,6 +61,7 @@ func (e *Engine) download(ctx context.Context, tr Transfer, progress *progressSt
 		return tr, err
 	}
 	f := &fileTransfer{engine: e, transfer: tr, file: file, bm: bm, save: save, progressSave: progressSave, progress: progress, approved: map[int]bool{}}
+	f.httpClient = f.newClient()
 	f.transfer.BytesDone = bm.downloaded()
 	progress.addDownloaded(f.transfer.BytesDone)
 	if tr.Object.Size > 0 {
@@ -67,10 +72,13 @@ func (e *Engine) download(ctx context.Context, tr Transfer, progress *progressSt
 		if len(f.urls) == 0 || len(f.urls) > 8 {
 			return f.snapshot(), failure(ErrHTTP, "mirror count", tr.Object.String(), nil)
 		}
-		for _, raw := range f.urls {
-			if _, err = trustedURL(raw); err != nil {
-				return f.snapshot(), err
+		f.parsedURLs = make([]*url.URL, len(f.urls))
+		for i, raw := range f.urls {
+			u, uerr := trustedURL(raw)
+			if uerr != nil {
+				return f.snapshot(), uerr
 			}
+			f.parsedURLs[i] = u
 		}
 	}
 	checksumRounds, rejectedRounds := 0, 0
@@ -121,7 +129,7 @@ func (e *Engine) download(ctx context.Context, tr Transfer, progress *progressSt
 			return f.snapshot(), err
 		}
 		file = nil
-		if err = e.publish(ctx, tr.Object, partPath(tr.Object), false); err != nil {
+		if err = e.publish(ctx, tr.Object, partPath(tr.Object), false, true); err != nil {
 			return f.snapshot(), err
 		}
 		if err = removeSafe(e.root, bitmapPath(tr.Object)); err != nil {
@@ -193,13 +201,12 @@ func (f *fileTransfer) ranges(ctx context.Context) error {
 	}
 	return first
 }
-func (f *fileTransfer) selected(ctx context.Context) (int, string, error) {
+func (f *fileTransfer) selected(ctx context.Context) (int, *url.URL, error) {
 	f.mirrorMu.Lock()
 	defer f.mirrorMu.Unlock()
-	for f.mirror < len(f.urls) {
+	for f.mirror < len(f.parsedURLs) {
 		index := f.mirror
-		raw := f.urls[index]
-		u, _ := url.Parse(raw)
+		u := f.parsedURLs[index]
 		f.engine.hostMu.Lock()
 		until := f.engine.degraded[u.Host]
 		f.engine.hostMu.Unlock()
@@ -217,24 +224,24 @@ func (f *fileTransfer) selected(ctx context.Context) (int, string, error) {
 			}
 			f.mu.Unlock()
 			if index > 0 || cross {
-				if err := f.head(ctx, raw); err != nil {
+				if err := f.head(ctx, u); err != nil {
 					f.mirror++
-					if f.mirror == len(f.urls) {
-						return index, raw, err
+					if f.mirror == len(f.parsedURLs) {
+						return index, u, err
 					}
 					continue
 				}
 			}
 			f.approved[index] = true
 		}
-		return index, raw, nil
+		return index, u, nil
 	}
-	return 0, "", failure(ErrNetwork, "no usable mirror", f.transfer.Object.String(), nil)
+	return 0, nil, failure(ErrNetwork, "no usable mirror", f.transfer.Object.String(), nil)
 }
 func (f *fileTransfer) degrade(index int) {
 	f.mirrorMu.Lock()
 	defer f.mirrorMu.Unlock()
-	u, _ := url.Parse(f.urls[index])
+	u := f.parsedURLs[index]
 	f.engine.hostMu.Lock()
 	f.engine.degraded[u.Host] = time.Now().Add(15 * time.Minute)
 	f.engine.hostMu.Unlock()
@@ -249,7 +256,7 @@ func (f *fileTransfer) chunk(ctx context.Context, index uint32) error {
 	attempts, shorts, lastMirror := 0, 0, -1
 	var last error
 	for {
-		mirror, raw, err := f.selected(ctx)
+		mirror, u, err := f.selected(ctx)
 		if err != nil {
 			if last != nil {
 				return last
@@ -260,12 +267,11 @@ func (f *fileTransfer) chunk(ctx context.Context, index uint32) error {
 			attempts = 0
 			lastMirror = mirror
 		}
-		digest, err := f.fetch(ctx, raw, remoteStart, size, start, false)
+		digest, err := f.fetch(ctx, u, remoteStart, size, start, false)
 		if err == nil {
 			err = f.commit(ctx, index, digest)
 		}
 		if err == nil {
-			u, _ := url.Parse(raw)
 			f.engine.hostMu.Lock()
 			delete(f.engine.hostFailures, u.Host)
 			f.engine.hostMu.Unlock()
@@ -285,17 +291,16 @@ func (f *fileTransfer) chunk(ctx context.Context, index uint32) error {
 			}
 		}
 		attempts++
-		u, _ := url.Parse(raw)
 		f.engine.hostMu.Lock()
 		f.engine.hostFailures[u.Host]++
 		hostFailures := f.engine.hostFailures[u.Host]
 		f.engine.hostMu.Unlock()
-		if mirror+1 < len(f.urls) && (hostFailures >= 3 || errors.Is(err, errIdle)) {
+		if mirror+1 < len(f.parsedURLs) && (hostFailures >= 3 || errors.Is(err, errIdle)) {
 			f.degrade(mirror)
 			continue
 		}
 		if attempts >= 3 {
-			if mirror+1 >= len(f.urls) {
+			if mirror+1 >= len(f.parsedURLs) {
 				return err
 			}
 			f.degrade(mirror)
@@ -319,18 +324,36 @@ func (f *fileTransfer) commit(ctx context.Context, index uint32, digest string) 
 			}
 		}
 	}
+	// Single-chunk files verify, fsync, and publish immediately after this
+	// chunk completes, so writing and deleting a rank.bm file adds pure fsync
+	// overhead with no partial-resume value.
+	if f.bm.count <= 1 {
+		f.mu.Lock()
+		f.bm.set(index)
+		f.transfer.BytesDone = f.bm.downloaded()
+		done := f.transfer.BytesDone
+		f.mu.Unlock()
+		f.progress.addDownloaded(size)
+		return f.progressSave(done)
+	}
 	// Each chunk's exact written bytes were hashed during fetch; full file.Sync
 	// plus single-pass whole-file + block readback verification run before
-	// publishing the blob. Keeping rank.bm atomically written per chunk preserves
-	// crash/kill resume without serializing workers behind per-chunk file.Sync
-	// and disk readback.
+	// publishing the blob. Serialize bitmap disk writes on bmWriteMu so other
+	// workers are not blocked from checking marks on f.mu.
+	f.bmWriteMu.Lock()
 	f.mu.Lock()
 	f.bm.set(index)
-	if err := atomicWrite(f.engine.root, bitmapPath(f.transfer.Object), f.bm.marshal()); err != nil {
+	rawBM := f.bm.marshal()
+	f.mu.Unlock()
+	if err := atomicWrite(f.engine.root, bitmapPath(f.transfer.Object), rawBM); err != nil {
+		f.mu.Lock()
 		f.bm.bits[index/8] &= ^(byte(1) << uint(index%8))
 		f.mu.Unlock()
+		f.bmWriteMu.Unlock()
 		return err
 	}
+	f.bmWriteMu.Unlock()
+	f.mu.Lock()
 	f.transfer.BytesDone = f.bm.downloaded()
 	done := f.transfer.BytesDone
 	f.mu.Unlock()
@@ -341,13 +364,13 @@ func (f *fileTransfer) commit(ctx context.Context, index uint32, digest string) 
 	return f.progressSave(done)
 }
 func (f *fileTransfer) sequential(ctx context.Context) error {
-	_, raw, err := f.selected(ctx)
+	_, u, err := f.selected(ctx)
 	if err != nil {
 		return err
 	}
 	var last error
 	for attempt := 0; attempt < 3; attempt++ {
-		digest, err := f.fetch(ctx, raw, 0, f.transfer.Object.Size, 0, true)
+		digest, err := f.fetch(ctx, u, 0, f.transfer.Object.Size, 0, true)
 		if err == nil {
 			// The whole-response hash and final full-file hash remain independent.
 			if digest != f.transfer.Object.MD5 {

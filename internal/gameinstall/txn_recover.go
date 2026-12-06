@@ -558,25 +558,31 @@ func txnValidateRollback(ctx context.Context, r *txnRoots, j *txnJournal) error 
 	return nil
 }
 func (s *Store) txnFinish(ctx context.Context, r *txnRoots, j *txnJournal, in TxnInput, ledger *txnLedger) (RecoveryStatus, error) {
-	if err := txnVerifyCandidate(ctx, r, j, ledger); err != nil {
-		return txnRequired(err)
-	}
-	record, err := s.ReadInstall(j.Root)
-	if err != nil || !txnPublished(j, record) {
-		return txnRequired(errors.New("publication identity changed during cleanup"))
-	}
-	j.Phase = "committed"
-	if j.PublishedAt.IsZero() {
-		j.PublishedAt = record.PublishedAt
-	}
-	if j.PublishedAt.IsZero() {
-		return txnRequired(ErrInvalidState)
-	}
-	if j.RetainUntil.IsZero() {
-		j.RetainUntil = j.PublishedAt.Add(j.Retention)
-	}
-	if err := s.txnSave(j); err != nil {
-		return txnRequired(err)
+	return s.txnFinishCommitted(ctx, r, j, in, ledger, false)
+}
+
+func (s *Store) txnFinishCommitted(ctx context.Context, r *txnRoots, j *txnJournal, in TxnInput, ledger *txnLedger, justPublished bool) (RecoveryStatus, error) {
+	if !justPublished {
+		if err := txnVerifyCandidate(ctx, r, j, ledger); err != nil {
+			return txnRequired(err)
+		}
+		record, err := s.ReadInstall(j.Root)
+		if err != nil || !txnPublished(j, record) {
+			return txnRequired(errors.New("publication identity changed during cleanup"))
+		}
+		j.Phase = "committed"
+		if j.PublishedAt.IsZero() {
+			j.PublishedAt = record.PublishedAt
+		}
+		if j.PublishedAt.IsZero() {
+			return txnRequired(ErrInvalidState)
+		}
+		if j.RetainUntil.IsZero() {
+			j.RetainUntil = j.PublishedAt.Add(j.Retention)
+		}
+		if err := s.txnSave(j); err != nil {
+			return txnRequired(err)
+		}
 	}
 	var verifiedPaths map[string]bool
 	if j.Candidate.VerifyCoverage != "full" {
@@ -682,20 +688,22 @@ func (s *Store) txnClear(ctx context.Context, r *txnRoots, j *txnJournal, in Txn
 		if published && e.Old != nil && !e.Reuse {
 			name := txnBackup(j, i)
 			var err error
-			if e.OldMetaOnly {
-				var st txnStamp
-				st, err = txnStatStamp(r.work, name)
-				if err == nil && st.Size != e.Old.Size {
-					err = fmt.Errorf("backup mismatch: %s", name)
+			if in.Checkpoint != nil {
+				if e.OldMetaOnly {
+					var st txnStamp
+					st, err = txnStatStampLedger(r.work, name, ledger)
+					if err == nil && st.Size != e.Old.Size {
+						err = fmt.Errorf("backup mismatch: %s", name)
+					}
+				} else {
+					err = txnVerifyLedger(ctx, r.work, name, *e.Old, ledger, nil)
 				}
-			} else {
-				err = txnVerifyLedger(ctx, r.work, name, *e.Old, ledger, nil)
-			}
-			if err != nil && !errors.Is(err, os.ErrNotExist) {
-				return err
+				if err != nil && !errors.Is(err, os.ErrNotExist) {
+					return err
+				}
 			}
 			if err == nil {
-				if err := r.work.Remove(name); err != nil {
+				if err := r.work.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
 					return txnCleanupIO{err}
 				}
 				if e.Prune && !deletedPrune {
@@ -713,13 +721,19 @@ func (s *Store) txnClear(ctx context.Context, r *txnRoots, j *txnJournal, in Txn
 		}
 		stage := txnStage(j, i)
 		if e.Target != nil {
-			err := txnVerifyLedger(ctx, r.work, stage, *e.Target, ledger, nil)
-			if err != nil && !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
-			if err == nil {
-				if err := r.work.Remove(stage); err != nil {
+			if published && in.Checkpoint == nil {
+				if err := r.work.Remove(stage); err != nil && !errors.Is(err, os.ErrNotExist) {
 					return txnCleanupIO{err}
+				}
+			} else {
+				err := txnVerifyLedger(ctx, r.work, stage, *e.Target, ledger, nil)
+				if err != nil && !errors.Is(err, os.ErrNotExist) {
+					return err
+				}
+				if err == nil {
+					if err := r.work.Remove(stage); err != nil {
+						return txnCleanupIO{err}
+					}
 				}
 			}
 		}

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/nerv-base/Oddward/internal/database"
@@ -178,12 +179,50 @@ func putInstallRecord(ctx context.Context, tx *sql.Tx, record InstallRecord, now
 	if _, err := tx.ExecContext(ctx, `DELETE FROM install_targets WHERE install_key = ?`, record.InstallKey); err != nil {
 		return fmt.Errorf("installation record %s: %w", record.InstallKey, err)
 	}
-	for _, target := range record.Targets {
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO install_targets (install_key, path, md5, size) VALUES (?, ?, ?, ?)`,
-			record.InstallKey, target.Path, target.MD5, target.Size,
-		); err != nil {
-			return fmt.Errorf("installation record %s target %s: %w", record.InstallKey, target.Path, err)
+	if len(record.Targets) == 0 {
+		return nil
+	}
+	const batchRows = 128
+	if len(record.Targets) >= batchRows {
+		var sb strings.Builder
+		sb.WriteString(`INSERT INTO install_targets (install_key, path, md5, size) VALUES `)
+		for i := 0; i < batchRows; i++ {
+			if i > 0 {
+				sb.WriteByte(',')
+			}
+			sb.WriteString("(?,?,?,?)")
+		}
+		batchStmt, err := tx.PrepareContext(ctx, sb.String())
+		if err != nil {
+			return fmt.Errorf("installation record %s: %w", record.InstallKey, err)
+		}
+		defer batchStmt.Close()
+		args := make([]any, batchRows*4)
+		for i := 0; i+batchRows <= len(record.Targets); i += batchRows {
+			for j := 0; j < batchRows; j++ {
+				t := record.Targets[i+j]
+				base := j * 4
+				args[base] = record.InstallKey
+				args[base+1] = t.Path
+				args[base+2] = t.MD5
+				args[base+3] = t.Size
+			}
+			if _, err := batchStmt.ExecContext(ctx, args...); err != nil {
+				return fmt.Errorf("installation record %s: %w", record.InstallKey, err)
+			}
+		}
+	}
+	rem := len(record.Targets) % batchRows
+	if rem > 0 {
+		stmt, err := tx.PrepareContext(ctx, `INSERT INTO install_targets (install_key, path, md5, size) VALUES (?, ?, ?, ?)`)
+		if err != nil {
+			return fmt.Errorf("installation record %s: %w", record.InstallKey, err)
+		}
+		defer stmt.Close()
+		for _, target := range record.Targets[len(record.Targets)-rem:] {
+			if _, err := stmt.ExecContext(ctx, record.InstallKey, target.Path, target.MD5, target.Size); err != nil {
+				return fmt.Errorf("installation record %s target %s: %w", record.InstallKey, target.Path, err)
+			}
 		}
 	}
 	return nil

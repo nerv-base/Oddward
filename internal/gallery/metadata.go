@@ -116,7 +116,19 @@ func InspectReader(r io.Reader, byteSize int64) (MediaInfo, error) {
 	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
 		return MediaInfo{}, err
 	}
-	buf = buf[:n]
+	return inspectBytes(buf[:n], byteSize)
+}
+
+func inspectBytes(buf []byte, byteSize int64) (MediaInfo, error) {
+	if byteSize <= 0 {
+		return MediaInfo{}, fmt.Errorf("%w: empty file", ErrInvalidMedia)
+	}
+	if byteSize > MaxImageBytes {
+		return MediaInfo{}, fmt.Errorf("%w: %d bytes exceeds %d byte limit", ErrTooLarge, byteSize, MaxImageBytes)
+	}
+	if int64(len(buf)) > int64(headerProbeBytes) {
+		buf = buf[:headerProbeBytes]
+	}
 	if len(buf) < 8 {
 		return MediaInfo{}, fmt.Errorf("%w: truncated header", ErrInvalidMedia)
 	}

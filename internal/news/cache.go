@@ -252,7 +252,7 @@ func (c *CachedClient) Image(ctx context.Context, rawURL string) ([]byte, error)
 		return nil, fmt.Errorf("%w: %v", ErrImage, err)
 	}
 	cached, expired := c.loadBody(ctx, imageCache, rawURL)
-	if validateCachedImage(cached) == nil {
+	if checkImageBytes(cached) == nil {
 		if !expired {
 			c.touchHit(ctx, kindImage, rawURL)
 			return cached, ctx.Err()

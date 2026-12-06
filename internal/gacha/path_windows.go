@@ -7,7 +7,6 @@ package gacha
 import (
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -39,33 +38,32 @@ func checkLocalPath(ctx context.Context, path string, directory bool) error {
 			continue
 		}
 		current = filepath.Join(current, part)
-		info, err := os.Lstat(current)
-		if errors.Is(err, os.ErrNotExist) {
-			return ctx.Err()
-		}
-		if err != nil {
-			return err
-		}
-		if info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
-			return errors.New("linked or irregular gacha path is unsupported")
-		}
 		wantDirectory := i != len(parts)-1 || directory
-		if wantDirectory && !info.IsDir() {
-			return errors.New("gacha ancestors must be directories")
-		}
-		if !wantDirectory && !info.Mode().IsRegular() {
-			return errors.New("gacha target must be a regular file")
-		}
 		name, err := windows.UTF16PtrFromString(current)
 		if err != nil {
 			return err
 		}
-		flags := uint32(windows.FILE_FLAG_OPEN_REPARSE_POINT)
 		if wantDirectory {
-			flags |= windows.FILE_FLAG_BACKUP_SEMANTICS
+			attrs, err := windows.GetFileAttributes(name)
+			if err != nil {
+				if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, windows.ERROR_PATH_NOT_FOUND) {
+					return ctx.Err()
+				}
+				return err
+			}
+			if attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+				return errors.New("gacha path must not contain reparse points or multi-link files")
+			}
+			if attrs&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
+				return errors.New("gacha ancestors must be directories")
+			}
+			continue
 		}
-		handle, err := windows.CreateFile(name, windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, flags, 0)
+		handle, err := windows.CreateFile(name, windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
 		if err != nil {
+			if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, windows.ERROR_PATH_NOT_FOUND) {
+				return ctx.Err()
+			}
 			return err
 		}
 		var attributes windows.ByHandleFileInformation
@@ -74,8 +72,11 @@ func checkLocalPath(ctx context.Context, path string, directory bool) error {
 		if err := errors.Join(infoErr, closeErr); err != nil {
 			return err
 		}
-		if attributes.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 || !wantDirectory && attributes.NumberOfLinks != 1 {
+		if attributes.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 || attributes.NumberOfLinks != 1 {
 			return errors.New("gacha path must not contain reparse points or multi-link files")
+		}
+		if attributes.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0 {
+			return errors.New("gacha target must be a regular file")
 		}
 	}
 	return ctx.Err()

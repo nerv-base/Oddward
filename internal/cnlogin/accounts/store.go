@@ -244,6 +244,44 @@ func (s *Store) abandonedPending(info os.FileInfo) bool {
 	return err == nil
 }
 
+// ListBasic returns the saved account IDs and labels (newest first) along with
+// the remembered last account ID, without decrypting Tajiduo credentials via
+// DPAPI. Use it for lightweight pickers such as the home account row.
+func (s *Store) ListBasic(ctx context.Context) ([]Account, string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.checkDir(); err != nil {
+		return nil, "", err
+	}
+	recs, _, err := s.storedRecords(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	out := make([]Account, 0, len(recs))
+	for _, r := range recs {
+		out = append(out, r.Account)
+	}
+	id, chosen, err := s.readLast(ctx)
+	if err != nil {
+		return out, "", err
+	}
+	if !chosen {
+		if len(out) == 1 {
+			return out, out[0].ID, nil
+		}
+		return out, "", nil
+	}
+	if id == "" {
+		return out, "", nil
+	}
+	for _, a := range out {
+		if a.ID == id {
+			return out, id, nil
+		}
+	}
+	return out, "", nil
+}
+
 // List returns the readable accounts, newest first, and how many rows hold a
 // record that no longer validates. Those rows are skipped here and can still be
 // removed.
@@ -629,39 +667,37 @@ func (s *Store) load(ctx context.Context, id string) (record, error) {
 // readFile reads one mirror file without following a reparse point and without
 // trusting its size.
 func (s *Store) readFile(name string, limit int) ([]byte, error) {
+	raw, _, err := s.readFileWithModTime(name, limit)
+	return raw, err
+}
+
+func (s *Store) readFileWithModTime(name string, limit int) ([]byte, time.Time, error) {
 	path := s.mirrorPath(name)
-	info, err := os.Lstat(path)
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() || isReparse(info) {
-		return nil, errNotRegular
-	}
-	if info.Size() > int64(limit) {
-		return nil, errTooLarge
-	}
 	f, err := openRegular(path)
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	defer f.Close()
-	// The file may have been swapped between Lstat and open; compare the
-	// identity before reading any content.
 	opened, err := f.Stat()
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
-	if !os.SameFile(info, opened) {
-		return nil, errNotRegular
+	if !opened.Mode().IsRegular() {
+		return nil, time.Time{}, errNotRegular
 	}
-	raw, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
-	if err != nil {
-		return nil, err
+	size := opened.Size()
+	if size > int64(limit) {
+		return nil, time.Time{}, errTooLarge
 	}
-	if len(raw) > limit {
-		return nil, errTooLarge
+	buf := make([]byte, size+1)
+	n, err := io.ReadFull(f, buf)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil, time.Time{}, err
 	}
-	return raw, nil
+	if n > limit {
+		return nil, time.Time{}, errTooLarge
+	}
+	return buf[:n], opened.ModTime(), nil
 }
 
 // writePending stages a sealed record in the directory. It stays invisible to

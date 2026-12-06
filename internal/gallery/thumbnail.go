@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
 	"image/png"
 	"io"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/image/draw"
@@ -47,6 +49,9 @@ type ThumbCache struct {
 	budgetBytes int64
 	saves       int
 	now         func() time.Time
+	usageKnown  atomic.Bool
+	usageBytes  atomic.Int64
+	pruning     atomic.Bool
 }
 
 // NewThumbCache creates a disk thumbnail cache rooted at dir with budgetMB MiB.
@@ -113,11 +118,32 @@ func (c *ThumbCache) Load(ctx context.Context, sha256Hex string, edge int) *imag
 		return nil
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, thumbMaxFileBytes+1))
-	if err != nil || len(data) > thumbMaxFileBytes {
+	var hdr [thumbHeaderSize]byte
+	if _, err := io.ReadFull(f, hdr[:]); err != nil {
 		return nil
 	}
-	return parseGalleryThumb(data, edge, c.timestamp())
+	if string(hdr[0:4]) != thumbMagic || hdr[4] != thumbFormatVersion || hdr[5] != thumbDecoderVersion {
+		return nil
+	}
+	storedEdge := int(binary.LittleEndian.Uint16(hdr[6:8]))
+	w := int(binary.LittleEndian.Uint16(hdr[8:10]))
+	h := int(binary.LittleEndian.Uint16(hdr[10:12]))
+	savedUnix := int64(binary.LittleEndian.Uint64(hdr[12:20]))
+	if storedEdge != edge || w <= 0 || h <= 0 || w > edge || h > edge {
+		return nil
+	}
+	if time.Unix(savedUnix, 0).After(c.timestamp().Add(thumbClockSkew)) {
+		return nil
+	}
+	out := image.NewRGBA(image.Rect(0, 0, w, h))
+	if _, err := io.ReadFull(f, out.Pix); err != nil {
+		return nil
+	}
+	var extra [1]byte
+	if n, err := f.Read(extra[:]); n > 0 || (err != nil && err != io.EOF) {
+		return nil
+	}
+	return out
 }
 
 // Save atomically writes a decoded thumbnail to disk and periodically prunes
@@ -147,15 +173,21 @@ func (c *ThumbCache) Save(ctx context.Context, sha256Hex string, edge int, pixel
 		return err
 	}
 
-	data := make([]byte, thumbHeaderSize, thumbHeaderSize+4*w*h)
-	copy(data[0:4], thumbMagic)
-	data[4] = thumbFormatVersion
-	data[5] = thumbDecoderVersion
-	binary.LittleEndian.PutUint16(data[6:8], uint16(edge))
-	binary.LittleEndian.PutUint16(data[8:10], uint16(w))
-	binary.LittleEndian.PutUint16(data[10:12], uint16(h))
-	binary.LittleEndian.PutUint64(data[12:20], uint64(c.timestamp().Unix()))
-	data = append(data, pixels.Pix[:4*w*h]...)
+	var hdr [thumbHeaderSize]byte
+	copy(hdr[0:4], thumbMagic)
+	hdr[4] = thumbFormatVersion
+	hdr[5] = thumbDecoderVersion
+	binary.LittleEndian.PutUint16(hdr[6:8], uint16(edge))
+	binary.LittleEndian.PutUint16(hdr[8:10], uint16(w))
+	binary.LittleEndian.PutUint16(hdr[10:12], uint16(h))
+	binary.LittleEndian.PutUint64(hdr[12:20], uint64(c.timestamp().Unix()))
+
+	var prevSize int64
+	if c.usageKnown.Load() {
+		if st, serr := os.Lstat(target); serr == nil {
+			prevSize = st.Size()
+		}
+	}
 
 	stage, err := os.CreateTemp(dir, ".thumb-*.tmp")
 	if err != nil {
@@ -169,24 +201,35 @@ func (c *ThumbCache) Save(ctx context.Context, sha256Hex string, edge int, pixel
 			_ = os.Remove(stagePath)
 		}
 	}()
-	if _, err := stage.Write(data); err != nil {
+	if _, err := stage.Write(hdr[:]); err != nil {
+		return err
+	}
+	pixLen := 4 * w * h
+	if _, err := stage.Write(pixels.Pix[:pixLen]); err != nil {
 		return err
 	}
 	if err := stage.Close(); err != nil {
 		return err
 	}
-	if err := replaceFile(stagePath, target); err != nil {
+	if err := replaceFileNoFlush(stagePath, target); err != nil {
 		return err
 	}
 	committed = true
+	if c.usageKnown.Load() {
+		newSize := int64(thumbHeaderSize + pixLen)
+		c.usageBytes.Add(newSize - prevSize)
+	}
 
 	c.mu.Lock()
 	c.saves++
 	shouldPrune := c.saves%thumbPruneEvery == 0
 	budget := c.budgetBytes
 	c.mu.Unlock()
-	if shouldPrune {
-		_ = c.Prune(budget)
+	if shouldPrune && c.pruning.CompareAndSwap(false, true) {
+		go func() {
+			defer c.pruning.Store(false)
+			_ = c.Prune(budget)
+		}()
 	}
 	return nil
 }
@@ -208,9 +251,16 @@ func (c *ThumbCache) LoadOrDecode(ctx context.Context, sha256Hex, sourcePath str
 }
 
 // UsageBytes returns the total bytes currently occupied by managed .odgt files.
+// The initial scan populates an atomic counter so repeated LoadSnapshot queries
+// do not walk 256 cache buckets on every search keystroke.
 func (c *ThumbCache) UsageBytes() int64 {
 	if c == nil {
 		return 0
+	}
+	if c.usageKnown.Load() {
+		if v := c.usageBytes.Load(); v >= 0 {
+			return v
+		}
 	}
 	var total int64
 	_ = filepath.WalkDir(c.dir, func(path string, d os.DirEntry, err error) error {
@@ -222,6 +272,8 @@ func (c *ThumbCache) UsageBytes() int64 {
 		}
 		return nil
 	})
+	c.usageBytes.Store(total)
+	c.usageKnown.Store(true)
 	return total
 }
 
@@ -248,6 +300,8 @@ func (c *ThumbCache) Prune(targetBytes int64) error {
 		return nil
 	})
 	if total <= targetBytes {
+		c.usageBytes.Store(total)
+		c.usageKnown.Store(true)
 		return nil
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].mod.Before(files[j].mod) })
@@ -259,6 +313,8 @@ func (c *ThumbCache) Prune(targetBytes int64) error {
 			total -= f.size
 		}
 	}
+	c.usageBytes.Store(total)
+	c.usageKnown.Store(true)
 	return nil
 }
 
@@ -269,12 +325,14 @@ func (c *ThumbCache) Clear() error {
 		return nil
 	}
 	if _, err := os.Lstat(c.dir); errors.Is(err, os.ErrNotExist) {
+		c.usageBytes.Store(0)
+		c.usageKnown.Store(true)
 		return nil
 	}
 	if _, err := checkLocalPath(context.Background(), c.dir, true, false); err != nil {
 		return err
 	}
-	return filepath.WalkDir(c.dir, func(path string, d os.DirEntry, err error) error {
+	err := filepath.WalkDir(c.dir, func(path string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return nil
 		}
@@ -283,30 +341,50 @@ func (c *ThumbCache) Clear() error {
 		}
 		return nil
 	})
+	c.usageBytes.Store(0)
+	c.usageKnown.Store(true)
+	return err
 }
 
-func parseGalleryThumb(data []byte, edge int, now time.Time) *image.RGBA {
-	if len(data) < thumbHeaderSize || string(data[0:4]) != thumbMagic || data[4] != thumbFormatVersion || data[5] != thumbDecoderVersion {
-		return nil
+func readExactBounded(f *os.File, hint, limit int64) ([]byte, error) {
+	if hint > 0 && hint <= limit {
+		buf := make([]byte, hint)
+		n, err := io.ReadFull(f, buf)
+		if err == nil {
+			var extra [1]byte
+			m, rerr := f.Read(extra[:])
+			if m == 0 && rerr == io.EOF {
+				return buf, nil
+			}
+			// File grew while reading: drain up to limit+1.
+			out := make([]byte, len(buf), min(limit+1, int64(len(buf))*2))
+			copy(out, buf)
+			if m > 0 {
+				out = append(out, extra[0])
+			}
+			rest, rerr2 := io.ReadAll(io.LimitReader(f, limit+1-int64(len(out))))
+			if rerr2 != nil {
+				return nil, rerr2
+			}
+			out = append(out, rest...)
+			if int64(len(out)) > limit {
+				return nil, ErrTooLarge
+			}
+			return out, nil
+		}
+		if err == io.EOF || err == io.ErrUnexpectedEOF {
+			return buf[:n], nil
+		}
+		return nil, err
 	}
-	storedEdge := int(binary.LittleEndian.Uint16(data[6:8]))
-	w := int(binary.LittleEndian.Uint16(data[8:10]))
-	h := int(binary.LittleEndian.Uint16(data[10:12]))
-	savedUnix := int64(binary.LittleEndian.Uint64(data[12:20]))
-	if storedEdge != edge || w <= 0 || h <= 0 || w > edge || h > edge {
-		return nil
+	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
 	}
-	saved := time.Unix(savedUnix, 0)
-	if saved.After(now.Add(thumbClockSkew)) {
-		return nil
+	if int64(len(raw)) > limit {
+		return nil, ErrTooLarge
 	}
-	payload := data[thumbHeaderSize:]
-	if len(payload) != 4*w*h {
-		return nil
-	}
-	out := image.NewRGBA(image.Rect(0, 0, w, h))
-	copy(out.Pix, payload)
-	return out
+	return raw, nil
 }
 
 // DecodeScaled safely validates and decodes path into an upright RGBA image
@@ -338,18 +416,15 @@ func DecodeScaled(ctx context.Context, path string, maxEdge int) (*image.RGBA, e
 		return nil, ErrTooLarge
 	}
 
-	raw, err := io.ReadAll(io.LimitReader(f, MaxImageBytes+1))
+	raw, err := readExactBounded(f, st.Size, MaxImageBytes)
 	if err != nil {
 		return nil, err
-	}
-	if int64(len(raw)) > MaxImageBytes {
-		return nil, ErrTooLarge
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
-	info, err := InspectReader(bytes.NewReader(raw), int64(len(raw)))
+	info, err := inspectBytes(raw, int64(len(raw)))
 	if err != nil {
 		return nil, err
 	}
@@ -362,26 +437,174 @@ func DecodeScaled(ctx context.Context, path string, maxEdge int) (*image.RGBA, e
 		return nil, err
 	}
 
-	rgba := toRGBAWithOrientation(img, info.Orientation)
-	if maxEdge <= 0 {
-		return rgba, nil
-	}
-	b := rgba.Bounds()
+	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
-	if w <= maxEdge && h <= maxEdge {
-		return rgba, nil
+	// Downscale directly from the decoded image (YCbCr/NRGBA/RGBA) BEFORE
+	// applying EXIF orientation using a zero-intermediate integer bilinear
+	// scaler so we never allocate a full-resolution RGBA buffer or float64
+	// kernel scratch slice.
+	if maxEdge > 0 && (w > maxEdge || h > maxEdge) {
+		dstW, dstH := maxEdge, maxEdge
+		if w >= h {
+			dstH = max(1, h*maxEdge/w)
+		} else {
+			dstW = max(1, w*maxEdge/h)
+		}
+		scaled := scaleDownToRGBA(img, dstW, dstH)
+		return orientRGBA(scaled, info.Orientation), nil
 	}
-	dstW, dstH := maxEdge, maxEdge
-	if w >= h {
-		dstH = max(1, h*maxEdge/w)
-	} else {
-		dstW = max(1, w*maxEdge/h)
+	return toRGBAWithOrientation(img, info.Orientation), nil
+}
+
+// scaleDownToRGBA resamples img into a dstW x dstH premultiplied RGBA image
+// using integer fixed-point bilinear interpolation without allocating an
+// intermediate float64 kernel buffer.
+func scaleDownToRGBA(src image.Image, dstW, dstH int) *image.RGBA {
+	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+	b := src.Bounds()
+	sw, sh := b.Dx(), b.Dy()
+	if sw <= 0 || sh <= 0 || dstW <= 0 || dstH <= 0 {
+		return dst
 	}
-	scaled := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
-	// BiLinear offers crisp downsampling at ~4x the speed of CatmullRom for
-	// 1080p/1440p gallery thumbnails.
-	draw.BiLinear.Scale(scaled, scaled.Bounds(), rgba, rgba.Bounds(), draw.Src, nil)
-	return scaled, nil
+	if dstW <= thumbMaxEdge {
+		var x0Buf, x1Buf [thumbMaxEdge]int
+		var wxBuf [thumbMaxEdge]uint32
+		x0s, x1s, wxs := x0Buf[:dstW], x1Buf[:dstW], wxBuf[:dstW]
+		maxX := int64(sw-1) << 16
+		for x := 0; x < dstW; x++ {
+			pos := ((int64(x)*2+1)*int64(sw)<<15)/int64(dstW) - (1 << 15)
+			if pos < 0 {
+				pos = 0
+			} else if pos > maxX {
+				pos = maxX
+			}
+			xi := int(pos >> 16)
+			x0s[x] = xi
+			if xi+1 < sw {
+				x1s[x] = xi + 1
+			} else {
+				x1s[x] = xi
+			}
+			wxs[x] = uint32((pos >> 8) & 0xff)
+		}
+		maxY := int64(sh-1) << 16
+		switch im := src.(type) {
+		case *image.RGBA:
+			sp, dp := im.Pix, dst.Pix
+			ss, ds := im.Stride, dst.Stride
+			for y := 0; y < dstH; y++ {
+				pos := ((int64(y)*2+1)*int64(sh)<<15)/int64(dstH) - (1 << 15)
+				if pos < 0 {
+					pos = 0
+				} else if pos > maxY {
+					pos = maxY
+				}
+				y0 := int(pos >> 16)
+				y1 := min(y0+1, sh-1)
+				wy := uint32((pos >> 8) & 0xff)
+				iy := 256 - wy
+				row0 := y0 * ss
+				row1 := y1 * ss
+				dRow := y * ds
+				for x := 0; x < dstW; x++ {
+					wx := wxs[x]
+					ix := 256 - wx
+					w00, w10, w01, w11 := ix*iy, wx*iy, ix*wy, wx*wy
+					i00 := row0 + x0s[x]*4
+					i10 := row0 + x1s[x]*4
+					i01 := row1 + x0s[x]*4
+					i11 := row1 + x1s[x]*4
+					di := dRow + x*4
+					dp[di+0] = uint8((w00*uint32(sp[i00+0]) + w10*uint32(sp[i10+0]) + w01*uint32(sp[i01+0]) + w11*uint32(sp[i11+0]) + 32768) >> 16)
+					dp[di+1] = uint8((w00*uint32(sp[i00+1]) + w10*uint32(sp[i10+1]) + w01*uint32(sp[i01+1]) + w11*uint32(sp[i11+1]) + 32768) >> 16)
+					dp[di+2] = uint8((w00*uint32(sp[i00+2]) + w10*uint32(sp[i10+2]) + w01*uint32(sp[i01+2]) + w11*uint32(sp[i11+2]) + 32768) >> 16)
+					dp[di+3] = uint8((w00*uint32(sp[i00+3]) + w10*uint32(sp[i10+3]) + w01*uint32(sp[i01+3]) + w11*uint32(sp[i11+3]) + 32768) >> 16)
+				}
+			}
+			return dst
+		case *image.NRGBA:
+			sp, dp := im.Pix, dst.Pix
+			ss, ds := im.Stride, dst.Stride
+			for y := 0; y < dstH; y++ {
+				pos := ((int64(y)*2+1)*int64(sh)<<15)/int64(dstH) - (1 << 15)
+				if pos < 0 {
+					pos = 0
+				} else if pos > maxY {
+					pos = maxY
+				}
+				y0 := int(pos >> 16)
+				y1 := min(y0+1, sh-1)
+				wy := uint32((pos >> 8) & 0xff)
+				iy := 256 - wy
+				row0 := y0 * ss
+				row1 := y1 * ss
+				dRow := y * ds
+				for x := 0; x < dstW; x++ {
+					wx := wxs[x]
+					ix := 256 - wx
+					w00, w10, w01, w11 := ix*iy, wx*iy, ix*wy, wx*wy
+					i00 := row0 + x0s[x]*4
+					i10 := row0 + x1s[x]*4
+					i01 := row1 + x0s[x]*4
+					i11 := row1 + x1s[x]*4
+					di := dRow + x*4
+					a00, a10, a01, a11 := uint32(sp[i00+3]), uint32(sp[i10+3]), uint32(sp[i01+3]), uint32(sp[i11+3])
+					if (a00 & a10 & a01 & a11) == 255 {
+						dp[di+0] = uint8((w00*uint32(sp[i00+0]) + w10*uint32(sp[i10+0]) + w01*uint32(sp[i01+0]) + w11*uint32(sp[i11+0]) + 32768) >> 16)
+						dp[di+1] = uint8((w00*uint32(sp[i00+1]) + w10*uint32(sp[i10+1]) + w01*uint32(sp[i01+1]) + w11*uint32(sp[i11+1]) + 32768) >> 16)
+						dp[di+2] = uint8((w00*uint32(sp[i00+2]) + w10*uint32(sp[i10+2]) + w01*uint32(sp[i01+2]) + w11*uint32(sp[i11+2]) + 32768) >> 16)
+						dp[di+3] = 255
+					} else {
+						p00, p10, p01, p11 := w00*a00, w10*a10, w01*a01, w11*a11
+						dp[di+0] = uint8((p00*uint32(sp[i00+0]) + p10*uint32(sp[i10+0]) + p01*uint32(sp[i01+0]) + p11*uint32(sp[i11+0]) + 32768*255) / (65536 * 255))
+						dp[di+1] = uint8((p00*uint32(sp[i00+1]) + p10*uint32(sp[i10+1]) + p01*uint32(sp[i01+1]) + p11*uint32(sp[i11+1]) + 32768*255) / (65536 * 255))
+						dp[di+2] = uint8((p00*uint32(sp[i00+2]) + p10*uint32(sp[i10+2]) + p01*uint32(sp[i01+2]) + p11*uint32(sp[i11+2]) + 32768*255) / (65536 * 255))
+						dp[di+3] = uint8((p00 + p10 + p01 + p11 + 32768) >> 16)
+					}
+				}
+			}
+			return dst
+		case *image.YCbCr:
+			dp := dst.Pix
+			ds := dst.Stride
+			bx, by := b.Min.X, b.Min.Y
+			for y := 0; y < dstH; y++ {
+				pos := ((int64(y)*2+1)*int64(sh)<<15)/int64(dstH) - (1 << 15)
+				if pos < 0 {
+					pos = 0
+				} else if pos > maxY {
+					pos = maxY
+				}
+				y0 := by + int(pos>>16)
+				y1 := by + min(int(pos>>16)+1, sh-1)
+				wy := uint32((pos >> 8) & 0xff)
+				iy := 256 - wy
+				dRow := y * ds
+				for x := 0; x < dstW; x++ {
+					wx := wxs[x]
+					ix := 256 - wx
+					w00, w10, w01, w11 := ix*iy, wx*iy, ix*wy, wx*wy
+					sx0, sx1 := bx+x0s[x], bx+x1s[x]
+					yi00, ci00 := im.YOffset(sx0, y0), im.COffset(sx0, y0)
+					yi10, ci10 := im.YOffset(sx1, y0), im.COffset(sx1, y0)
+					yi01, ci01 := im.YOffset(sx0, y1), im.COffset(sx0, y1)
+					yi11, ci11 := im.YOffset(sx1, y1), im.COffset(sx1, y1)
+					r00, g00, b00 := color.YCbCrToRGB(im.Y[yi00], im.Cb[ci00], im.Cr[ci00])
+					r10, g10, b10 := color.YCbCrToRGB(im.Y[yi10], im.Cb[ci10], im.Cr[ci10])
+					r01, g01, b01 := color.YCbCrToRGB(im.Y[yi01], im.Cb[ci01], im.Cr[ci01])
+					r11, g11, b11 := color.YCbCrToRGB(im.Y[yi11], im.Cb[ci11], im.Cr[ci11])
+					di := dRow + x*4
+					dp[di+0] = uint8((w00*uint32(r00) + w10*uint32(r10) + w01*uint32(r01) + w11*uint32(r11) + 32768) >> 16)
+					dp[di+1] = uint8((w00*uint32(g00) + w10*uint32(g10) + w01*uint32(g01) + w11*uint32(g11) + 32768) >> 16)
+					dp[di+2] = uint8((w00*uint32(b00) + w10*uint32(b10) + w01*uint32(b01) + w11*uint32(b11) + 32768) >> 16)
+					dp[di+3] = 255
+				}
+			}
+			return dst
+		}
+	}
+	draw.BiLinear.Scale(dst, dst.Bounds(), src, b, draw.Src, nil)
+	return dst
 }
 
 // ReadClipboardPNG returns verified PNG bytes suitable for Windows clipboard
@@ -410,14 +633,11 @@ func ReadClipboardPNG(ctx context.Context, path string) ([]byte, error) {
 	if st.Size <= 0 || st.Size > MaxImageBytes {
 		return nil, ErrTooLarge
 	}
-	raw, err := io.ReadAll(io.LimitReader(f, MaxImageBytes+1))
+	raw, err := readExactBounded(f, st.Size, MaxImageBytes)
 	if err != nil {
 		return nil, err
 	}
-	if int64(len(raw)) > MaxImageBytes {
-		return nil, ErrTooLarge
-	}
-	info, err := InspectReader(bytes.NewReader(raw), int64(len(raw)))
+	info, err := inspectBytes(raw, int64(len(raw)))
 	if err != nil {
 		return nil, err
 	}
@@ -430,7 +650,8 @@ func ReadClipboardPNG(ctx context.Context, path string) ([]byte, error) {
 	}
 	rgba := toRGBAWithOrientation(img, info.Orientation)
 	var out bytes.Buffer
-	if err := png.Encode(&out, rgba); err != nil {
+	enc := png.Encoder{CompressionLevel: png.BestSpeed}
+	if err := enc.Encode(&out, rgba); err != nil {
 		return nil, err
 	}
 	return out.Bytes(), nil
@@ -446,36 +667,78 @@ func toRGBAWithOrientation(src image.Image, orient int) *image.RGBA {
 		rgba = image.NewRGBA(image.Rect(0, 0, w, h))
 		draw.Copy(rgba, image.Point{}, src, b, draw.Src, nil)
 	}
+	return orientRGBA(rgba, orient)
+}
+
+func orientRGBA(rgba *image.RGBA, orient int) *image.RGBA {
 	if orient <= 1 || orient > 8 {
 		return rgba
 	}
+	b := rgba.Bounds()
+	w, h := b.Dx(), b.Dy()
 	dstW, dstH := w, h
 	if orient >= 5 && orient <= 8 {
 		dstW, dstH = h, w
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			var dx, dy int
-			switch orient {
-			case 2:
-				dx, dy = w-1-x, y
-			case 3:
-				dx, dy = w-1-x, h-1-y
-			case 4:
-				dx, dy = x, h-1-y
-			case 5:
-				dx, dy = y, x
-			case 6:
-				dx, dy = h-1-y, x
-			case 7:
-				dx, dy = h-1-y, w-1-x
-			case 8:
-				dx, dy = y, w-1-x
+	srcPix, dstPix := rgba.Pix, dst.Pix
+	srcStride, dstStride := rgba.Stride, dst.Stride
+	switch orient {
+	case 2: // flip horizontal
+		for y := 0; y < h; y++ {
+			sRow, dRow := y*srcStride, y*dstStride
+			for x := 0; x < w; x++ {
+				si, di := sRow+x*4, dRow+(w-1-x)*4
+				copy(dstPix[di:di+4], srcPix[si:si+4])
 			}
-			si := y*rgba.Stride + x*4
-			di := dy*dst.Stride + dx*4
-			copy(dst.Pix[di:di+4], rgba.Pix[si:si+4])
+		}
+	case 3: // rotate 180
+		for y := 0; y < h; y++ {
+			sRow, dRow := y*srcStride, (h-1-y)*dstStride
+			for x := 0; x < w; x++ {
+				si, di := sRow+x*4, dRow+(w-1-x)*4
+				copy(dstPix[di:di+4], srcPix[si:si+4])
+			}
+		}
+	case 4: // flip vertical
+		for y := 0; y < h; y++ {
+			sRow, dRow := y*srcStride, (h-1-y)*dstStride
+			copy(dstPix[dRow:dRow+w*4], srcPix[sRow:sRow+w*4])
+		}
+	case 5: // transpose
+		for y := 0; y < h; y++ {
+			sRow := y * srcStride
+			for x := 0; x < w; x++ {
+				si, di := sRow+x*4, x*dstStride+y*4
+				copy(dstPix[di:di+4], srcPix[si:si+4])
+			}
+		}
+	case 6: // rotate 90 CW
+		for y := 0; y < h; y++ {
+			sRow := y * srcStride
+			dx := (h - 1 - y) * 4
+			for x := 0; x < w; x++ {
+				si, di := sRow+x*4, x*dstStride+dx
+				copy(dstPix[di:di+4], srcPix[si:si+4])
+			}
+		}
+	case 7: // transverse
+		for y := 0; y < h; y++ {
+			sRow := y * srcStride
+			dx := (h - 1 - y) * 4
+			for x := 0; x < w; x++ {
+				si, di := sRow+x*4, (w-1-x)*dstStride+dx
+				copy(dstPix[di:di+4], srcPix[si:si+4])
+			}
+		}
+	case 8: // rotate 270 CW
+		for y := 0; y < h; y++ {
+			sRow := y * srcStride
+			dx := y * 4
+			for x := 0; x < w; x++ {
+				si, di := sRow+x*4, (w-1-x)*dstStride+dx
+				copy(dstPix[di:di+4], srcPix[si:si+4])
+			}
 		}
 	}
 	return dst

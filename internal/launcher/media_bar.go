@@ -37,7 +37,16 @@ func (s *Shell) updateMediaBar(c *ui.Context, root ui.Element) {
 		link := locateActionBounds(bounds.W, bounds.H)
 		near = x < link.X || x >= link.X+link.W || y < link.Y || y >= link.Y+link.H
 	}
-	s.Dispatch(state.Event{Kind: state.MediaBarActivity, Enabled: near, Focused: s.mediaFocus.FocusWithin(c), Now: c.Now()})
+	focused := s.mediaFocus.FocusWithin(c)
+	occupied := near || focused
+	now := c.Now()
+	bar := s.Model.Bar
+	needDispatch := s.Model.Overlay == state.NoOverlay && (occupied != (bar == state.MediaBarVisible) ||
+		(bar == state.MediaBarDismissed && !occupied) ||
+		(bar == state.MediaBarLeaving && !now.Before(s.Model.BarDeadline)))
+	if needDispatch {
+		s.Dispatch(state.Event{Kind: state.MediaBarActivity, Enabled: near, Focused: focused, Now: now})
+	}
 	if s.Model.Overlay == state.NoOverlay {
 		if c.Shortcut(0, ui.KeyF6) {
 			s.Dispatch(state.Event{Kind: state.RevealMediaBar})

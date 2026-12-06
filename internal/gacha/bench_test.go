@@ -105,3 +105,24 @@ func BenchmarkStoreSave(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkDecodeImport(b *testing.B) {
+	for _, size := range []int{1000, 5000} {
+		b.Run(fmt.Sprintf("%d-records", size), func(b *testing.B) {
+			archive := benchmarkArchive("123456", size)
+			raw, err := ExportOddward(archive, benchmarkTime())
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.SetBytes(int64(len(raw)))
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				got, err := DecodeImport(raw)
+				if err != nil || len(got.Archive.Records) != size {
+					b.Fatalf("DecodeImport: len=%d err=%v", len(got.Archive.Records), err)
+				}
+			}
+		})
+	}
+}

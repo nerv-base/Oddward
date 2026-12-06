@@ -2,6 +2,7 @@
 package gamedl
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -90,7 +91,9 @@ func New(o Options) (*Engine, error) {
 	}
 	client := *o.Client
 	o.Client = &client
-	return &Engine{options: o, root: root, store: store, lease: lease, ownsLease: owned, connections: make(chan struct{}, 32), admission: concurrencyLimits{files: p.FilesInFlight, connections: p.ConnectionsPerFile}, limiter: rateLimiter{bytesPerSecond: p.RateLimitKiB * 1024}, degraded: map[string]time.Time{}, hostFailures: map[string]int{}}, nil
+	eng := &Engine{options: o, root: root, store: store, lease: lease, ownsLease: owned, connections: make(chan struct{}, 32), admission: concurrencyLimits{files: p.FilesInFlight, connections: p.ConnectionsPerFile}, degraded: map[string]time.Time{}, hostFailures: map[string]int{}}
+	eng.limiter.init(p.RateLimitKiB * 1024)
+	return eng, nil
 }
 func (e *Engine) Retire(ctx context.Context, id string) error {
 	e.mu.Lock()
@@ -221,6 +224,13 @@ func (e *Engine) Run(ctx context.Context, task Task, report func(Progress)) erro
 		}
 		pending = append(pending, i)
 		progress.total += tr.Object.Size
+	}
+	// Download largest files first (LPT) so huge multi-GB archives start
+	// immediately instead of straggling at the tail of the transfer queue.
+	if len(pending) > 2 {
+		slices.SortStableFunc(pending, func(a, b int) int {
+			return cmp.Compare(task.Transfers[b].Object.Size, task.Transfers[a].Object.Size)
+		})
 	}
 	progress.emit("downloading")
 	runCtx, cancel := context.WithCancel(ctx)
@@ -392,6 +402,7 @@ type speedSample struct {
 }
 type progressState struct {
 	mu                                                  sync.Mutex
+	emitMu                                              sync.Mutex
 	id                                                  string
 	report                                              func(Progress)
 	total, downloaded, network, written, cached, reused int64
@@ -424,6 +435,8 @@ func (p *progressState) endNetwork() {
 }
 func (p *progressState) addCache(n int64) { p.cached += n }
 func (p *progressState) addIO(n int, write bool) {
+	var snap Progress
+	var send bool
 	p.mu.Lock()
 	if write {
 		p.written += int64(n)
@@ -436,24 +449,44 @@ func (p *progressState) addIO(n int, write bool) {
 			*sample = speedSample{tick: tick}
 		}
 		sample.bytes += int64(n)
-		if n > 0 && now.Sub(p.lastEmit) >= 250*time.Millisecond {
-			p.emitLocked("downloading")
+		if n > 0 && p.report != nil && now.Sub(p.lastEmit) >= 250*time.Millisecond {
+			snap = p.snapshotLocked("downloading", now)
+			send = true
 		}
 	}
 	p.mu.Unlock()
+	if send {
+		p.deliver(snap)
+	}
 }
 func (p *progressState) addDownloaded(n int64) {
 	p.mu.Lock()
 	p.downloaded += n
-	p.emitLocked("downloading")
+	var snap Progress
+	send := p.report != nil
+	if send {
+		snap = p.snapshotLocked("downloading", time.Now())
+	}
 	p.mu.Unlock()
+	if send {
+		p.deliver(snap)
+	}
 }
-func (p *progressState) emit(stage string) { p.mu.Lock(); p.emitLocked(stage); p.mu.Unlock() }
-func (p *progressState) emitLocked(stage string) {
+func (p *progressState) emit(stage string) {
 	if p.report == nil {
 		return
 	}
-	now := time.Now()
+	p.mu.Lock()
+	snap := p.snapshotLocked(stage, time.Now())
+	p.mu.Unlock()
+	p.deliver(snap)
+}
+func (p *progressState) deliver(snap Progress) {
+	p.emitMu.Lock()
+	p.report(snap)
+	p.emitMu.Unlock()
+}
+func (p *progressState) snapshotLocked(stage string, now time.Time) Progress {
 	p.lastEmit = now
 	var bytes int64
 	tick := int64(now.Sub(p.start) / (100 * time.Millisecond))
@@ -476,7 +509,7 @@ func (p *progressState) emitLocked(stage string) {
 		snapshot.ETAKnown = true
 		snapshot.ETA = time.Duration(float64(p.total-p.downloaded) / speed * float64(time.Second))
 	}
-	p.report(snapshot)
+	return snapshot
 }
 func (p *progressState) counters() Counters {
 	p.mu.Lock()

@@ -13,6 +13,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"os"
 )
 
 // Limits bounds transferred bytes and the memory a subsequent pixel decode needs.
@@ -77,12 +78,54 @@ func Check(data []byte, l Limits) (image.Config, string, error) {
 
 // ReadBounded reads at most limit+1 bytes, rejecting a payload over limit.
 func ReadBounded(r io.Reader, limit int64) ([]byte, error) {
+	var hint int64
+	if f, ok := r.(*os.File); ok {
+		if info, err := f.Stat(); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
+			hint = info.Size()
+		}
+	}
+	return ReadBoundedHint(r, limit, hint)
+}
+
+// ReadBoundedHint is like ReadBounded but preallocates capacity when sizeHint
+// is known (e.g., ZIP entry or Content-Length) to avoid repeated slice growth.
+func ReadBoundedHint(r io.Reader, limit, sizeHint int64) ([]byte, error) {
 	if limit < 0 {
 		return nil, errors.New("imagecheck: negative byte limit")
+	}
+	if sizeHint > limit {
+		return nil, fmt.Errorf("imagecheck: payload exceeds %d bytes", limit)
 	}
 	n := limit
 	if n < math.MaxInt64 {
 		n++
+	}
+	if sizeHint > 0 {
+		capHint := sizeHint + 1
+		if capHint > n {
+			capHint = n
+		}
+		buf := make([]byte, capHint)
+		read, err := io.ReadFull(io.LimitReader(r, n), buf)
+		if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+			return nil, fmt.Errorf("imagecheck: read: %w", err)
+		}
+		if int64(read) > limit {
+			return nil, fmt.Errorf("imagecheck: payload exceeds %d bytes", limit)
+		}
+		if int64(read) < capHint {
+			return buf[:read], nil
+		}
+		// File grew past hint; read any remaining bytes up to limit+1.
+		rest, err := io.ReadAll(io.LimitReader(r, n-int64(read)))
+		if err != nil {
+			return nil, fmt.Errorf("imagecheck: read: %w", err)
+		}
+		buf = append(buf[:read], rest...)
+		if int64(len(buf)) > limit {
+			return nil, fmt.Errorf("imagecheck: payload exceeds %d bytes", limit)
+		}
+		return buf, nil
 	}
 	data, err := io.ReadAll(io.LimitReader(r, n))
 	if err != nil {

@@ -3,6 +3,7 @@
 package launcher
 
 import (
+	"container/list"
 	"context"
 	"image"
 	"time"
@@ -32,6 +33,7 @@ const (
 type galleryBitmapEntry struct {
 	bitmap *ui.Bitmap
 	bytes  int64
+	node   *list.Element
 }
 
 type galleryThumbKey struct {
@@ -61,7 +63,7 @@ type galleryViewerImageResult struct {
 // happen strictly on the UI thread.
 type galleryImageCache struct {
 	cache       map[galleryThumbKey]galleryBitmapEntry
-	recent      []galleryThumbKey
+	lru         list.List
 	cachedBytes int64
 	budgetBytes int64
 
@@ -106,23 +108,27 @@ func (c *galleryImageCache) remember(key galleryThumbKey, bitmap *ui.Bitmap) {
 	if c.cache == nil {
 		c.cache = make(map[galleryThumbKey]galleryBitmapEntry)
 	}
+	w, h := bitmap.Size()
+	sz := max(int64(w)*int64(h)*4, 4096)
 	if prev, ok := c.cache[key]; ok {
 		c.cachedBytes -= prev.bytes
 		if prev.bitmap != nil && prev.bitmap != bitmap {
 			prev.bitmap.ReleasePixels()
 		}
-		c.removeRecent(key)
+		c.lru.MoveToBack(prev.node)
+		c.cache[key] = galleryBitmapEntry{bitmap: bitmap, bytes: sz, node: prev.node}
+		c.cachedBytes += sz
+	} else {
+		node := c.lru.PushBack(key)
+		c.cache[key] = galleryBitmapEntry{bitmap: bitmap, bytes: sz, node: node}
+		c.cachedBytes += sz
 	}
-	w, h := bitmap.Size()
-	sz := max(int64(w)*int64(h)*4, 4096)
-	c.cache[key] = galleryBitmapEntry{bitmap: bitmap, bytes: sz}
-	c.cachedBytes += sz
-	c.recent = append(c.recent, key)
 
 	limit := c.budget()
-	for len(c.recent) > 1 && (c.cachedBytes > limit || len(c.recent) > galleryBitmapMaxEntries) {
-		oldest := c.recent[0]
-		c.recent = c.recent[1:]
+	for c.lru.Len() > 1 && (c.cachedBytes > limit || c.lru.Len() > galleryBitmapMaxEntries) {
+		front := c.lru.Front()
+		oldest := front.Value.(galleryThumbKey)
+		c.lru.Remove(front)
 		if entry, ok := c.cache[oldest]; ok {
 			c.cachedBytes -= entry.bytes
 			if entry.bitmap != nil {
@@ -138,18 +144,23 @@ func (c *galleryImageCache) touch(key galleryThumbKey) *ui.Bitmap {
 	if !ok || entry.bitmap == nil {
 		return nil
 	}
-	c.removeRecent(key)
-	c.recent = append(c.recent, key)
+	if entry.node != nil {
+		c.lru.MoveToBack(entry.node)
+	}
 	return entry.bitmap
 }
 
-func (c *galleryImageCache) removeRecent(key galleryThumbKey) {
-	for i, k := range c.recent {
-		if k == key {
-			c.recent = append(c.recent[:i], c.recent[i+1:]...)
-			return
+func (c *galleryImageCache) fallbackForAsset(assetID int64) *ui.Bitmap {
+	if len(c.cache) == 0 {
+		return nil
+	}
+	// Thumbnail edges use fixed quantized tiers; check highest resolution first in O(1).
+	for _, edge := range [3]int{768, 512, 384} {
+		if entry, ok := c.cache[galleryThumbKey{assetID: assetID, edge: edge}]; ok && entry.bitmap != nil {
+			return entry.bitmap
 		}
 	}
+	return nil
 }
 
 func (c *galleryImageCache) cancelAllThumbs() {
@@ -168,7 +179,7 @@ func (c *galleryImageCache) releaseAllBitmaps() {
 		}
 		delete(c.cache, k)
 	}
-	c.recent = nil
+	c.lru.Init()
 	c.cachedBytes = 0
 	c.wanted = nil
 	c.queued = nil
@@ -233,14 +244,7 @@ func (s *Shell) requestGalleryThumb(asset GalleryAsset, edge int, pinned bool) *
 	// If another decoded edge is already resident for this asset (e.g. L1 cached
 	// while a 3x3 hero upgrades to sharper resolution), paint it immediately so
 	// tiles never flash blank while the sharper decode runs in the background.
-	var fallback *ui.Bitmap
-	var fallbackEdge int
-	for k, entry := range img.cache {
-		if k.assetID == asset.ID && entry.bitmap != nil && k.edge > fallbackEdge {
-			fallback = entry.bitmap
-			fallbackEdge = k.edge
-		}
-	}
+	fallback := img.fallbackForAsset(asset.ID)
 	if !s.galleryImagesEnabled() || img.queued[key] || img.inflight[key] != nil {
 		if pinned && s.galleryImagesEnabled() && (img.queued[key] || img.inflight[key] != nil) {
 			if img.pinned == nil {
@@ -343,10 +347,14 @@ afterDrain:
 			}
 		}
 	}
-	img.painted = make(map[galleryThumbKey]bool)
+	if img.painted == nil {
+		img.painted = make(map[galleryThumbKey]bool)
+	} else {
+		clear(img.painted)
+	}
 	wanted := img.wanted
-	img.wanted = nil
-	img.queued = nil
+	img.wanted = img.wanted[:0]
+	clear(img.queued)
 
 	for _, req := range wanted {
 		if len(img.inflight) >= galleryThumbWorkers {
@@ -451,10 +459,17 @@ func (s *Shell) startGalleryViewerLoad(asset GalleryAsset) {
 			case <-life.Done():
 			}
 		}
-		// Fast L2 preview first when source is larger than L2 so viewer appears crisp immediately.
+		// Fast L2 preview first only when it is already warm in the disk cache
+		// (if backend supports cache-only probe). On cold miss, decode the full
+		// image once instead of decoding a 4K PNG twice back-to-back.
+		type cachedThumbProber interface {
+			LoadCachedThumbnail(ctx context.Context, asset GalleryAsset, maxEdge int) (*image.RGBA, bool)
+		}
 		if asset.Width > galleryThumbEdgeL2 || asset.Height > galleryThumbEdgeL2 {
-			if px, _, err := backend.DecodeThumbnail(ctx, asset, galleryThumbEdgeL2); err == nil && ctx.Err() == nil {
-				send(px, false, nil)
+			if prober, ok := backend.(cachedThumbProber); ok {
+				if px, hit := prober.LoadCachedThumbnail(ctx, asset, galleryThumbEdgeL2); hit && px != nil && ctx.Err() == nil {
+					send(px, false, nil)
+				}
 			}
 		}
 		if ctx.Err() != nil {
@@ -473,10 +488,8 @@ func (s *Shell) galleryViewerBitmap(assetID int64) (*ui.Bitmap, bool, bool, stri
 		return img.viewerBitmap, img.viewerIsFull, img.viewerLoading, img.viewerErr
 	}
 	// Fall back to any cached grid thumbnail while full-res decodes.
-	for k, entry := range img.cache {
-		if k.assetID == assetID && entry.bitmap != nil {
-			return entry.bitmap, false, img.viewerLoading, img.viewerErr
-		}
+	if bmp := img.fallbackForAsset(assetID); bmp != nil {
+		return bmp, false, img.viewerLoading, img.viewerErr
 	}
 	return nil, false, img.viewerLoading, img.viewerErr
 }

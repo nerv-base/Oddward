@@ -4,6 +4,7 @@ package gamedl
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -13,7 +14,17 @@ type rateLimiter struct {
 	mu             sync.Mutex
 	next           time.Time
 	bytesPerSecond int64
+	rateAtomic     atomic.Int64
 	changed        chan struct{}
+}
+
+func (l *rateLimiter) init(bytesPerSecond int64) {
+	l.bytesPerSecond = bytesPerSecond
+	l.rateAtomic.Store(bytesPerSecond)
+}
+
+func (l *rateLimiter) limited() bool {
+	return l.rateAtomic.Load() > 0
 }
 
 // SetRateLimitKiB changes the shared download budget without waiting for Run.
@@ -29,6 +40,7 @@ func (e *Engine) SetRateLimitKiB(rate int64) error {
 		return nil
 	}
 	l.bytesPerSecond = rate * 1024
+	l.rateAtomic.Store(l.bytesPerSecond)
 	l.next = time.Time{}
 	if l.changed != nil {
 		close(l.changed)
@@ -37,6 +49,9 @@ func (e *Engine) SetRateLimitKiB(rate int64) error {
 	return nil
 }
 func (l *rateLimiter) wait(ctx context.Context, n int) error {
+	if n == 0 || l.rateAtomic.Load() == 0 {
+		return ctx.Err()
+	}
 	for {
 		if err := ctx.Err(); err != nil {
 			return err

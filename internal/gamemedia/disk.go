@@ -53,10 +53,7 @@ func validFilename(name string) bool {
 // vouch for, a permission problem) is reported to the caller.
 func (c *Cache) readIcon(ctx context.Context, name string) ([]byte, error) {
 	path := filepath.Join(c.dir, name)
-	if err := checkLocalPath(ctx, path, false); err != nil {
-		return nil, err
-	}
-	f, err := os.Open(path)
+	f, err := openVerifiedReadFile(ctx, path)
 	if err != nil {
 		return nil, err
 	}
@@ -124,12 +121,6 @@ func (c *Cache) atomicWrite(ctx context.Context, name string, data []byte) (resu
 		return err
 	}
 	if err = stage.Close(); err != nil {
-		return err
-	}
-	if err = checkLocalPath(ctx, stageName, false); err != nil {
-		return err
-	}
-	if err = checkLocalPath(ctx, target, false); err != nil {
 		return err
 	}
 	if err = ctx.Err(); err != nil {

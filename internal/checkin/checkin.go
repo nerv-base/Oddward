@@ -468,19 +468,41 @@ func replaceRows(ctx context.Context, tx *sql.Tx, auto map[string]autoEntry, rec
 	if _, err := tx.ExecContext(ctx, "DELETE FROM checkin_auto"); err != nil {
 		return err
 	}
-	for _, r := range records {
-		if err := putRecord(ctx, tx, r); err != nil {
+	if len(records) > 0 {
+		stmt, err := tx.PrepareContext(ctx, `
+			INSERT INTO checkin_records(account_id, role_id, kind, date, result, detail, at)
+			VALUES(?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(account_id, role_id, kind, date) DO UPDATE SET
+				result = excluded.result,
+				detail = excluded.detail,
+				at = excluded.at`)
+		if err != nil {
 			return err
 		}
-	}
-	for accountID, entry := range auto {
-		for k := Kind(0); k < kinds; k++ {
-			on := entry.Game
-			if k == Community {
-				on = entry.Community
-			}
-			if err := putAuto(ctx, tx, accountID, k, on); err != nil {
+		defer stmt.Close()
+		for _, r := range records {
+			if _, err := stmt.ExecContext(ctx, r.AccountID, r.RoleID, int(r.Kind), r.Date, int(r.Result), r.Detail, database.Stamp(r.At)); err != nil {
 				return err
+			}
+		}
+	}
+	if len(auto) > 0 {
+		stmt, err := tx.PrepareContext(ctx, `
+			INSERT INTO checkin_auto(account_id, kind, enabled) VALUES(?, ?, ?)
+			ON CONFLICT(account_id, kind) DO UPDATE SET enabled = excluded.enabled`)
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+		for accountID, entry := range auto {
+			for k := Kind(0); k < kinds; k++ {
+				enabled := 0
+				if (k == Game && entry.Game) || (k == Community && entry.Community) {
+					enabled = 1
+				}
+				if _, err := stmt.ExecContext(ctx, accountID, int(k), enabled); err != nil {
+					return err
+				}
 			}
 		}
 	}

@@ -44,21 +44,64 @@ func (st txnStamp) valid() bool {
 	return st.Size > 0 && (st.VolumeSerial != 0 || st.IndexHigh != 0 || st.IndexLow != 0)
 }
 func (st txnStamp) fileID() string {
-	return fmt.Sprintf("%08x:%08x%08x", st.VolumeSerial, st.IndexHigh, st.IndexLow)
+	return formatFileID(st.VolumeSerial, st.IndexHigh, st.IndexLow)
+}
+
+func formatFileID(vol, hi, lo uint32) string {
+	const hexDigits = "0123456789abcdef"
+	var buf [25]byte
+	for i := 7; i >= 0; i-- {
+		buf[i] = hexDigits[vol&0xf]
+		vol >>= 4
+	}
+	buf[8] = ':'
+	for i := 16; i >= 9; i-- {
+		buf[i] = hexDigits[hi&0xf]
+		hi >>= 4
+	}
+	for i := 24; i >= 17; i-- {
+		buf[i] = hexDigits[lo&0xf]
+		lo >>= 4
+	}
+	return string(buf[:])
+}
+
+type safeDirKey struct {
+	root *os.Root
+	dir  string
 }
 
 // txnLedger caches verified (volume, NTFS file ID, size, mtime) -> MD5 mappings
-// strictly within a single Commit or cleanup invocation under an unbroken lease.
-// Same-volume renames preserve VolumeSerial and FileIndex, so a file verified
-// once does not need to be rehashed across staging, backup, placement, and
-// post-placement verification unless its metadata changes.
+// and verified safe directory prefixes strictly within a single Commit or
+// cleanup invocation under an unbroken lease.
 type txnLedger struct {
-	mu      sync.Mutex
-	byStamp map[txnStamp]string
+	mu       sync.Mutex
+	byStamp  map[txnStamp]string
+	safeDirs map[safeDirKey]bool
 }
 
 func newTxnLedger() *txnLedger {
-	return &txnLedger{byStamp: map[txnStamp]string{}}
+	return &txnLedger{byStamp: map[txnStamp]string{}, safeDirs: map[safeDirKey]bool{}}
+}
+func (l *txnLedger) hasSafeDir(r *os.Root, dir string) bool {
+	if l == nil {
+		return false
+	}
+	l.mu.Lock()
+	ok := l.safeDirs[safeDirKey{root: r, dir: dir}]
+	l.mu.Unlock()
+	return ok
+}
+func (l *txnLedger) markSafeDir(r *os.Root, dir string) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	if l.safeDirs == nil {
+		l.safeDirs = map[safeDirKey]bool{}
+	}
+	l.safeDirs[safeDirKey{root: r, dir: dir}] = true
+	l.mu.Unlock()
 }
 func (l *txnLedger) get(st txnStamp) (string, bool) {
 	if l == nil || !st.valid() {
@@ -86,8 +129,8 @@ func txnWorkerCount(n int) int {
 	if w < 2 {
 		w = 2
 	}
-	if w > 4 {
-		w = 4
+	if w > 8 {
+		w = 8
 	}
 	if n < w {
 		return n
@@ -231,19 +274,53 @@ func txnOpenRoots(root, work string) (*txnRoots, error) {
 	return &txnRoots{install: install, work: wr, workRel: rel, workPath: work}, nil
 }
 func txnSafe(r *os.Root, name string, missing bool) error {
+	return txnSafeLedger(r, name, missing, nil)
+}
+
+func txnSafeLedger(r *os.Root, name string, missing bool, ledger *txnLedger) error {
 	if name == "" || filepath.IsAbs(name) || strings.ContainsAny(name, "\\:") {
 		return ErrUnsafeTarget
 	}
-	parts := strings.Split(name, "/")
-	current := ""
-	for _, part := range parts {
+	// Fast path: if the immediate parent directory is already validated safe
+	// under this lease, validate segment syntax and Lstat only the leaf.
+	if ledger != nil {
+		if lastSlash := strings.LastIndexByte(name, '/'); lastSlash > 0 {
+			leaf := name[lastSlash+1:]
+			if leaf != "" && leaf != "." && leaf != ".." && ledger.hasSafeDir(r, name[:lastSlash]) {
+				st, err := r.Lstat(name)
+				if errors.Is(err, os.ErrNotExist) && missing {
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+				if txnReparse(st) {
+					return ErrUnsafeTarget
+				}
+				return nil
+			}
+		}
+	}
+	pos := 0
+	for {
+		end := strings.IndexByte(name[pos:], '/')
+		var next int
+		var isLeaf bool
+		if end < 0 {
+			next = len(name)
+			isLeaf = true
+		} else {
+			next = pos + end
+		}
+		part := name[pos:next]
 		if part == "" || part == "." || part == ".." {
 			return ErrUnsafeTarget
 		}
-		if current != "" {
-			current += "/"
+		current := name[:next]
+		if !isLeaf && ledger != nil && ledger.hasSafeDir(r, current) {
+			pos = next + 1
+			continue
 		}
-		current += part
 		st, err := r.Lstat(current)
 		if errors.Is(err, os.ErrNotExist) && missing {
 			return nil
@@ -254,11 +331,16 @@ func txnSafe(r *os.Root, name string, missing bool) error {
 		if txnReparse(st) {
 			return ErrUnsafeTarget
 		}
-		if current != name && !st.IsDir() {
-			return ErrUnsafeTarget
+		if !isLeaf {
+			if !st.IsDir() {
+				return ErrUnsafeTarget
+			}
+			ledger.markSafeDir(r, current)
+			pos = next + 1
+			continue
 		}
+		return nil
 	}
-	return nil
 }
 func txnTargetValid(t InstallTarget) error {
 	p, err := gameres.NormalizePath(t.Path)
@@ -290,16 +372,16 @@ func txnBootstrapPath(name string) bool {
 }
 
 func txnHandleStamp(f *os.File) (txnStamp, error) {
-	st, err := f.Stat()
-	if err != nil {
+	h := windows.Handle(f.Fd())
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
 		return txnStamp{}, err
 	}
-	if !st.Mode().IsRegular() {
+	if info.FileAttributes&(windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
 		return txnStamp{}, ErrUnsafeTarget
 	}
-	var info windows.ByHandleFileInformation
-	if err := windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &info); err != nil {
-		return txnStamp{}, err
+	if ft, err := windows.GetFileType(h); err != nil || ft != windows.FILE_TYPE_DISK {
+		return txnStamp{}, ErrUnsafeTarget
 	}
 	if info.NumberOfLinks != 1 {
 		return txnStamp{}, ErrUnsafeTarget
@@ -308,13 +390,17 @@ func txnHandleStamp(f *os.File) (txnStamp, error) {
 		VolumeSerial: info.VolumeSerialNumber,
 		IndexHigh:    info.FileIndexHigh,
 		IndexLow:     info.FileIndexLow,
-		Size:         st.Size(),
-		MtimeUnix:    st.ModTime().UTC().UnixNano(),
+		Size:         int64(info.FileSizeHigh)<<32 | int64(info.FileSizeLow),
+		MtimeUnix:    info.LastWriteTime.Nanoseconds(),
 	}, nil
 }
 
 func txnStatStamp(r *os.Root, name string) (txnStamp, error) {
-	if err := txnSafe(r, name, false); err != nil {
+	return txnStatStampLedger(r, name, nil)
+}
+
+func txnStatStampLedger(r *os.Root, name string, ledger *txnLedger) (txnStamp, error) {
+	if err := txnSafeLedger(r, name, false, ledger); err != nil {
 		return txnStamp{}, err
 	}
 	f, err := r.Open(name)
@@ -334,7 +420,7 @@ func txnIdentityLedger(ctx context.Context, r *os.Root, name string, ledger *txn
 	if err := ctx.Err(); err != nil {
 		return InstallTarget{}, txnStamp{}, err
 	}
-	if err := txnSafe(r, name, false); err != nil {
+	if err := txnSafeLedger(r, name, false, ledger); err != nil {
 		return InstallTarget{}, txnStamp{}, err
 	}
 	f, err := r.Open(name)
@@ -403,10 +489,10 @@ func txnVerifyLedger(ctx context.Context, r *os.Root, name string, want InstallT
 }
 
 func txnCopyHashed(ctx context.Context, r *os.Root, source, dest string, want InstallTarget, ledger *txnLedger) (resultErr error) {
-	if err := txnSafe(r, source, false); err != nil {
+	if err := txnSafeLedger(r, source, false, ledger); err != nil {
 		return err
 	}
-	if err := txnSafe(r, dest, true); err != nil {
+	if err := txnSafeLedger(r, dest, true, ledger); err != nil {
 		return err
 	}
 	src, err := r.Open(source)

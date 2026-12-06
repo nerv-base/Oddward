@@ -171,6 +171,10 @@ func validateTime(t time.Time) error {
 func utcMillis(t time.Time) time.Time { return time.UnixMilli(t.UnixMilli()).UTC() }
 
 func normalizeArchive(a Archive, empty bool) (Archive, error) {
+	return normalizeArchiveOrdered(a, empty, true)
+}
+
+func normalizeArchiveOrdered(a Archive, empty, sortRecs bool) (Archive, error) {
 	if a.RoleID == "" && empty {
 		if len(a.Records) > 0 || len(a.Snapshots) > 0 {
 			return Archive{}, errors.New("records require a role ID")
@@ -187,7 +191,9 @@ func normalizeArchive(a Archive, empty bool) (Archive, error) {
 		}
 		out.Records[i].At = utcMillis(r.At)
 	}
-	sortRecords(out.Records)
+	if sortRecs {
+		sortRecords(out.Records)
+	}
 	metas, err := normalizeMetas(a.Snapshots)
 	if err != nil {
 		return Archive{}, err
@@ -196,27 +202,58 @@ func normalizeArchive(a Archive, empty bool) (Archive, error) {
 	return out, nil
 }
 
+func recordLess(a, b Record) bool {
+	if !a.At.Equal(b.At) {
+		return a.At.After(b.At)
+	}
+	if a.Pool != b.Pool {
+		return a.Pool < b.Pool
+	}
+	if a.ItemID != b.ItemID {
+		return a.ItemID < b.ItemID
+	}
+	if a.Pity != b.Pity {
+		return a.Pity < b.Pity
+	}
+	return a.Luck < b.Luck
+}
+
 func sortRecords(records []Record) {
+	if len(records) <= 1 {
+		return
+	}
+	sorted := true
+	for i := 1; i < len(records); i++ {
+		if recordLess(records[i], records[i-1]) {
+			sorted = false
+			break
+		}
+	}
+	if sorted {
+		return
+	}
 	sort.Slice(records, func(i, j int) bool {
-		a, b := records[i], records[j]
-		if !a.At.Equal(b.At) {
-			return a.At.After(b.At)
-		}
-		if a.Pool != b.Pool {
-			return a.Pool < b.Pool
-		}
-		if a.ItemID != b.ItemID {
-			return a.ItemID < b.ItemID
-		}
-		if a.Pity != b.Pity {
-			return a.Pity < b.Pity
-		}
-		return a.Luck < b.Luck
+		return recordLess(records[i], records[j])
 	})
 }
 
+func equalMeta(a, b SnapshotMeta) bool {
+	if !a.FetchedAt.Equal(b.FetchedAt) || a.LuckType != b.LuckType || a.LuckTitle != b.LuckTitle || len(a.Pools) != len(b.Pools) {
+		return false
+	}
+	for i := range a.Pools {
+		if a.Pools[i] != b.Pools[i] {
+			return false
+		}
+	}
+	return true
+}
+
 func normalizeMetas(metas []SnapshotMeta) ([]SnapshotMeta, error) {
-	var out []SnapshotMeta
+	if len(metas) == 0 {
+		return nil, nil
+	}
+	out := make([]SnapshotMeta, 0, len(metas))
 	for _, m := range metas {
 		if err := validateTime(m.FetchedAt); err != nil {
 			return nil, fmt.Errorf("snapshot time: %w", err)
@@ -226,32 +263,44 @@ func normalizeMetas(metas []SnapshotMeta) ([]SnapshotMeta, error) {
 		}
 		m.FetchedAt = utcMillis(m.FetchedAt)
 		m.Pools = append([]PoolMeta(nil), m.Pools...)
-		seen := map[Pool]bool{}
+		var seenMask uint8
 		for _, p := range m.Pools {
-			if err := ValidatePool(p.Pool); err != nil {
-				return nil, err
+			var bit uint8
+			switch p.Pool {
+			case Limited:
+				bit = 1 << 0
+			case Permanent:
+				bit = 1 << 1
+			case Weapon:
+				bit = 1 << 2
+			default:
+				return nil, ValidatePool(p.Pool)
 			}
-			if seen[p.Pool] {
+			if seenMask&bit != 0 {
 				return nil, errors.New("duplicate snapshot pool")
 			}
-			seen[p.Pool] = true
+			seenMask |= bit
 			if p.M < 0 || p.DrawCount < 0 || p.RareCount < 0 || !utf8.ValidString(p.Average) || !utf8.ValidString(p.PlayerOver) {
 				return nil, errors.New("invalid snapshot statistics")
 			}
 		}
-		sort.Slice(m.Pools, func(i, j int) bool { return m.Pools[i].Pool < m.Pools[j].Pool })
+		if len(m.Pools) > 1 {
+			sort.Slice(m.Pools, func(i, j int) bool { return m.Pools[i].Pool < m.Pools[j].Pool })
+		}
 		out = append(out, m)
 	}
 	// The schema encoding provides a deterministic tie break for equal fetch times.
-	sort.Slice(out, func(i, j int) bool {
-		if !out[i].FetchedAt.Equal(out[j].FetchedAt) {
-			return out[i].FetchedAt.After(out[j].FetchedAt)
-		}
-		return metaKey(out[i]) < metaKey(out[j])
-	})
+	if len(out) > 1 {
+		sort.Slice(out, func(i, j int) bool {
+			if !out[i].FetchedAt.Equal(out[j].FetchedAt) {
+				return out[i].FetchedAt.After(out[j].FetchedAt)
+			}
+			return metaKey(out[i]) < metaKey(out[j])
+		})
+	}
 	result := out[:0]
 	for _, m := range out {
-		if len(result) == 0 || metaKey(result[len(result)-1]) != metaKey(m) {
+		if len(result) == 0 || !equalMeta(result[len(result)-1], m) {
 			result = append(result, m)
 		}
 	}

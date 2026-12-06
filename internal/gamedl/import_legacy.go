@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/nerv-base/Oddward/internal/database"
 )
@@ -38,17 +39,84 @@ func ImportLegacy(ctx context.Context, db *database.DB, installsRoot string) err
 	if err != nil {
 		return err
 	}
-	var errs []error
+	dirs := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		if !entry.IsDir() {
+		if entry.IsDir() {
+			dirs = append(dirs, filepath.Join(installsRoot, entry.Name()))
+		}
+	}
+	if len(dirs) == 0 {
+		return nil
+	}
+	// Run the migration / MirrorStale check once across the shared database
+	// instead of once per installation directory (which would re-hash every
+	// task mirror across all installs N times).
+	ran, err := db.RunImport(ctx, Domain, ImportVersion, func(ctx context.Context) (string, string, error) {
+		var errs []error
+		for _, dir := range dirs {
+			store, err := NewStore(db, dir)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			store.mu.Lock()
+			_, _, importErr := store.importLegacy(ctx)
+			store.mu.Unlock()
+			closeErr := store.Close()
+			if importErr != nil {
+				errs = append(errs, importErr)
+				continue
+			}
+			if closeErr != nil {
+				errs = append(errs, closeErr)
+			}
+		}
+		if err := errors.Join(errs...); err != nil {
+			return installsRoot, "", err
+		}
+		return installsRoot, "imported installations", nil
+	})
+	if err != nil || ran {
+		return err
+	}
+	// Steady state: all recorded mirrors match. Query known task IDs once and
+	// only open stores for installation directories holding unimported files.
+	known, err := knownTaskIDs(ctx, db)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, dir := range dirs {
+		tasksDir := filepath.Join(dir, "tasks")
+		taskEntries, err := os.ReadDir(tasksDir)
+		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		store, err := NewStore(db, filepath.Join(installsRoot, entry.Name()))
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		_, _, importErr := store.ImportLegacy(ctx)
+		missing := false
+		for _, te := range taskEntries {
+			if te.IsDir() || !strings.HasSuffix(te.Name(), ".json") {
+				continue
+			}
+			if !known[strings.TrimSuffix(te.Name(), ".json")] {
+				missing = true
+				break
+			}
+		}
+		if !missing {
+			continue
+		}
+		store, err := NewStore(db, dir)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		store.mu.Lock()
+		_, _, importErr := store.importLegacy(ctx)
+		store.mu.Unlock()
 		closeErr := store.Close()
 		if importErr != nil {
 			errs = append(errs, importErr)
@@ -59,4 +127,24 @@ func ImportLegacy(ctx context.Context, db *database.DB, installsRoot string) err
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func knownTaskIDs(ctx context.Context, db *database.DB) (map[string]bool, error) {
+	rows, err := db.Query(ctx, `SELECT id FROM download_tasks`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	known := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		known[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return known, nil
 }

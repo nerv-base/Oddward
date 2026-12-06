@@ -12,7 +12,10 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 )
+
+var galleryIOBufPool = sync.Pool{New: func() any { b := make([]byte, 256<<10); return &b }}
 
 // ArchiveRelativePath returns the content-addressed path under the archive root:
 // originals/<sha256[:2]>/<sha256><ext>.
@@ -93,7 +96,9 @@ func HashAndInspectFile(ctx context.Context, path string) (info MediaInfo, diges
 		if _, err := f.Seek(0, io.SeekStart); err != nil {
 			return MediaInfo{}, "", before, err
 		}
-		buf := make([]byte, 64<<10)
+		bufPtr := galleryIOBufPool.Get().(*[]byte)
+		buf := *bufPtr
+		defer galleryIOBufPool.Put(bufPtr)
 		for {
 			if err := ctx.Err(); err != nil {
 				return MediaInfo{}, "", before, err
@@ -114,20 +119,21 @@ func HashAndInspectFile(ctx context.Context, path string) (info MediaInfo, diges
 			}
 		}
 	} else {
-		headerLimit := min(before.Size, int64(headerProbeBytes))
-		headerBuf := make([]byte, headerLimit)
-		n, readErr := io.ReadFull(f, headerBuf)
+		bufPtr := galleryIOBufPool.Get().(*[]byte)
+		buf := *bufPtr
+		defer galleryIOBufPool.Put(bufPtr)
+		headerLimit := min(before.Size, int64(len(buf)))
+		n, readErr := io.ReadFull(f, buf[:headerLimit])
 		if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
 			return MediaInfo{}, "", before, readErr
 		}
-		headerBuf = headerBuf[:n]
-		_, _ = h.Write(headerBuf)
+		headerSlice := buf[:n]
+		_, _ = h.Write(headerSlice)
 
-		// Validate header before reading the remainder of large files.
-		info, inspectErr = InspectReader(bytesReader(headerBuf), before.Size)
+		// Validate header directly from the pooled prefix without an extra 256 KiB copy.
+		info, inspectErr = inspectBytes(headerSlice, before.Size)
 
 		copied = int64(n)
-		buf := make([]byte, 32<<10)
 		for {
 			if err := ctx.Err(); err != nil {
 				return MediaInfo{}, "", before, err
@@ -191,7 +197,9 @@ func HashFile(ctx context.Context, path string, maxBytes int64) (string, int64, 
 		return "", st.Size, ErrTooLarge
 	}
 	h := sha256.New()
-	buf := make([]byte, 32<<10)
+	bufPtr := galleryIOBufPool.Get().(*[]byte)
+	buf := *bufPtr
+	defer galleryIOBufPool.Put(bufPtr)
 	var total int64
 	for {
 		if err := ctx.Err(); err != nil {

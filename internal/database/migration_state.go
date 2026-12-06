@@ -106,12 +106,14 @@ func (db *DB) RunImport(ctx context.Context, domain string, version int, fn Impo
 	if err != nil {
 		return false, err
 	}
-	stale, err := db.MirrorStale(ctx, domain)
-	if err != nil {
-		return false, err
-	}
-	if found && state.Status == MigrationDone && state.Version >= version && !stale {
-		return false, nil
+	if found && state.Status == MigrationDone && state.Version >= version {
+		stale, err := db.MirrorStale(ctx, domain)
+		if err != nil {
+			return false, err
+		}
+		if !stale {
+			return false, nil
+		}
 	}
 	if err := db.SetMigrationState(ctx, domain, MigrationRunning, "", "", version); err != nil {
 		return false, err

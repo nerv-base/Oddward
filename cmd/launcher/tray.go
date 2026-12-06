@@ -9,6 +9,7 @@ import (
 	"image/png"
 	"log"
 	"math"
+	"sync"
 
 	"github.com/egoist/mygo"
 
@@ -45,23 +46,24 @@ func quitFromTray(s *launcher.Shell) {
 	s.Dispatch(state.Event{Kind: state.ConfirmExit})
 }
 
-// trayIconPNG draws a 32 px ring in the launcher's default accent.
-func trayIconPNG() []byte {
+// trayIconPNG draws a 32 px ring in the launcher's default accent (cached once).
+var trayIconPNG = sync.OnceValue(func() []byte {
 	const size = 32
 	img := image.NewRGBA(image.Rect(0, 0, size, size))
 	accent := color.RGBA{R: 0xFF, G: 0xC8, B: 0x57, A: 0xFF}
 	const center = size/2 - 0.5
-	const outer, inner = 12.0, 8.0
+	const outerSq, innerSq = 12.0 * 12.0, 8.0 * 8.0
 	for y := 0; y < size; y++ {
 		for x := 0; x < size; x++ {
 			// 3x3 supersampling keeps the ring smooth at tray sizes.
 			var cover float64
 			for sy := 0; sy < 3; sy++ {
+				dy := float64(y) + (float64(sy)+0.5)/3 - center
+				dy2 := dy * dy
 				for sx := 0; sx < 3; sx++ {
 					dx := float64(x) + (float64(sx)+0.5)/3 - center
-					dy := float64(y) + (float64(sy)+0.5)/3 - center
-					d := math.Hypot(dx, dy)
-					if d >= inner && d <= outer {
+					d2 := dx*dx + dy2
+					if d2 >= innerSq && d2 <= outerSq {
 						cover++
 					}
 				}
@@ -75,8 +77,9 @@ func trayIconPNG() []byte {
 		}
 	}
 	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
+	enc := png.Encoder{CompressionLevel: png.BestSpeed}
+	if err := enc.Encode(&buf, img); err != nil {
 		return nil
 	}
 	return buf.Bytes()
-}
+})
