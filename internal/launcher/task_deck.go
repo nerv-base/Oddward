@@ -20,14 +20,13 @@ func (s *Shell) transfer() state.Transfer {
 	return s.Model.Transfer
 }
 
-// taskDeck stacks a glass card on the launch dock while a task runs, so the
-// progress bar, percentage, rate, time left and size get their own room and
-// the pill keeps one clean caption. It never estimates what was not reported.
+// taskDeck floats a Liquid Glass card above the demo launch dock while a task
+// runs so progress, rate, time left and size get their own room.
 func (s *Shell) taskDeck(c *ui.Context, p state.Presentation) {
 	if !p.Progress {
 		return
 	}
-	tone := s.tone()
+	toneText := s.toneText()
 	value := float32(min(max(s.Model.Progress, 0), 1))
 	x := s.transfer()
 	paused := s.Model.Flow == state.Paused
@@ -38,22 +37,24 @@ func (s *Shell) taskDeck(c *ui.Context, p state.Presentation) {
 	case s.Model.Flow == state.Verifying:
 		title = "校验进度"
 	}
-	fill := tone
+	fill := toneText
 	if paused {
-		fill = tone.Mix(ui.Hex("#8A8E97"), .55)
+		fill = toneText.Mix(ui.Hex("#8A8E97"), .55)
 	}
 	height := actionHeight
 	if s.Model.NormalMode {
 		height = homeDockHeight
 	}
 	deck := ui.Column(c.Key("task-deck")).Absolute().Right(dockRight).Bottom(homeBottom+height+deckGap).Size(dockWidth, deckHeight).
-		Padding(14, 18, 14, 18).Gap(10).Radius(18).Clip().Border(1, ui.RGBA(255, 255, 255, .10)).Material(frostedSurface{Tint: glassInk})
-	if !s.Model.ReducedMotion && !s.Model.SystemReducedMotion {
+		Padding(14, 18, 14, 18).Gap(10).Radius(20).Clip().
+		Material(liquidGlass{Tint: homeTransferTint, OpaqueFill: ui.Hex("#161922")}).
+		Shadow(0, 14, 34, 0, ui.RGBA(0, 0, 0, .32))
+	if s.motion() {
 		value = deck.AnimateTo("deck-value", value, ui.Animation{Duration: 240 * time.Millisecond})
 	}
 	deck.Children(func() {
-		ui.Row(c).FillWidth().Height(26).Gap(8).Children(func() {
-			ui.Box(c).Size(6, 6).Radius(3).Background(fill)
+		ui.Row(c).FillWidth().Height(26).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Box(c).Size(7, 7).Radius(3.5).Background(fill)
 			ui.Text(c, title).FontSize(12).FontWeight(600).TextColor(muted).Grow(1)
 			mono(c, fmt.Sprintf("%.0f%%", s.Model.Progress*100), 22).FontWeight(700).TextColor(paper)
 		})

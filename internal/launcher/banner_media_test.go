@@ -164,10 +164,11 @@ func awaitBannerWake(t *testing.T, wake <-chan struct{}) {
 func assertBannerPixel(t *testing.T, tt *ui.Tester, want color.RGBA) {
 	t.Helper()
 	picture := tt.Image()
-	for _, p := range []image.Point{{2, 2}, {370, 2}, {2, 139}, {185, 70}} {
+	w, h := int(newsWidth), int(coverHeight)
+	for _, p := range []image.Point{{2, 2}, {w - 2, 2}, {2, h - 3}, {w / 2, h / 2}} {
 		got := color.RGBAModel.Convert(picture.At(p.X, p.Y)).(color.RGBA)
 		if got != want {
-			t.Fatalf("banner must cover the whole 372x142 cover: pixel %v=%v want %v", p, got, want)
+			t.Fatalf("banner must cover the whole %dx%d cover: pixel %v=%v want %v", w, h, p, got, want)
 		}
 	}
 }

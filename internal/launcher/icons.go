@@ -19,6 +19,7 @@ var launcherIcons = map[string]*ui.SVG{
 	"\uE8A5": lineIcon(`<rect x="4" y="4" width="7" height="7" rx="1"/><rect x="13" y="4" width="7" height="7" rx="1"/><rect x="4" y="13" width="7" height="7" rx="1"/><path d="M13 16.5h7M16.5 13v7"/>`),
 	"\uE713": lineIcon(`<path d="m9 3-.5 3-2 1.2L3.8 6l-2 3.5L4 11v2l-2.2 1.5 2 3.5 2.7-1.2 2 1.2.5 3h6l.5-3 2-1.2 2.7 1.2 2-3.5L20 13v-2l2.2-1.5-2-3.5-2.7 1.2-2-1.2L15 3Z"/><circle cx="12" cy="12" r="3"/>`),
 	"\uE774": lineIcon(`<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3.7 9h16.6M3.7 15h16.6"/>`),
+	"\uE790": lineIcon(`<circle cx="12" cy="12" r="9"/><circle cx="9.5" cy="9.5" r="1.2"/><circle cx="14.5" cy="9.5" r="1.2"/><circle cx="8.5" cy="14" r="1.2"/><path d="M14 14.5a2 2 0 1 0 3.2 1.6c.4-.5.8-.3.8.2"/>`),
 	"\uE946": lineIcon(`<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/>`),
 	"\uE921": lineIcon(`<path d="M5 12h14"/>`),
 	"\uE922": lineIcon(`<rect x="5" y="5" width="14" height="14" rx="1.5"/>`),

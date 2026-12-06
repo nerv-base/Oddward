@@ -128,6 +128,9 @@ type Shell struct {
 	RoleAvatar *ui.Bitmap
 	// staminaOpen keeps the home daily-note popover open across frames.
 	staminaOpen bool
+	// newsCollapsed lets the user collapse the home broadcast deck into a
+	// compact ticker pill to maximize unobstructed wallpaper.
+	newsCollapsed bool
 	// transferPeek keeps the hover transfer card open while the pointer moves
 	// from the bottom capsule up into the summary card.
 	transferPeek bool

@@ -27,10 +27,10 @@ func (s *Shell) openDownloadSettings() {
 	s.Dispatch(state.Event{Kind: state.SelectLauncherSettingsSection, Index: uint8(state.SettingsNetwork)})
 }
 
-// downloadSection is the launcher's transfer and network page: the rate limit
-// applies to game downloads, the proxy to every request Oddward sends.
+// downloadSection is the launcher's transfer and network page: grouped into
+// three clean crystalline cards for download limit, proxy/mirror, and maintenance.
 func (s *Shell) downloadSection(c *ui.Context) {
-	content := ui.Column(c.Key("download-settings-content")).FillWidth().Gap(downloadGap)
+	content := ui.Column(c.Key("download-settings-content")).FillWidth().Gap(launcherSettingsGap)
 	ready := ui.Local(content, "download-form-ready", func() bool { return false })
 	if !*ready {
 		s.resetDownloadForm()
@@ -38,48 +38,54 @@ func (s *Shell) downloadSection(c *ui.Context) {
 	}
 	content.Children(func() {
 		form, d := &s.DownloadForm, s.Model.Download
-		ui.Text(c, "游戏下载").FontSize(15).FontWeight(500)
-		caption := ui.Text(c, "限速（KiB/s，0 为不限）").FontSize(downloadCaptionSize).TextColor(muted)
-		ui.TextInput(c.Key("download-rate"), &form.Rate).LabelledBy(caption).FillWidth().Height(downloadInputHeight).
-			Padding(6, 10).Radius(8).Border(1, hairline).Background(ui.RGBA(255, 255, 255, .05)).
-			TextColor(paper).FontSize(downloadBodySize).Disabled(d.SettingsSaving)
-		ui.Text(c, "自动恢复和差分更新始终开启；差分不可用时会下载完整资源。").FontSize(downloadCaptionSize).TextColor(muted).LineHeight(1.5)
-		message := form.Error
-		if message == "" {
-			message = d.SettingsError
-		}
-		if message != "" {
-			ui.Text(c, message).FontSize(downloadCaptionSize).TextColor(warning).LineHeight(1.5)
-		} else if d.SettingsSaved {
-			ui.Text(c, "下载设置已保存").FontSize(downloadCaptionSize).TextColor(s.tone())
-		}
-		s.quietButton(c, "download-save-settings", "保存限速", false).Height(downloadButtonHeight).
-			Disabled(d.SettingsSaving).OnClick(func() {
-			rate, err := strconv.Atoi(form.Rate)
-			if err != nil || rate < 0 {
-				form.Error = "限速请填写非负整数"
-				return
+		s.settingsGroupCard(c, "download-rate-card", func() {
+			ui.Text(c, "游戏下载").FontSize(15).FontWeight(600)
+			caption := ui.Text(c, "限速（KiB/s，0 为不限）").FontSize(downloadCaptionSize).TextColor(muted)
+			ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+				ui.TextInput(c.Key("download-rate"), &form.Rate).LabelledBy(caption).Grow(1).Height(downloadInputHeight).
+					Padding(6, 12).Radius(10).Border(1, ui.RGBA(255, 255, 255, .12)).Background(ui.RGBA(255, 255, 255, .05)).
+					TextColor(paper).FontSize(downloadBodySize).Disabled(d.SettingsSaving)
+				s.quietButton(c, "download-save-settings", "保存限速", d.SettingsSaving).Height(downloadInputHeight).Radius(10).OnClick(func() {
+					rate, err := strconv.Atoi(form.Rate)
+					if err != nil || rate < 0 {
+						form.Error = "限速请填写非负整数"
+						return
+					}
+					form.Error = ""
+					s.Dispatch(state.Event{Kind: state.DownloadSettingsApply, DownloadSettings: state.DownloadPreferences{RateLimitKiB: rate}})
+				})
+			})
+			ui.Text(c, "自动恢复和差分更新始终开启；差分不可用时会下载完整资源。").FontSize(downloadCaptionSize).TextColor(muted).LineHeight(1.5)
+			message := form.Error
+			if message == "" {
+				message = d.SettingsError
 			}
-			form.Error = ""
-			s.Dispatch(state.Event{Kind: state.DownloadSettingsApply, DownloadSettings: state.DownloadPreferences{RateLimitKiB: rate}})
+			if message != "" {
+				ui.Text(c, message).FontSize(downloadCaptionSize).TextColor(warning).LineHeight(1.5)
+			} else if d.SettingsSaved {
+				ui.Text(c, "下载设置已保存").FontSize(downloadCaptionSize).TextColor(s.toneText())
+			}
 		})
-		ui.Box(c).FillWidth().Height(1).Background(hairline).Margin(12, 0, 4, 0)
-		s.networkPanel(c)
-		ui.Box(c).FillWidth().Height(1).Background(hairline).Margin(12, 0, 4, 0)
-		s.downloadMaintenance(c)
+		s.settingsGroupCard(c, "network-card", func() {
+			s.networkPanel(c)
+		})
+		s.settingsGroupCard(c, "download-maintenance-card", func() {
+			s.downloadMaintenance(c)
+		})
 	})
 }
 
-// downloadMaintenance keeps the rare transfer actions out of the home page.
-// The home capsule and its preload chip only carry the current state; planning,
-// preload checks and clean-up live here, where they cannot compete with play.
 func (s *Shell) downloadMaintenance(c *ui.Context) {
 	p := state.PresentDownload(s.Model)
 	d := s.Model.Download
-	ui.Text(c, "更新与预下载").FontSize(15).FontWeight(500)
-	ui.Text(c, p.StageText).FontSize(downloadBodySize).SingleLine()
+	toneText := s.toneText()
+	ui.Text(c, "更新与预下载").FontSize(15).FontWeight(600)
+	ui.Row(c).FillWidth().Padding(8, 12).Radius(10).Background(ui.RGBA(255, 255, 255, .04)).AlignItems(ui.Center).Gap(8).Children(func() {
+		ui.Box(c).Size(6, 6).Radius(3).Background(toneText)
+		ui.Text(c, p.StageText).FontSize(13).FontWeight(500).SingleLine().Grow(1)
+	})
 	if p.PreloadOfferVersion != "" {
-		ui.Text(c, "可预下载版本："+p.PreloadOfferVersion).FontSize(downloadCaptionSize).TextColor(s.tone())
+		ui.Text(c, "可预下载版本："+p.PreloadOfferVersion).FontSize(downloadCaptionSize).TextColor(toneText)
 	}
 	if p.OfferVersion != "" {
 		ui.Text(c, "可用正式版本："+p.OfferVersion).FontSize(downloadCaptionSize).TextColor(muted)
@@ -87,8 +93,6 @@ func (s *Shell) downloadMaintenance(c *ui.Context) {
 	if p.NextAction != "" && p.NextAction != p.StageText {
 		ui.Text(c, p.NextAction).FontSize(downloadCaptionSize).TextColor(muted).LineHeight(1.5)
 	}
-	// Budgets belong here: a scratch volume that cannot hold the transfer is
-	// the one thing the home capsule can only say "no" about.
 	if p.CacheRoot != "" {
 		ui.Text(c, "下载暂存目录："+p.CacheRoot).FontSize(downloadCaptionSize).TextColor(muted).SingleLine()
 	}

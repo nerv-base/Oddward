@@ -17,7 +17,7 @@ func (s *Shell) mediaBarShown() bool {
 }
 
 // Pointer and focus are observations, not playback commands. Hidden controls
-// never remain hit-testable, unlike Starward's opacity-only background strip.
+// never remain hit-testable, unlike opacity-only background strips.
 func (s *Shell) updateMediaBar(c *ui.Context, root ui.Element) {
 	if s.Model.Page == state.LauncherSettings {
 		if s.Model.Overlay == state.NoOverlay && c.Shortcut(0, ui.KeyEscape) {
@@ -64,8 +64,8 @@ func (s *Shell) mediaBar(c *ui.Context) {
 	if !s.mediaBarShown() {
 		return
 	}
-	// Starward's full-width edge fade supports a small, bottom-centered icon
-	// group, not a frosted panel. Keep our keyboard/focus and 600ms leave grace.
+	// A feather-light edge shade keeps the wallpaper unblurred while cradling
+	// the centered controls inside a compact floating Liquid Glass capsule.
 	bar := ui.Box(c.Key("media-bar")).Absolute().Left(0).Right(0).Bottom(0).Height(consoleHeight).
 		Role(ui.RoleToolbar).Label("背景播放控制").
 		Focusable().TabStop(false).Bind(&s.mediaFocus)
@@ -73,18 +73,16 @@ func (s *Shell) mediaBar(c *ui.Context) {
 	if prefs.ReduceTransparency || prefs.HighContrast {
 		bar.Background(c.Theme().Surface)
 	} else {
-		// Slightly earlier darkening than the upstream linear ramp keeps the
-		// 16-DIP paper-colored icons readable even on a white wallpaper.
 		bar.LinearGradient(ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
 			{Color: ui.Transparent, At: 0},
-			{Color: ui.RGBA(0, 0, 0, .48), At: .55},
-			{Color: ui.RGBA(0, 0, 0, .60), At: 1},
+			{Color: ui.RGBA(0, 0, 0, .34), At: .60},
+			{Color: ui.RGBA(0, 0, 0, .52), At: 1},
 		}})
 	}
-	if !s.Model.ReducedMotion && !s.Model.SystemReducedMotion {
+	if s.motion() {
 		entered := ui.Local(bar, "entered", func() bool { return false })
 		if !*entered {
-			bar.AnimatePose(ui.Pose{Y: 6, Fade: 1}, ui.Animation{Duration: 180 * time.Millisecond})
+			bar.AnimatePose(ui.Pose{Y: 8, Fade: 1}, ui.Animation{Duration: 180 * time.Millisecond})
 			*entered = true
 			c.Invalidate()
 		} else {
@@ -92,10 +90,14 @@ func (s *Shell) mediaBar(c *ui.Context) {
 		}
 	}
 	bar.Children(func() {
-		ui.Row(c.Key("media-icons")).Absolute().Left(0).Right(0).Bottom(4).Height(32).Gap(4).Justify(ui.Center).Children(func() {
-			s.mediaControl(c)
-			iconButton(c, "background-settings", "背景设置", "\uE713", 32, func() { s.Dispatch(state.Event{Kind: state.Navigate, Page: state.LauncherSettings, FromMedia: true}) }).Radius(16).TextColor(paper)
-			iconButton(c, "hide-media-bar", "收起控制台", "\uE8BB", 32, s.dismissMediaBar).Radius(16).TextColor(paper)
+		ui.Row(c.Key("media-icons")).Absolute().Left(0).Right(0).Bottom(8).Height(40).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
+			ui.Row(c.Key("media-capsule")).Height(40).Padding(4, 6).Gap(4).Radius(20).AlignItems(ui.Center).
+				Material(liquidGlass{Tint: ui.RGBA(12, 16, 28, .30), Accent: s.toneText(), OpaqueFill: ui.Hex("#161922")}).
+				Shadow(0, 12, 30, -2, ui.RGBA(0, 0, 0, .36)).Children(func() {
+				s.mediaControl(c)
+				iconButton(c, "background-settings", "背景设置", "\uE713", 32, func() { s.Dispatch(state.Event{Kind: state.Navigate, Page: state.LauncherSettings, FromMedia: true}) }).Radius(16).TextColor(paper)
+				iconButton(c, "hide-media-bar", "收起控制台", "\uE8BB", 32, s.dismissMediaBar).Radius(16).TextColor(paper)
+			})
 		})
 	})
 }
@@ -118,15 +120,15 @@ func (s *Shell) mediaControl(c *ui.Context) {
 	if s.Model.ReducedMotion || s.Model.SystemReducedMotion {
 		status = "减少动态效果已开启，可在设置中调整"
 	}
-	b := ui.ButtonBase(c.Key("motion")).Label(label).Tooltip(status).Size(32, 32).Radius(16).Justify(ui.Center).TextColor(paper).
+	b := ui.ButtonBase(c.Key("motion")).Label(label).Tooltip(status).Size(32, 32).Radius(16).Justify(ui.Center).AlignItems(ui.Center).TextColor(paper).
 		Disabled(s.Model.Media == state.MediaUnavailable || s.Model.Media == state.MediaLoading || s.Model.ReducedMotion || s.Model.SystemReducedMotion)
 	fill := ui.Transparent
 	if b.Hovered() {
-		fill = ui.RGBA(235, 244, 255, .13)
+		fill = ui.RGBA(255, 255, 255, .14)
 	}
 	if b.Pressed() {
-		fill = ui.RGBA(235, 244, 255, .23)
+		fill = ui.RGBA(255, 255, 255, .24)
 	}
 	s.controlFill(b, fill)
-	b.Children(func() { glyph(c, icon, 16) }).OnClick(func() { s.Dispatch(state.Event{Kind: state.ToggleMotion}) })
+	b.Children(func() { glyph(c, icon, 15) }).OnClick(func() { s.Dispatch(state.Event{Kind: state.ToggleMotion}) })
 }

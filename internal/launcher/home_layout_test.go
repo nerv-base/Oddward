@@ -162,7 +162,7 @@ func TestNativeNewsCoverAndReadingAreaAreOneConnectedModule(t *testing.T) {
 	if !ok || !coverOK || !tabsOK {
 		t.Fatal("connected news must contain a cover and a category strip")
 	}
-	if module.W < 520 || module.W > newsWidth || module.H != newsHeight {
+	if module.W < 420 || module.W > newsWidth || module.H != newsHeight {
 		t.Fatalf("news module does not match the dispatch composition: %+v", module)
 	}
 	if math.Abs(float64(cover.X+cover.W-tabs.X)) > 1 || cover.Y != tabs.Y || cover.X != module.X || cover.H != module.H {
@@ -185,16 +185,17 @@ func TestNativeWindowButtonsBlendWithBackdropAtRest(t *testing.T) {
 	}
 	s.Poster = ui.NewBitmap(poster)
 	tt := ui.NewTester(s.View, 1280, 720)
+	settingsBtn, _ := tt.AccessByRole(ui.RoleButton, "启动器设置")
+	artX := max(int(settingsBtn.Bounds.X)-18, 0)
 	for _, label := range []string{"最小化", "最大化或还原", "关闭窗口"} {
 		b, ok := tt.AccessByRole(ui.RoleButton, label)
 		if !ok || b.Bounds.W < 32 || b.Bounds.H < 32 {
 			t.Fatalf("caption button lost native hit area: %s %+v", label, b)
 		}
-		// Round glass plates are the frame's caption language: the centre
-		// must read darker than the art beside it so the glyph stays legible.
+		// Unified Liquid Glass capsule keeps every glyph legible over bright art.
 		y := int(b.Bounds.Y + b.Bounds.H/2)
 		plate := tt.Image().RGBAAt(int(b.Bounds.X+5), y)
-		art := tt.Image().RGBAAt(int(b.Bounds.X)-5, y)
+		art := tt.Image().RGBAAt(artX, y)
 		if int(plate.R)+int(plate.G)+int(plate.B) >= int(art.R)+int(art.G)+int(art.B) {
 			t.Fatalf("caption %s needs a darker glass plate over bright art: plate=%v art=%v", label, plate, art)
 		}

@@ -47,13 +47,12 @@ func (s *Shell) gallerySettingsOverlay(c *ui.Context) {
 			panel := ui.Column(c.Key("gallery-settings-panel")).Size(dialogW, dialogH).
 				Padding(24, 28, 20, 28).Gap(18).
 				Radius(sheetRadius).Clip().
-				Border(1, ui.RGBA(255, 255, 255, .10)).
-				Shadow(0, 20, 56, 0, ui.RGBA(0, 0, 0, .50)).
+				Shadow(0, 24, 60, 0, ui.RGBA(0, 0, 0, .52)).
 				Role(ui.RoleDialog).Label("相册设置")
 			if opaque {
-				panel.Background(tint)
+				panel.Background(tint).Border(1, muted)
 			} else {
-				panel.Material(frostedSurface{Tint: tint})
+				panel.Material(liquidGlass{Tint: ui.RGBA(14, 16, 24, .76), OpaqueFill: s.theme.Surface})
 			}
 			if s.motion() {
 				entered := ui.Local(panel, "gallery-settings-entered", func() bool { return false })
@@ -94,14 +93,17 @@ func (s *Shell) gallerySettingsOverlay(c *ui.Context) {
 								tab := tab
 								selected := s.gallery.settingsTab == tab.id
 								b := ui.ButtonBase(c.Key(tab.key)).Label(tab.label).Role(ui.RoleTab).Selected(selected).
-									FillWidth().Height(38).Padding(0, 12).Gap(10).Radius(8).Justify(ui.Start).TextColor(muted)
+									FillWidth().Height(38).Padding(0, 12).Gap(10).Radius(12).Justify(ui.Start).AlignItems(ui.Center).TextColor(muted)
 								if selected {
-									b.Background(tone.Alpha(.18)).TextColor(paper)
+									b.Background(ui.RGBA(255, 255, 255, .13)).TextColor(paper).Border(1, ui.RGBA(255, 255, 255, .14))
 								} else if b.Hovered() || b.FocusVisible() {
 									s.controlFill(b, ui.RGBA(255, 255, 255, .07))
 									b.TextColor(paper)
 								}
 								b.Children(func() {
+									if selected {
+										ui.Box(c).Absolute().Left(3).Top(11).Size(2.5, 16).Radius(1.25).Background(s.toneText()).PassThrough()
+									}
 									glyph(c, tab.icon, 15)
 									ui.Text(c, tab.label).FontSize(14).SingleLine()
 								}).OnClick(func() {
@@ -360,9 +362,9 @@ func (s *Shell) galleryDeleteArchiveConfirm(c *ui.Context) {
 		back.Children(func() {
 			ui.Column(c.Key("gallery-delete-confirm")).Absolute().LeftPercent(50).TopPercent(50).
 				Translate(-wishConfirmWidth/2, -wishConfirmOffsetY).Width(wishConfirmWidth).
-				Padding(wishConfirmPadding).Gap(wishSpaceHero).Radius(sheetRadius).
-				Background(s.theme.Surface).Border(1, ui.RGBA(255, 255, 255, .10)).
-				Shadow(0, 20, 48, 0, ui.RGBA(0, 0, 0, .52)).
+				Padding(wishConfirmPadding).Gap(wishSpaceHero).Radius(sheetRadius).Clip().
+				Material(liquidGlass{Tint: ui.RGBA(14, 16, 24, .78), OpaqueFill: s.theme.Surface}).
+				Shadow(0, 24, 60, 0, ui.RGBA(0, 0, 0, .52)).
 				Role(ui.RoleDialog).Label("删除归档副本").Children(func() {
 				ui.Text(c, "删除 Oddward 归档副本").FontSize(wishTextDialog).FontWeight(700)
 				ui.Text(c, "仅删除 Oddward 归档目录中保存的独立副本，绝不会修改或删除游戏目录或系统图片目录中的原始文件。").

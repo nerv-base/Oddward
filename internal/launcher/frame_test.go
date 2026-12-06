@@ -76,11 +76,13 @@ func TestLaunchButtonWearsTheArtTone(t *testing.T) {
 		cta, _ := tt.Find("启动游戏")
 		img := tt.Image()
 		got := img.RGBAAt(int(cta.X+cta.W-30), int(cta.Y+cta.H/2))
-		if !near(float32(got.R), float32(tc.want.R), 10) || !near(float32(got.G), float32(tc.want.G), 10) || !near(float32(got.B), float32(tc.want.B), 10) {
-			t.Fatalf("launch pill must be filled with %+v, got %+v", tc.want, got)
+		// Blown-glass jewel capsule shades smoothly around the art tone with a
+		// luminous top meniscus and rich depth gradient.
+		if !near(float32(got.R), float32(tc.want.R), 40) || !near(float32(got.G), float32(tc.want.G), 40) || !near(float32(got.B), float32(tc.want.B), 40) {
+			t.Fatalf("launch pill must wear the art tone %+v, got %+v", tc.want, got)
 		}
 		corner := img.RGBAAt(int(cta.X+2), int(cta.Y+2))
-		if near(float32(corner.R), float32(tc.want.R), 10) && near(float32(corner.G), float32(tc.want.G), 10) && near(float32(corner.B), float32(tc.want.B), 10) {
+		if near(float32(corner.R), float32(tc.want.R), 24) && near(float32(corner.G), float32(tc.want.G), 24) && near(float32(corner.B), float32(tc.want.B), 24) {
 			t.Fatalf("launch button must be a pill, its corner is filled: %+v", corner)
 		}
 		s.Dispose()
@@ -93,17 +95,12 @@ func TestFrameInsetsTheArtInARoundedCanvas(t *testing.T) {
 	s.Poster = ui.NewBitmap(paintBands(32, 18, band{1, color.RGBA{230, 200, 170, 255}}))
 	tt := ui.NewTester(s.View, 1280, 720)
 	img := tt.Image()
-	isBezel := func(x, y int) bool {
-		c := img.RGBAAt(x, y)
-		return near(float32(c.R), float32(bezel.R), 4) && near(float32(c.G), float32(bezel.G), 4) && near(float32(c.B), float32(bezel.B), 4)
-	}
-	for _, p := range [][2]int{{1280 - 3, 360}, {640, 2}, {640, 720 - 3}, {int(railWidth) + 1, int(bezelWidth) + 1}} {
-		if !isBezel(p[0], p[1]) {
-			t.Fatalf("bezel missing at %v: %+v", p, img.RGBAAt(p[0], p[1]))
+	// Full-bleed stage: artwork extends edge-to-edge without a solid dark bezel.
+	for _, p := range [][2]int{{1280 - 3, 360}, {640, 2}, {640, 360}, {4, 480}} {
+		c := img.RGBAAt(p[0], p[1])
+		if c.R < 100 || c.G < 80 || c.B < 60 {
+			t.Fatalf("full-bleed key art blocked by dark bezel at %v: %+v", p, c)
 		}
-	}
-	if isBezel(int(railWidth)+int(canvasRadius)+20, 300) {
-		t.Fatal("the key art must fill the canvas")
 	}
 }
 
@@ -184,14 +181,14 @@ func TestHeroAcceptsAnySloganShape(t *testing.T) {
 			if !ok || !sloganOK {
 				t.Fatal("official logo and campaign slogan must both remain")
 			}
-			if logo.X != homeLeft || logo.Y < 32 || logo.Y > 48 || logo.W < 100 || logo.W > 124 {
-				t.Fatalf("logo left the top-left safe area: %+v", logo)
+			if logo.X != homeLeft || logo.Y < 68 || logo.Y > 84 || logo.W < 100 || logo.W > 124 {
+				t.Fatalf("logo left the top-left safe area below the sky bar: %+v", logo)
 			}
 			want := float32(sloganSize[0]) / float32(sloganSize[1])
 			if !near(logo.W/logo.H, 277./195, .02) || !near(slogan.W/slogan.H, want, .02) {
 				t.Fatalf("official artwork must keep its aspect ratio: logo=%+v slogan=%+v", logo, slogan)
 			}
-			if slogan.X != homeLeft || slogan.W > sloganWidth || slogan.H > sloganHeight || slogan.Y < logo.Y+logo.H+12 || slogan.Y+slogan.H > news.Y-32 {
+			if slogan.X != homeLeft || slogan.W > sloganWidth || slogan.H > sloganHeight || slogan.Y < logo.Y+logo.H+10 || slogan.Y+slogan.H > news.Y-24 {
 				t.Fatalf("slogan %v must sit between logo and dock: logo=%+v slogan=%+v news=%+v", sloganSize, logo, slogan, news)
 			}
 			s.Dispose()
@@ -203,20 +200,26 @@ func TestRailHoldsRoundedPageTiles(t *testing.T) {
 	for _, size := range frameSizes {
 		s := NewShell(settled(state.Ready))
 		tt := ui.NewTester(s.View, size[0], size[1])
-		var previous ui.Rect
-		for i, label := range []string{"游戏主页", "抽卡分析", "每日签到"} {
+		var first, previous ui.Rect
+		for i, label := range []string{"游戏主页", "抽卡分析", "每日签到", "游戏数据", "相册"} {
 			b, ok := tt.AccessByRole(ui.RoleButton, label)
-			if !ok || b.Bounds.W != tileSize || b.Bounds.H != tileSize || !near(b.Bounds.X, (railWidth-tileSize)/2, .5) {
-				t.Fatalf("%s must be a centered %vx%v tile: %+v", label, tileSize, tileSize, b.Bounds)
+			if !ok || b.Bounds.H != skyNavTabH || b.Bounds.Y < skyBarTop || b.Bounds.Y+b.Bounds.H > skyBarTop+skyBarHeight {
+				t.Fatalf("%s must sit inside the centered top sky nav island: %+v", label, b.Bounds)
 			}
-			if i > 0 && !near(b.Bounds.Y, previous.Y+previous.H+tileGap, .5) {
-				t.Fatalf("rail tiles drift from the %v DIP rhythm: %+v after %+v", tileGap, b.Bounds, previous)
+			if i == 0 {
+				first = b.Bounds
+			} else if !near(b.Bounds.Y, previous.Y, .5) || b.Bounds.X <= previous.X+previous.W {
+				t.Fatalf("sky nav tabs must align left-to-right on one row: %+v after %+v", b.Bounds, previous)
 			}
 			previous = b.Bounds
 		}
+		mid := (first.X + previous.X + previous.W) / 2
+		if !near(mid, float32(size[0])/2, 4) {
+			t.Fatalf("sky nav island must stay horizontally centered at %v: mid=%v", size[0], mid)
+		}
 		settings, ok := tt.AccessByRole(ui.RoleButton, "启动器设置")
-		if !ok || settings.Bounds.W != tileSize || settings.Bounds.Y+settings.Bounds.H < float32(size[1])-28 {
-			t.Fatalf("settings must close the rail at the bottom: %+v", settings.Bounds)
+		if !ok || settings.Bounds.W != captionSize || settings.Bounds.Y < skyBarTop || settings.Bounds.X < float32(size[0])/2 {
+			t.Fatalf("settings orb must live inside the top-right utility capsule: %+v", settings.Bounds)
 		}
 		s.Dispose()
 	}
@@ -229,13 +232,10 @@ func TestRailMarksCurrentPageWithQuietFill(t *testing.T) {
 	home, _ := tt.Find("游戏主页")
 	other, _ := tt.Find("抽卡分析")
 	img := tt.Image()
-	if mark := img.RGBAAt(2, int(home.Y+home.H/2)); mark.R != 14 || mark.G != 15 || mark.B != 18 {
-		t.Fatalf("rail edge must stay clear of indicators, got %+v", mark)
-	}
-	selected := img.RGBAAt(int(home.X+5), int(home.Y+home.H/2))
-	idle := img.RGBAAt(int(other.X+5), int(other.Y+other.H/2))
+	selected := img.RGBAAt(int(home.X+6), int(home.Y+home.H/2))
+	idle := img.RGBAAt(int(other.X+6), int(other.Y+other.H/2))
 	if selected.R <= idle.R || selected.G <= idle.G || selected.B <= idle.B {
-		t.Fatalf("current page needs a quieter fill than the rest: selected %+v idle %+v", selected, idle)
+		t.Fatalf("current page needs a luminous inner fill brighter than idle tiles: selected %+v idle %+v", selected, idle)
 	}
 }
 
@@ -249,8 +249,8 @@ func TestCaptionButtonsAreRoundGlassInsideTheCanvas(t *testing.T) {
 			t.Fatal("caption buttons missing")
 		}
 		c, m := closeButton.Bounds, minimize.Bounds
-		if c.W != captionSize || c.H != captionSize || !near(c.X+c.W, float32(size[0])-bezelWidth-16, .5) || !near(c.Y, bezelWidth+16, .5) {
-			t.Fatalf("close must be a round button in the canvas corner: %+v", c)
+		if c.W != captionSize || c.H != captionSize || !near(c.X+c.W, float32(size[0])-25, 2) || !near(c.Y, skyBarTop+(captionPillHeight-captionSize)/2, 1.5) {
+			t.Fatalf("close must sit inside the upper-right Liquid Glass caption pill: %+v", c)
 		}
 		if m.W != captionSize || !near(m.Y, c.Y, .5) || m.X >= c.X {
 			t.Fatalf("caption buttons must share one row: min=%+v close=%+v", m, c)

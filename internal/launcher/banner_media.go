@@ -217,19 +217,20 @@ func (s *Shell) bannerSelector(c *ui.Context) {
 	if count == 0 {
 		return
 	}
+	toneText := s.toneText()
 	ui.Row(c.Key("banner-selector")).Absolute().Left(10).Top(10).Height(16).Gap(2).Children(func() {
 		for index := uint8(0); index < count; index++ {
 			index := index
 			title, _, _, _ := s.Model.NewsBanners.At(index)
 			selected := s.Model.NewsIndex == index
-			b := ui.ButtonBase(c.Key(fmt.Sprintf("banner-%d", index))).Label(fmt.Sprintf("官方轮播封面 %d", index+1)).Tooltip(title).Size(20, 16).Justify(ui.Center).
+			b := ui.ButtonBase(c.Key(fmt.Sprintf("banner-%d", index))).Label(fmt.Sprintf("官方轮播封面 %d", index+1)).Tooltip(title).Size(20, 16).Justify(ui.Center).AlignItems(ui.Center).
 				Role(ui.RoleTab).Selected(selected).Background(ui.Transparent)
 			b.Children(func() {
-				color, width := ui.RGBA(245, 246, 247, .55), float32(6)
+				color, width := ui.RGBA(245, 247, 250, .58), float32(6)
 				if selected {
-					color, width = s.tone(), 16
+					color, width = toneText, 16
 				}
-				ui.Box(c).Size(width, 4).Radius(2).Background(color).PassThrough()
+				ui.Box(c).Size(width, 4).Radius(2).Background(color).Shadow(0, 1, 4, 0, ui.RGBA(0, 0, 0, .65)).PassThrough()
 			}).OnClick(func() { s.Dispatch(state.Event{Kind: state.SelectNewsStory, Index: index}) })
 		}
 	})

@@ -17,8 +17,8 @@ func TestBrandMarkStaysInsideNavigationRail(t *testing.T) {
 	if !ok {
 		t.Fatal("navigation is missing the named Oddward brand mark")
 	}
-	if mark.W != 40 || mark.H != 40 || mark.X < 0 || mark.X+mark.W > railWidth || mark.Y+mark.H >= tileTop {
-		t.Fatalf("brand mark overlaps navigation or leaves the rail: %+v", mark)
+	if mark.W != brandMarkSize || mark.H != brandMarkSize || mark.X < skyBarLeft || mark.Y < skyBarTop || mark.Y+mark.H > skyBarTop+skyBarHeight {
+		t.Fatalf("brand mark leaves the top-left Oddward sky pill: %+v", mark)
 	}
 	bright := 0
 	for y := int(mark.Y); y < int(mark.Y+mark.H); y++ {
@@ -29,7 +29,7 @@ func TestBrandMarkStaysInsideNavigationRail(t *testing.T) {
 			}
 		}
 	}
-	if bright < 200 {
+	if bright < 60 {
 		t.Fatalf("brand mark did not render visibly: %d bright pixels", bright)
 	}
 }

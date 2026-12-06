@@ -47,12 +47,12 @@ func TestHomeStaminaCardOnlyWithLinkedRole(t *testing.T) {
 	if !ok {
 		t.Fatal("home stamina card is missing after opening its icon")
 	}
-	if start.X <= card.X {
-		t.Fatalf("home stamina card has no enter transition: start=%v settled=%v", start, card)
+	if start.Y <= card.Y {
+		t.Fatalf("home stamina card has no upward enter transition: start=%v settled=%v", start, card)
 	}
-	if card.X < 800 || card.Y < 60 || card.Y+card.H > 400 ||
+	if card.X < 800 || card.Y < 160 || card.Y+card.H > 720-homeBottom-actionHeight ||
 		card.X+card.W > 1280-dockRight {
-		t.Fatalf("home stamina card leaves its safe corner: %+v", card)
+		t.Fatalf("home stamina card leaves its command-deck area: %+v", card)
 	}
 	for _, text := range []string{"都市活力", "今日活跃度", "周本剩余", "刷新体力", "鉴别等级"} {
 		if !tt.HasText(text) {

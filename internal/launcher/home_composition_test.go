@@ -16,15 +16,15 @@ func TestNativeSingleGameHasFunctionalNavigation(t *testing.T) {
 	s := NewShell(settled(state.Ready))
 	t.Cleanup(s.Dispose)
 	tt := ui.NewTester(s.View, 1280, 720)
-	for _, label := range []string{"游戏主页", "抽卡分析", "每日签到"} {
+	for _, label := range []string{"游戏主页", "抽卡分析", "每日签到", "游戏数据", "相册"} {
 		item, ok := tt.AccessByRole(ui.RoleButton, label)
-		if !ok || item.Bounds.X > 30 || item.Bounds.W < 44 {
-			t.Fatalf("functional rail entry missing: %s %+v", label, item)
+		if !ok || item.Bounds.Y < skyBarTop || item.Bounds.Y+item.Bounds.H > skyBarTop+skyBarHeight || item.Bounds.W < 58 {
+			t.Fatalf("top sky nav entry missing: %s %+v", label, item)
 		}
 	}
 	settings, ok := tt.Find("启动器设置")
-	if !ok || settings.X > 30 || settings.Y < 550 {
-		t.Fatalf("settings must anchor the bottom of the functional rail, got %+v", settings)
+	if !ok || settings.Y < skyBarTop || settings.Y+settings.H > skyBarTop+skyBarHeight || settings.X < 900 {
+		t.Fatalf("settings must sit in the top-right utility capsule, got %+v", settings)
 	}
 	if clickFailed(tt, "启动器设置") || clickFailed(tt, "关于") || (s.Model.Page != state.LauncherSettings || s.Model.Overlay != state.NoOverlay || s.Model.SettingsSection != state.SettingsAbout) {
 		t.Fatal("about must remain available through settings")
@@ -39,8 +39,8 @@ func TestNativeOfficialLogoUsesSuppliedArtwork(t *testing.T) {
 		s.Slogan = ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1097, 500)))
 		tt := ui.NewTester(s.View, size[0], size[1])
 		logo, ok := tt.Find("异环官方标志")
-		if !ok || logo.X != homeLeft || logo.Y < 28 || logo.Y > 40 || logo.W < 112 || logo.W > 124 {
-			t.Fatalf("official bitmap must anchor the upper-left, not a fake wordmark: %+v", logo)
+		if !ok || logo.X != homeLeft || logo.Y < 68 || logo.Y > 84 || logo.W < 108 || logo.W > 124 {
+			t.Fatalf("official bitmap must anchor the upper-left below the sky bar: %+v", logo)
 		}
 		if math.Abs(float64(logo.W/logo.H)-277.0/195.0) > .01 {
 			t.Fatalf("official logo must not be stretched: %+v", logo)

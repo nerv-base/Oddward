@@ -14,12 +14,14 @@ import (
 )
 
 // defaultAccent is the launch tone when no key art is loaded or the art has no
-// usable hue: a warm signal yellow, the genre's conventional "go" colour.
+// usable hue: a warm radiant amber-gold that reads crisply on dark glass.
 var defaultAccent = ui.Hex("#FFD84D")
 
-// ArtAccent borrows the dominant vivid hue of a version's key art and lifts it
-// into a launch tone that ink text reads on at 7:1. The art changes every
-// version; the launcher's colour follows instead of fighting it.
+// ArtAccent borrows the dominant vivid hue of a version's key art and tunes it
+// into a jewel-saturated launch tone. Warm/bright hues pair with ink text at
+// high contrast; deep blue/indigo/violet hues stay vibrant and saturated instead
+// of bleaching into chalky pastel, pairing cleanly with crisp white text via
+// accentForeground.
 func ArtAccent(img image.Image) (ui.Color, bool) {
 	b := img.Bounds()
 	if b.Empty() {
@@ -71,13 +73,63 @@ func ArtAccent(img image.Image) (ui.Color, bool) {
 	if hue < 0 {
 		hue += 360
 	}
-	sat := min(max(ws/wt, .74), .94)
-	for l := .66; ; l += .02 {
+	sat := min(max(ws/wt, .78), .95)
+	// Deep blue / indigo / violet hues have low perceptual luminance; forcing
+	// 7:1 against ink pushes them past L=0.78 into dusty pastel. Keep them in
+	// their luminous jewel range where pure white foreground reads crisply.
+	if hue >= 215 && hue <= 282 {
+		for l := .56; l >= .46; l -= .01 {
+			c := hslColor(hue, sat, l)
+			if contrastRatio(c, pureWhite) >= 4.6 {
+				return c, true
+			}
+		}
+		return hslColor(hue, sat, .54), true
+	}
+	for l := .62; ; l += .02 {
 		c := hslColor(hue, sat, l)
-		if contrastRatio(c, ink) >= 7 || l >= .86 {
+		if contrastRatio(c, ink) >= 7 || l >= .80 {
 			return c, true
 		}
 	}
+}
+
+// accentForeground selects crisp dark ink or pure white over an accent fill,
+// choosing whichever delivers higher perceptual contrast.
+func accentForeground(bg ui.Color) ui.Color {
+	if contrastRatio(bg, ink) >= contrastRatio(bg, pureWhite) {
+		return ink
+	}
+	return pureWhite
+}
+
+// accentReadable lifts dark-luminance accents (such as electric cobalt/indigo)
+// gently when used as foreground text or small icons over dark glass so links
+// and status numbers always meet comfortable contrast.
+func accentReadable(c ui.Color) ui.Color {
+	darkGlass := ui.Hex("#141722")
+	if contrastRatio(c, darkGlass) >= 5.2 {
+		return c
+	}
+	for t := float32(.12); t <= .60; t += .06 {
+		lifted := c.Mix(pureWhite, t)
+		if contrastRatio(lifted, darkGlass) >= 5.2 {
+			return lifted
+		}
+	}
+	return c.Mix(pureWhite, .48)
+}
+
+// accentCompanion shifts the art-derived accent along the hue wheel to create a
+// harmonious prismatic split color for optical rim dispersion and ambient
+// sub-page caustics without hardcoding any single game version's palette.
+func accentCompanion(c ui.Color) ui.Color {
+	h, s, v := hsv(float64(c.R)/255, float64(c.G)/255, float64(c.B)/255)
+	if s < .15 || v < .15 {
+		return ui.Hex("#7CE8FF")
+	}
+	shifted := math.Mod(h+46, 360)
+	return hslColor(shifted, min(max(s, .76), .94), .68)
 }
 
 // PosterAccent reads the same still LoadPoster would show, without caching or

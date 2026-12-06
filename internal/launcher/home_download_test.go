@@ -32,7 +32,7 @@ func TestHomeTransferUsesCompactDockAndTemporaryDetails(t *testing.T) {
 		tt.Move(pause.Bounds.X+pause.Bounds.W/2, pause.Bounds.Y+pause.Bounds.H/2)
 		tt.Frame()
 		popup, ok := tt.AccessByRole(ui.RoleGroup, "下载详情")
-		if !ok || popup.Bounds.W > 240 || popup.Bounds.H > 144 || popup.Bounds.Y+popup.Bounds.H >= pause.Bounds.Y || !tt.HasText("3.0 MB/s") || tt.HasText("本地复用") {
+		if !ok || popup.Bounds.W > homeTransferWidth+4 || popup.Bounds.H > 152 || popup.Bounds.Y+popup.Bounds.H >= pause.Bounds.Y || !tt.HasText("3.0 MB/s") || tt.HasText("本地复用") {
 			t.Fatalf("hover should reveal only a compact transfer summary above the dock: %+v", popup.Bounds)
 		}
 		reached := false
@@ -186,7 +186,7 @@ func TestHomeTransferSummaryShowsVerifyAndRebuildThroughput(t *testing.T) {
 		tt.Move(primary.Bounds.X+primary.Bounds.W/2, primary.Bounds.Y+primary.Bounds.H/2)
 		tt.Frame()
 		popup, ok := tt.AccessByRole(ui.RoleGroup, "下载详情")
-		if !ok || popup.Bounds.W > 240 || popup.Bounds.H > 144 || popup.Bounds.Y+popup.Bounds.H >= primary.Bounds.Y {
+		if !ok || popup.Bounds.W > homeTransferWidth+4 || popup.Bounds.H > 152 || popup.Bounds.Y+popup.Bounds.H >= primary.Bounds.Y {
 			t.Fatalf("verify hover summary out of compact bounds: ok=%v bounds=%+v primary=%+v", ok, popup.Bounds, primary.Bounds)
 		}
 		for _, want := range []string{"正在校验", "512.0 MB/s", "00:38", "14.0 / 34.0 GB", "12 / 48 文件", "取消任务"} {
@@ -213,7 +213,7 @@ func TestHomeTransferSummaryShowsVerifyAndRebuildThroughput(t *testing.T) {
 		tt.Move(primary.Bounds.X+primary.Bounds.W/2, primary.Bounds.Y+primary.Bounds.H/2)
 		tt.Frame()
 		popup, ok := tt.AccessByRole(ui.RoleGroup, "下载详情")
-		if !ok || popup.Bounds.W > 240 || popup.Bounds.H > 144 {
+		if !ok || popup.Bounds.W > homeTransferWidth+4 || popup.Bounds.H > 152 {
 			t.Fatalf("rebuild hover summary out of compact bounds: ok=%v bounds=%+v", ok, popup.Bounds)
 		}
 		for _, want := range []string{"正在重建文件", "248.0 MB/s", "00:12", "3.0 / 4.0 GB", "6 / 8 文件"} {
@@ -240,7 +240,7 @@ func TestHomeTransferSummaryShowsVerifyAndRebuildThroughput(t *testing.T) {
 		tt.Move(primary.Bounds.X+primary.Bounds.W/2, primary.Bounds.Y+primary.Bounds.H/2)
 		tt.Frame()
 		popup, ok := tt.AccessByRole(ui.RoleGroup, "下载详情")
-		if !ok || popup.Bounds.W > 240 || popup.Bounds.H > 144 {
+		if !ok || popup.Bounds.W > homeTransferWidth+4 || popup.Bounds.H > 152 {
 			t.Fatalf("commit hover summary out of compact bounds: ok=%v bounds=%+v", ok, popup.Bounds)
 		}
 		for _, want := range []string{"正在提交更新", "1.5 GB/s", "00:18", "20.0 / 48.0 GB", "14 / 31 文件"} {

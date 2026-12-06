@@ -136,12 +136,14 @@ func (s *Shell) galleryViewerOverlay(c *ui.Context) {
 				s.galleryImageStage(c, asset, bmp, loadErr)
 			}
 
-			// Floating Left / Right navigation buttons.
+			// Floating Left / Right Liquid Glass navigation orbs.
 			if idx > 0 {
-				ui.Box(c).Absolute().Left(16).TopPercent(50).Translate(0, -22).Children(func() {
+				ui.Box(c).Absolute().Left(18).TopPercent(50).Translate(0, -22).Children(func() {
 					b := ui.ButtonBase(c.Key("gallery-viewer-prev")).Label("上一项").Tooltip("上一项 (Left)").
-						Size(44, 44).Radius(22).Justify(ui.Center).Background(barBg).Border(1, ui.RGBA(255, 255, 255, .12)).TextColor(paper)
-					if b.Hovered() || b.FocusVisible() {
+						Size(44, 44).Radius(22).Justify(ui.Center).AlignItems(ui.Center).TextColor(paper).
+						Material(liquidGlass{Tint: ui.RGBA(12, 16, 28, .36), Interactive: s.motion(), Accent: s.toneText(), OpaqueFill: s.theme.Surface}).
+						Shadow(0, 12, 30, -2, ui.RGBA(0, 0, 0, .38))
+					if b.FocusVisible() {
 						b.Border(1, tone)
 					}
 					b.Children(func() { glyph(c, "\uE72B", 18) }).OnClick(func() {
@@ -150,10 +152,12 @@ func (s *Shell) galleryViewerOverlay(c *ui.Context) {
 				})
 			}
 			if idx >= 0 && idx+1 < total {
-				ui.Box(c).Absolute().Right(16).TopPercent(50).Translate(0, -22).Children(func() {
+				ui.Box(c).Absolute().Right(18).TopPercent(50).Translate(0, -22).Children(func() {
 					b := ui.ButtonBase(c.Key("gallery-viewer-next")).Label("下一项").Tooltip("下一项 (Right)").
-						Size(44, 44).Radius(22).Justify(ui.Center).Background(barBg).Border(1, ui.RGBA(255, 255, 255, .12)).TextColor(paper)
-					if b.Hovered() || b.FocusVisible() {
+						Size(44, 44).Radius(22).Justify(ui.Center).AlignItems(ui.Center).TextColor(paper).
+						Material(liquidGlass{Tint: ui.RGBA(12, 16, 28, .36), Interactive: s.motion(), Accent: s.toneText(), OpaqueFill: s.theme.Surface}).
+						Shadow(0, 12, 30, -2, ui.RGBA(0, 0, 0, .38))
+					if b.FocusVisible() {
 						b.Border(1, tone)
 					}
 					b.Children(func() { glyph(c, "\uE76C", 18) }).OnClick(func() {
@@ -162,10 +166,11 @@ func (s *Shell) galleryViewerOverlay(c *ui.Context) {
 				})
 			}
 
-			// Top bar: title, position, zoom controls (photos) or codec pill (videos), close.
-			ui.Row(c.Key("gallery-viewer-topbar")).Absolute().Left(0).Right(0).Top(0).Height(galleryViewerBarHeight).
-				Padding(0, 18).AlignItems(ui.Center).Gap(10).Background(barBg).Children(func() {
-				ui.Box(c).Absolute().Left(0).Right(0).Bottom(0).Height(1).Background(ui.RGBA(255, 255, 255, .08)).PassThrough()
+			// Floating Prismatic Liquid Glass top bar.
+			ui.Row(c.Key("gallery-viewer-topbar")).Absolute().Left(18).Right(18).Top(12).Height(galleryViewerBarHeight-6).
+				Padding(0, 16).Radius(24).AlignItems(ui.Center).Gap(10).
+				Material(liquidGlass{Tint: ui.RGBA(12, 16, 28, .44), Clarity: .30, Accent: s.toneText(), OpaqueFill: s.theme.Surface}).
+				Shadow(0, 14, 34, -2, ui.RGBA(0, 0, 0, .42)).Children(func() {
 				if asset.IsVideo() {
 					ui.Box(c).TextColor(tone).Children(func() { glyph(c, "\uE714", 16) })
 				}
@@ -207,10 +212,11 @@ func (s *Shell) galleryViewerOverlay(c *ui.Context) {
 				})
 			})
 
-			// Bottom metadata + organization + actions bar.
-			ui.Row(c.Key("gallery-viewer-footer")).Absolute().Left(0).Right(0).Bottom(0).Height(galleryViewerFootHeight).
-				Padding(0, 18).AlignItems(ui.Center).Gap(8).Background(barBg).Children(func() {
-				ui.Box(c).Absolute().Left(0).Right(0).Top(0).Height(1).Background(ui.RGBA(255, 255, 255, .08)).PassThrough()
+			// Floating Prismatic Liquid Glass bottom dock.
+			ui.Row(c.Key("gallery-viewer-footer")).Absolute().Left(18).Right(18).Bottom(12).Height(galleryViewerFootHeight-8).
+				Padding(0, 16).Radius(24).AlignItems(ui.Center).Gap(8).
+				Material(liquidGlass{Tint: ui.RGBA(12, 16, 28, .46), Clarity: .30, Accent: s.toneText(), OpaqueFill: s.theme.Surface}).
+				Shadow(0, 16, 38, -2, ui.RGBA(0, 0, 0, .44)).Children(func() {
 				ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
 					metaLine := galleryViewerMetaLine(asset, s.WishLocation)
 					ui.Text(c, metaLine).FontSize(12).TextColor(paper).SingleLine().Tooltip(metaLine)
@@ -433,14 +439,11 @@ func (s *Shell) galleryVideoStage(c *ui.Context, asset GalleryAsset, poster *ui.
 		progress = clampFloat32(float32(curDur)/float32(totalDur), 0, 1)
 	}
 
-	ctrlBg := barBg
-	if !opaque {
-		ctrlBg = ui.RGBA(16, 18, 24, .88)
-	}
 	ui.Row(c.Key("gallery-video-controls")).Absolute().
-		Left(84).Right(84).Bottom(galleryViewerFootHeight+10).Height(galleryVideoBarHeight).
-		Padding(0, 14).Gap(12).Radius(12).AlignItems(ui.Center).
-		Background(ctrlBg).Border(1, ui.RGBA(255, 255, 255, .12)).Children(func() {
+		Left(84).Right(84).Bottom(galleryViewerFootHeight+12).Height(galleryVideoBarHeight).
+		Padding(0, 16).Gap(12).Radius(galleryVideoBarHeight/2).AlignItems(ui.Center).
+		Material(liquidGlass{Tint: ui.RGBA(12, 14, 22, .64), OpaqueFill: s.theme.Surface}).
+		Shadow(0, 12, 32, 0, ui.RGBA(0, 0, 0, .42)).Children(func() {
 		playLabel := "播放视频"
 		playGlyph := "\uE768"
 		if playing {

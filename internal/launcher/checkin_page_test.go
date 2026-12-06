@@ -51,7 +51,7 @@ func TestCheckInPageUnlinkedAccountOffersNoWrite(t *testing.T) {
 		t.Fatal("the page must say what the link unlocks")
 	}
 	// An unlinked page shows guidance only; no task card can start a write.
-	if _, ok := tt.Find("签到"); ok {
+	if _, ok := tt.AccessByRole(ui.RoleButton, "签到"); ok {
 		t.Fatal("unlinked guidance must not expose a disabled sign-in button")
 	}
 	if s.Model.CheckIn.Busy[state.CheckGame] || s.Model.CheckIn.Phase[state.CheckGame] != state.CheckInUnlinked {

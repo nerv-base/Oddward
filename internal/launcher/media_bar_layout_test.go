@@ -24,8 +24,8 @@ func TestStarwardBarUsesCompactBottomCenteredIcons(t *testing.T) {
 		var first, last ui.Rect
 		for i, label := range labels {
 			r, ok := tt.Find(label)
-			if !ok || r.W != 32 || r.H != 32 || math.Abs(float64(r.Y+r.H-float32(size[1]-4))) > .02 {
-				t.Errorf("%dx%d %s must be a 32-DIP target, four DIPs from the bottom: %+v found=%v", size[0], size[1], label, r, ok)
+			if !ok || r.W != 32 || r.H != 32 || math.Abs(float64(r.Y+r.H-float32(size[1]-12))) > .5 {
+				t.Errorf("%dx%d %s must be a 32-DIP target inside the floating bottom capsule: %+v found=%v", size[0], size[1], label, r, ok)
 			}
 			if i == 0 {
 				first = r

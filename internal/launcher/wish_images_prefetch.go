@@ -39,13 +39,13 @@ func wishFirstScreenRows(width, height float32) int {
 	if width <= 0 || height <= 0 {
 		return 0
 	}
-	available := width - railWidth - bezelWidth - 2*wishInset
+	available := width - contentLeft - wishInset
 	cardHeight := wishNarrowCardH
 	if available >= 3*wishCardMinWidth+2*wishCardGap {
 		// Charge both headers the page may add above the cards, so the
 		// estimate never treats a covered row as visible.
 		top := wishCardsTop + wishImportReportHeight + wishLinkNoteHeight
-		cardHeight = height - top - wishBottomInset - 2*bezelWidth
+		cardHeight = height - top - wishBottomInset
 	}
 	stacked := 2*wishCardPaddingY + wishPoolHeaderHeight + wishPoolMetaHeight + 2*wishHairlineWidth +
 		4*wishPoolStatRowHeight + wishPoolSectionHeight + 8*wishSpaceXXS

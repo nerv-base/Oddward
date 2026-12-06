@@ -100,8 +100,8 @@ func TestUpdatePillWalksTheReleaseToARestart(t *testing.T) {
 	}
 	pill, ok := tt.Find("Oddward 新版本 v0.2.0")
 	minimize, _ := tt.Find("最小化")
-	if !ok || pill.X+pill.W > minimize.X || pill.Y != minimize.Y || pill.H != minimize.H {
-		t.Fatalf("the pill must sit left of the caption buttons on their line: %+v vs %+v", pill, minimize)
+	if !ok || pill.X+pill.W > minimize.X || !near(pill.Y+pill.H/2, minimize.Y+minimize.H/2, 1) || pill.H != captionPillHeight {
+		t.Fatalf("the pill must sit left of the caption pill vertically aligned on their line: %+v vs %+v", pill, minimize)
 	}
 	if err := tt.Click("Oddward 新版本 v0.2.0"); err != nil {
 		t.Fatal(err)

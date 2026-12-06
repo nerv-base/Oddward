@@ -7,6 +7,7 @@ import (
 	"math"
 	"strings"
 
+	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/nerv-base/Oddward/internal/launcher/state"
@@ -15,12 +16,13 @@ import (
 func (s *Shell) galleryPage(c *ui.Context) {
 	g := s.Model.Gallery
 	tone := s.tone()
+	toneText := s.toneText()
 	prefs := c.Preferences()
 	opaque := prefs.HighContrast || prefs.ReduceTransparency
 	width, height := c.Size()
-	surfaceW := max(width-railWidth-bezelWidth, 480)
-	surfaceH := max(height-2*bezelWidth, 360)
-	available := max(surfaceW-2*galleryInset, 420)
+	surfaceW := max(width, 480)
+	surfaceH := max(height, 360)
+	available := max(surfaceW-contentLeft-galleryInset, 420)
 	isCanvas := g.ViewMode == state.GalleryViewCanvas
 
 	// Handle page-level keyboard shortcuts when no modal is open and the search
@@ -69,24 +71,19 @@ func (s *Shell) galleryPage(c *ui.Context) {
 	if opaque {
 		surface.Background(s.theme.Surface)
 	} else {
-		surface.Material(frostedSurface{Tint: ui.RGBA(10, 11, 14, .64)})
+		surface.Material(frostedSurface{Tint: ui.RGBA(8, 11, 20, .58), Radius: 28})
 	}
 	surface.Children(func() {
-		if !opaque {
-			ui.Box(c).Absolute().Right(wishBloomRight).Bottom(wishBloomBottom).Size(wishBloomSize, wishBloomSize).PassThrough().RadialGradient(ui.RadialGradient{
-				Radius: wishBloomSize / 2,
-				Stops:  []ui.GradientStop{{Color: tone.Alpha(wishHighlightOpacity), At: 0}, {Color: ui.Transparent, At: 1}},
-			})
-		}
+		s.pageAura(c)
 
 		gridTop := galleryGridTop
 		if g.Notice != "" {
 			gridTop = galleryGridTopNotice
 		}
-		gridBottom := galleryBottomInset + galleryStatusBarHeight + 8
+		gridBottom := galleryBottomInset + galleryStatusBarHeight + 12
 
 		// Main body: painted BEFORE floating chrome in infinite canvas mode so
-		// works glide edge-to-edge underneath the soft top veil.
+		// works glide edge-to-edge underneath the progressive-blur header veil.
 		switch {
 		case g.Phase == state.GalleryFailed && len(s.gallery.assets) == 0:
 			s.galleryEmptyCard(c, gridTop, "无法读取相册索引", g.Error, true)
@@ -99,33 +96,35 @@ func (s *Shell) galleryPage(c *ui.Context) {
 			}
 			s.galleryEmptyCard(c, gridTop, title, body, false)
 		case isCanvas:
-			s.galleryInfiniteCanvas(c, surfaceW, surfaceH, opaque, tone)
+			s.galleryInfiniteCanvas(c, surfaceW, surfaceH, opaque, toneText)
 			if !opaque {
-				// Soft top gradient veil keeps floating header crisp over any bright screenshot.
-				ui.Box(c).Absolute().Left(0).Right(0).Top(0).Height(168).PassThrough().LinearGradient(ui.LinearGradient{
+				ui.Box(c).Absolute().Left(0).Right(0).Top(0).Height(180).PassThrough().
+					Material(glass.Blur{Radius: 10, Mask: &ui.LinearGradient{From: ui.RGB(0, 0, 0), To: ui.Transparent, Angle: 180}})
+				ui.Box(c).Absolute().Left(0).Right(0).Top(0).Height(188).PassThrough().LinearGradient(ui.LinearGradient{
 					Angle: 180,
 					Stops: []ui.GradientStop{
-						{Color: ui.RGBA(10, 11, 14, .90), At: 0},
-						{Color: ui.RGBA(10, 11, 14, .64), At: .66},
+						{Color: ui.RGBA(8, 10, 16, .84), At: 0},
+						{Color: ui.RGBA(8, 10, 16, .52), At: .68},
 						{Color: ui.Transparent, At: 1},
 					},
 				})
-				ui.Box(c).Absolute().Left(0).Right(0).Bottom(0).Height(88).PassThrough().LinearGradient(ui.LinearGradient{
+				ui.Box(c).Absolute().Left(0).Right(0).Bottom(0).Height(96).PassThrough().LinearGradient(ui.LinearGradient{
 					Angle: 0,
 					Stops: []ui.GradientStop{
-						{Color: ui.RGBA(10, 11, 14, .78), At: 0},
+						{Color: ui.RGBA(8, 10, 16, .74), At: 0},
 						{Color: ui.Transparent, At: 1},
 					},
 				})
 			}
 		default:
-			s.galleryVirtualGrid(c, available, gridTop, gridBottom, opaque, tone)
+			s.galleryVirtualGrid(c, available, gridTop, gridBottom, opaque, toneText)
 		}
 
-		// Floating top header + scope tabs.
-		ui.Column(c.Key("gallery-header")).Absolute().Left(galleryInset).Right(galleryInset).Top(galleryHeaderTop).Gap(10).Children(func() {
-			s.galleryToolbar(c, g, tone, opaque)
-			s.galleryScopeBar(c, g, tone)
+		// Floating two-tier studio header: Row 1 primary controls, Row 2 scopes + filters.
+		ui.Column(c.Key("gallery-header")).Absolute().Left(contentLeft).Right(galleryInset).Top(galleryHeaderTop).Gap(6).Children(func() {
+			s.pageKicker(c, "HETHEREAU GALLERY")
+			s.galleryToolbar(c, g, tone, toneText, opaque)
+			s.galleryScopeBar(c, g, toneText)
 			if g.Notice != "" {
 				color := muted
 				if g.NoticeWarn {
@@ -135,8 +134,8 @@ func (s *Shell) galleryPage(c *ui.Context) {
 			}
 		})
 
-		// Bottom floating corner capsules (status on left, canvas zoom/reset on right).
-		s.galleryStatusBar(c, g, tone, surfaceW, surfaceH, isCanvas && len(s.gallery.assets) > 0)
+		// Bottom floating Liquid Glass HUD capsules.
+		s.galleryStatusBar(c, g, toneText, surfaceW, surfaceH, isCanvas && len(s.gallery.assets) > 0)
 	})
 
 	if s.galleryImagesEnabled() && !s.gallery.images.active && len(s.gallery.images.wanted) > 0 {
@@ -177,22 +176,21 @@ func (s *Shell) galleryShortcutTargetID() int64 {
 }
 
 func (s *Shell) gallerySmallButton(c *ui.Context, key, label string, disabled bool) ui.Element {
-	b := s.quietButton(c, key, label, disabled).Height(galleryControlHeight).Radius(10).Padding(0, 10)
-	if prefs := c.Preferences(); prefs.HighContrast || prefs.ReduceTransparency {
-		b.Background(s.theme.Surface).Border(1, muted)
-	}
-	return b
+	return s.quietButton(c, key, label, disabled).Height(galleryControlHeight).Radius(17).Padding(0, 12)
 }
 
-func (s *Shell) galleryToolbar(c *ui.Context, g state.GalleryState, tone ui.Color, opaque bool) {
-	ui.Row(c.Key("gallery-toolbar")).FillWidth().Height(galleryToolbarHeight).AlignItems(ui.Center).Gap(6).Children(func() {
+func (s *Shell) galleryToolbar(c *ui.Context, g state.GalleryState, tone, toneText ui.Color, opaque bool) {
+	ui.Row(c.Key("gallery-toolbar")).FillWidth().Height(galleryToolbarHeight).AlignItems(ui.Center).Gap(8).Children(func() {
 		ui.Row(c).AlignItems(ui.Center).Gap(10).Grow(1).MinWidth(0).Children(func() {
-			ui.Text(c, "海特洛相册").FontSize(24).FontWeight(700).SingleLine()
+			ui.Text(c, "海特洛相册").FontSize(26).FontWeight(700).SingleLine()
 			countText := fmt.Sprintf("%d 项", g.TotalCount)
 			if g.FilteredCount != g.TotalCount {
 				countText = fmt.Sprintf("%d / %d", g.FilteredCount, g.TotalCount)
 			}
-			mono(c, countText, 12).TextColor(muted)
+			ui.Row(c).Height(22).Padding(0, 9).Radius(11).AlignItems(ui.Center).
+				Background(ui.RGBA(255, 255, 255, .08)).Border(1, ui.RGBA(255, 255, 255, .10)).Children(func() {
+				mono(c, countText, 11).TextColor(paper.Alpha(.84))
+			})
 		})
 
 		if g.SelectMode {
@@ -212,7 +210,7 @@ func (s *Shell) galleryToolbar(c *ui.Context, g state.GalleryState, tone ui.Colo
 				}
 			}
 
-			ui.Text(c, fmt.Sprintf("已选 %d", g.SelectedCnt)).FontSize(13).FontWeight(600).TextColor(tone).SingleLine()
+			ui.Text(c, fmt.Sprintf("已选 %d", g.SelectedCnt)).FontSize(13).FontWeight(600).TextColor(toneText).SingleLine()
 			s.gallerySmallButton(c, "gallery-select-all", "全选", g.FilteredCount == 0).OnClick(func() {
 				s.Dispatch(state.Event{Kind: state.GallerySelectAll})
 			})
@@ -244,7 +242,7 @@ func (s *Shell) galleryToolbar(c *ui.Context, g state.GalleryState, tone ui.Colo
 				s.Dispatch(state.Event{Kind: state.GalleryArchiveSelected})
 			})
 			s.accentButton(c, "gallery-batch-export", fmt.Sprintf("导出 (%d)", g.SelectedCnt)).
-				Height(galleryControlHeight).Radius(10).Padding(0, 12).Disabled(g.Busy || g.SelectedCnt == 0).
+				Height(galleryControlHeight).Radius(17).Padding(0, 14).Disabled(g.Busy || g.SelectedCnt == 0).
 				OnClick(func() { s.Dispatch(state.Event{Kind: state.GalleryExportSelected}) })
 			s.gallerySmallButton(c, "gallery-batch-del-archive", "删除归档", g.Busy || !hasArch).OnClick(func() {
 				s.Dispatch(state.Event{Kind: state.GalleryRequestBatchDeleteArchive})
@@ -255,17 +253,17 @@ func (s *Shell) galleryToolbar(c *ui.Context, g state.GalleryState, tone ui.Colo
 			return
 		}
 
-		// Recessed translucent search field.
-		searchBg := ui.RGBA(12, 14, 19, .58)
+		// Sleek pill search field.
+		searchBg := ui.RGBA(12, 14, 22, .56)
 		if opaque {
 			searchBg = s.theme.Surface
 		}
-		searchBorder := hairline
+		searchBorder := ui.RGBA(255, 255, 255, .13)
 		if s.gallery.searchFocused {
-			searchBorder = tone.Alpha(.65)
+			searchBorder = toneText.Alpha(.72)
 		}
 		ui.Row(c.Key("gallery-search-box")).Width(gallerySearchWidth).Height(galleryControlHeight).
-			Padding(0, 8).Radius(10).AlignItems(ui.Center).Gap(5).
+			Padding(0, 10).Radius(17).AlignItems(ui.Center).Gap(6).
 			Background(searchBg).Border(1, searchBorder).Children(func() {
 			ui.Box(c).TextColor(muted).Children(func() { glyph(c, "\uE721", 13) })
 			inp := ui.TextInput(c.Key("gallery-search-input"), &s.gallery.searchInput).
@@ -283,7 +281,7 @@ func (s *Shell) galleryToolbar(c *ui.Context, g state.GalleryState, tone ui.Colo
 				clr := ui.ButtonBase(c.Key("gallery-search-clear")).Label("清除搜索").
 					Size(20, 20).Radius(10).Justify(ui.Center).TextColor(muted)
 				if clr.Hovered() {
-					clr.Background(ui.RGBA(255, 255, 255, .10)).TextColor(paper)
+					clr.Background(ui.RGBA(255, 255, 255, .12)).TextColor(paper)
 				}
 				clr.Children(func() { glyph(c, "\uE8BB", 10) }).OnClick(func() {
 					s.gallery.searchInput = ""
@@ -292,96 +290,7 @@ func (s *Shell) galleryToolbar(c *ui.Context, g state.GalleryState, tone ui.Colo
 			}
 		})
 
-		// Album filter / management menu.
-		albumLabel := "相册 ▾"
-		if g.AlbumID > 0 {
-			if name := s.galleryAlbumName(g.AlbumID); name != "" {
-				albumLabel = truncateRunes(name, 5) + " ▾"
-			}
-		}
-		s.gallerySmallButton(c, "gallery-album-filter", albumLabel, false).Label("相册筛选").Menu(func(m *ui.Menu) {
-			if m.Item("全部相册").Radio(g.AlbumID == 0).Chosen() {
-				s.Dispatch(state.Event{Kind: state.GallerySetAlbum, Gallery: state.GalleryPayload{AlbumID: 0}})
-			}
-			for _, al := range s.gallery.albums {
-				al := al
-				if m.Item(fmt.Sprintf("%s (%d)", al.Name, al.Count)).Radio(g.AlbumID == al.ID).Chosen() {
-					s.Dispatch(state.Event{Kind: state.GallerySetAlbum, Gallery: state.GalleryPayload{AlbumID: al.ID}})
-				}
-			}
-			m.Separator()
-			if m.Item("管理 / 新建相册…").Chosen() {
-				s.Dispatch(state.Event{Kind: state.GalleryOpenAlbumModal})
-			}
-		})
-
-		// Tag filter menu.
-		tagLabel := "标签 ▾"
-		if g.Tag != "" {
-			tagLabel = "#" + truncateRunes(g.Tag, 4) + " ▾"
-		}
-		s.gallerySmallButton(c, "gallery-tag-filter", tagLabel, false).Label("标签筛选").Menu(func(m *ui.Menu) {
-			if m.Item("全部标签").Radio(g.Tag == "").Chosen() {
-				s.Dispatch(state.Event{Kind: state.GallerySetTag, Gallery: state.GalleryPayload{Tag: ""}})
-			}
-			if len(s.gallery.tags) == 0 {
-				m.Item("暂无已创建标签").Disabled(true)
-			}
-			for _, t := range s.gallery.tags {
-				t := t
-				if m.Item(fmt.Sprintf("#%s (%d)", t.Name, t.Count)).Radio(strings.EqualFold(g.Tag, t.Name)).Chosen() {
-					s.Dispatch(state.Event{Kind: state.GallerySetTag, Gallery: state.GalleryPayload{Tag: t.Name}})
-				}
-			}
-		})
-
-		// UID filter menu.
-		uidLabel := "UID ▾"
-		switch g.UID {
-		case "":
-		case state.GalleryUIDUnknown:
-			uidLabel = "未知 ▾"
-		default:
-			uidLabel = shortUID(g.UID) + " ▾"
-		}
-		s.gallerySmallButton(c, "gallery-uid-filter", uidLabel, false).Label("UID 筛选").Menu(func(m *ui.Menu) {
-			if m.Item("全部 UID").Radio(g.UID == "").Chosen() {
-				s.Dispatch(state.Event{Kind: state.GallerySetUID, Gallery: state.GalleryPayload{UID: ""}})
-			}
-			for _, u := range s.gallery.uids {
-				u := u
-				if m.Item("UID " + u).Radio(g.UID == u).Chosen() {
-					s.Dispatch(state.Event{Kind: state.GallerySetUID, Gallery: state.GalleryPayload{UID: u}})
-				}
-			}
-			if s.gallery.hasUnknownUID {
-				if m.Item("未知归属（已保存 / 自定义）").Radio(g.UID == state.GalleryUIDUnknown).Chosen() {
-					s.Dispatch(state.Event{Kind: state.GallerySetUID, Gallery: state.GalleryPayload{UID: state.GalleryUIDUnknown}})
-				}
-			}
-		})
-
-		// Sort menu.
-		sortLabel := "最新 ▾"
-		switch g.Sort {
-		case state.GallerySortOldest:
-			sortLabel = "最早 ▾"
-		case state.GallerySortLargest:
-			sortLabel = "最大 ▾"
-		}
-		s.gallerySmallButton(c, "gallery-sort", sortLabel, false).Label("排序方式").Menu(func(m *ui.Menu) {
-			if m.Item("按时间从新到旧").Radio(g.Sort == state.GallerySortNewest).Chosen() {
-				s.Dispatch(state.Event{Kind: state.GallerySetSort, Gallery: state.GalleryPayload{Sort: state.GallerySortNewest}})
-			}
-			if m.Item("按时间从旧到新").Radio(g.Sort == state.GallerySortOldest).Chosen() {
-				s.Dispatch(state.Event{Kind: state.GallerySetSort, Gallery: state.GalleryPayload{Sort: state.GallerySortOldest}})
-			}
-			if m.Item("按文件大小降序").Radio(g.Sort == state.GallerySortLargest).Chosen() {
-				s.Dispatch(state.Event{Kind: state.GallerySetSort, Gallery: state.GalleryPayload{Sort: state.GallerySortLargest}})
-			}
-		})
-
-		// View mode toggle: Bravais infinite gallery wall <-> Date-grouped timeline list.
+		// View mode toggle: Infinite gallery <-> Date timeline.
 		toggleLabel := "日期列表"
 		toggleIcon := "\uE8FD"
 		nextMode := state.GalleryViewTimeline
@@ -391,10 +300,10 @@ func (s *Shell) galleryToolbar(c *ui.Context, g state.GalleryState, tone ui.Colo
 			nextMode = state.GalleryViewCanvas
 		}
 		viewBtn := ui.ButtonBase(c.Key("gallery-view-mode")).Label(toggleLabel).Tooltip("切换到"+toggleLabel).
-			Height(galleryControlHeight).Padding(0, 10).Radius(10).Gap(5).Justify(ui.Center).
-			Border(1, hairline).Background(ui.RGBA(255, 255, 255, .05)).TextColor(paper)
+			Height(galleryControlHeight).Padding(0, 12).Radius(17).Gap(6).Justify(ui.Center).AlignItems(ui.Center).
+			Border(1, ui.RGBA(255, 255, 255, .13)).Background(ui.RGBA(255, 255, 255, .07)).TextColor(paper)
 		if viewBtn.Hovered() || viewBtn.FocusVisible() {
-			viewBtn.Background(ui.RGBA(255, 255, 255, .10)).Border(1, tone.Alpha(.55))
+			viewBtn.Background(ui.RGBA(255, 255, 255, .13)).Border(1, toneText.Alpha(.65))
 		}
 		viewBtn.Children(func() {
 			glyph(c, toggleIcon, 13)
@@ -421,7 +330,7 @@ func (s *Shell) galleryToolbar(c *ui.Context, g state.GalleryState, tone ui.Colo
 	})
 }
 
-func (s *Shell) galleryScopeBar(c *ui.Context, g state.GalleryState, tone ui.Color) {
+func (s *Shell) galleryScopeBar(c *ui.Context, g state.GalleryState, toneText ui.Color) {
 	tabs := []struct {
 		key   string
 		label string
@@ -435,53 +344,152 @@ func (s *Shell) galleryScopeBar(c *ui.Context, g state.GalleryState, tone ui.Col
 		{"gallery-tab-exported", "已保存", g.ExportedCount, state.GalleryScopeExported},
 		{"gallery-tab-archived", "已归档", g.ArchivedCount, state.GalleryScopeArchived},
 	}
-	ui.Row(c.Key("gallery-scope-tabs")).FillWidth().Height(galleryTabsHeight).AlignItems(ui.Center).Gap(4).
+	ui.Row(c.Key("gallery-scope-tabs")).FillWidth().Height(galleryTabsHeight).AlignItems(ui.Center).Gap(8).
 		Role(ui.RoleTabList).Label("相册分类筛选").Children(func() {
-		for _, tab := range tabs {
-			tab := tab
-			selected := g.Scope == tab.scope
-			title := fmt.Sprintf("%s %d", tab.label, tab.count)
-			b := ui.ButtonBase(c.Key(tab.key)).Label(tab.label).Role(ui.RoleTab).Selected(selected).
-				Height(galleryTabsHeight).Padding(0, 10).Radius(8).Justify(ui.Center).
-				Background(ui.Transparent).TextColor(muted)
-			if selected {
-				b.TextColor(paper)
-			} else if b.Hovered() || b.FocusVisible() {
-				b.TextColor(paper).Background(ui.RGBA(255, 255, 255, .06))
-			}
-			b.Children(func() {
-				ui.Text(c, title).FontSize(13).FontWeight(600).SingleLine()
+		// Left segmented Prismatic Liquid Glass capsule for scope tabs.
+		ui.Row(c).Height(32).Padding(2).Gap(2).Radius(16).AlignItems(ui.Center).
+			Material(liquidGlass{Tint: ui.RGBA(12, 16, 28, .32), Clarity: .28, Accent: toneText, OpaqueFill: s.theme.Surface}).
+			Shadow(0, 8, 22, -2, ui.RGBA(0, 0, 0, .28)).Children(func() {
+			for _, tab := range tabs {
+				tab := tab
+				selected := g.Scope == tab.scope
+				title := fmt.Sprintf("%s %d", tab.label, tab.count)
+				b := ui.ButtonBase(c.Key(tab.key)).Label(tab.label).Role(ui.RoleTab).Selected(selected).
+					Height(28).Padding(0, 10).Radius(14).Justify(ui.Center).AlignItems(ui.Center).
+					Background(ui.Transparent).TextColor(muted)
 				if selected {
-					ui.Box(c).Absolute().Left(10).Right(10).Bottom(2).Height(2).Radius(1).Background(tone)
+					b.TextColor(paper).Background(ui.RGBA(255, 255, 255, .15))
+				} else if b.Hovered() || b.FocusVisible() {
+					b.TextColor(paper).Background(ui.RGBA(255, 255, 255, .07))
 				}
-			}).OnClick(func() {
-				s.Dispatch(state.Event{Kind: state.GallerySetScope, Gallery: state.GalleryPayload{Scope: tab.scope}})
-			})
-		}
+				b.Children(func() {
+					ui.Text(c, title).FontSize(12).FontWeight(600).SingleLine()
+				}).OnClick(func() {
+					s.Dispatch(state.Event{Kind: state.GallerySetScope, Gallery: state.GalleryPayload{Scope: tab.scope}})
+				})
+			}
+		})
 
 		ui.Box(c).Grow(1)
 
-		// Active removable filter chips for album, tag or UID.
-		hasChip := false
+		// Quiet secondary filter pills live cleanly on Row 2 instead of crowding Row 1.
+		filterPill := func(key, label, accLabel string) ui.Element {
+			b := ui.ButtonBase(c.Key(key)).Label(accLabel).Height(28).Padding(0, 10).Radius(14).
+				Justify(ui.Center).AlignItems(ui.Center).TextColor(paper.Alpha(.86)).
+				Background(ui.RGBA(255, 255, 255, .06)).Border(1, ui.RGBA(255, 255, 255, .10))
+			if b.Hovered() || b.FocusVisible() {
+				b.Background(ui.RGBA(255, 255, 255, .12)).Border(1, toneText.Alpha(.60)).TextColor(paper)
+			}
+			b.Children(func() { ui.Text(c, label).FontSize(12).FontWeight(500).SingleLine() })
+			return b
+		}
+
+		if !g.SelectMode {
+			albumLabel := "相册 ▾"
+			if g.AlbumID > 0 {
+				if name := s.galleryAlbumName(g.AlbumID); name != "" {
+					albumLabel = truncateRunes(name, 5) + " ▾"
+				}
+			}
+			filterPill("gallery-album-filter", albumLabel, "相册筛选").Menu(func(m *ui.Menu) {
+				if m.Item("全部相册").Radio(g.AlbumID == 0).Chosen() {
+					s.Dispatch(state.Event{Kind: state.GallerySetAlbum, Gallery: state.GalleryPayload{AlbumID: 0}})
+				}
+				for _, al := range s.gallery.albums {
+					al := al
+					if m.Item(fmt.Sprintf("%s (%d)", al.Name, al.Count)).Radio(g.AlbumID == al.ID).Chosen() {
+						s.Dispatch(state.Event{Kind: state.GallerySetAlbum, Gallery: state.GalleryPayload{AlbumID: al.ID}})
+					}
+				}
+				m.Separator()
+				if m.Item("管理 / 新建相册…").Chosen() {
+					s.Dispatch(state.Event{Kind: state.GalleryOpenAlbumModal})
+				}
+			})
+
+			tagLabel := "标签 ▾"
+			if g.Tag != "" {
+				tagLabel = "#" + truncateRunes(g.Tag, 4) + " ▾"
+			}
+			filterPill("gallery-tag-filter", tagLabel, "标签筛选").Menu(func(m *ui.Menu) {
+				if m.Item("全部标签").Radio(g.Tag == "").Chosen() {
+					s.Dispatch(state.Event{Kind: state.GallerySetTag, Gallery: state.GalleryPayload{Tag: ""}})
+				}
+				if len(s.gallery.tags) == 0 {
+					m.Item("暂无已创建标签").Disabled(true)
+				}
+				for _, t := range s.gallery.tags {
+					t := t
+					if m.Item(fmt.Sprintf("#%s (%d)", t.Name, t.Count)).Radio(strings.EqualFold(g.Tag, t.Name)).Chosen() {
+						s.Dispatch(state.Event{Kind: state.GallerySetTag, Gallery: state.GalleryPayload{Tag: t.Name}})
+					}
+				}
+			})
+
+			uidLabel := "UID ▾"
+			switch g.UID {
+			case "":
+			case state.GalleryUIDUnknown:
+				uidLabel = "未知 ▾"
+			default:
+				uidLabel = shortUID(g.UID) + " ▾"
+			}
+			filterPill("gallery-uid-filter", uidLabel, "UID 筛选").Menu(func(m *ui.Menu) {
+				if m.Item("全部 UID").Radio(g.UID == "").Chosen() {
+					s.Dispatch(state.Event{Kind: state.GallerySetUID, Gallery: state.GalleryPayload{UID: ""}})
+				}
+				for _, u := range s.gallery.uids {
+					u := u
+					if m.Item("UID " + u).Radio(g.UID == u).Chosen() {
+						s.Dispatch(state.Event{Kind: state.GallerySetUID, Gallery: state.GalleryPayload{UID: u}})
+					}
+				}
+				if s.gallery.hasUnknownUID {
+					if m.Item("未知归属（已保存 / 自定义）").Radio(g.UID == state.GalleryUIDUnknown).Chosen() {
+						s.Dispatch(state.Event{Kind: state.GallerySetUID, Gallery: state.GalleryPayload{UID: state.GalleryUIDUnknown}})
+					}
+				}
+			})
+
+			sortLabel := "最新 ▾"
+			switch g.Sort {
+			case state.GallerySortOldest:
+				sortLabel = "最早 ▾"
+			case state.GallerySortLargest:
+				sortLabel = "最大 ▾"
+			}
+			filterPill("gallery-sort", sortLabel, "排序方式").Menu(func(m *ui.Menu) {
+				if m.Item("按时间从新到旧").Radio(g.Sort == state.GallerySortNewest).Chosen() {
+					s.Dispatch(state.Event{Kind: state.GallerySetSort, Gallery: state.GalleryPayload{Sort: state.GallerySortNewest}})
+				}
+				if m.Item("按时间从旧到新").Radio(g.Sort == state.GallerySortOldest).Chosen() {
+					s.Dispatch(state.Event{Kind: state.GallerySetSort, Gallery: state.GalleryPayload{Sort: state.GallerySortOldest}})
+				}
+				if m.Item("按文件大小降序").Radio(g.Sort == state.GallerySortLargest).Chosen() {
+					s.Dispatch(state.Event{Kind: state.GallerySetSort, Gallery: state.GalleryPayload{Sort: state.GallerySortLargest}})
+				}
+			})
+		}
+
+		// Active removable filter chips.
 		chip := func(key, text string, onClear func()) {
-			hasChip = true
 			b := ui.ButtonBase(c.Key(key)).Label("清除筛选 "+text).
 				Height(24).Padding(0, 8).Radius(12).Gap(4).Justify(ui.Center).
-				Background(tone.Alpha(.16)).TextColor(paper)
+				Background(toneText.Alpha(.18)).TextColor(paper)
 			b.Children(func() {
 				ui.Text(c, text).FontSize(11).FontWeight(600).SingleLine()
-				ui.Text(c, "×").FontSize(12).TextColor(tone)
+				ui.Text(c, "×").FontSize(12).TextColor(toneText)
 			}).OnClick(onClear)
 		}
 		if g.AlbumID > 0 {
 			if name := s.galleryAlbumName(g.AlbumID); name != "" {
-				chip("gallery-chip-album", "相册:"+truncateRunes(name, 8), func() {
+				chip("gallery-chip-album", "相册:"+truncateRunes(name, 6), func() {
 					s.Dispatch(state.Event{Kind: state.GallerySetAlbum, Gallery: state.GalleryPayload{AlbumID: 0}})
 				})
 			}
 		}
 		if g.Tag != "" {
-			chip("gallery-chip-tag", "#"+truncateRunes(g.Tag, 8), func() {
+			chip("gallery-chip-tag", "#"+truncateRunes(g.Tag, 6), func() {
 				s.Dispatch(state.Event{Kind: state.GallerySetTag, Gallery: state.GalleryPayload{Tag: ""}})
 			})
 		}
@@ -494,16 +502,6 @@ func (s *Shell) galleryScopeBar(c *ui.Context, g state.GalleryState, tone ui.Col
 				s.Dispatch(state.Event{Kind: state.GallerySetUID, Gallery: state.GalleryPayload{UID: ""}})
 			})
 		}
-		if !hasChip {
-			if g.AutoArchive {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Box(c).Size(6, 6).Radius(3).Background(tone)
-					ui.Text(c, "自动归档已开启").FontSize(12).TextColor(muted).SingleLine()
-				})
-			} else {
-				ui.Text(c, "自动归档未开启").FontSize(12).TextColor(muted).SingleLine()
-			}
-		}
 	})
 }
 
@@ -514,9 +512,9 @@ func (s *Shell) galleryEmptyCard(c *ui.Context, top float32, title, body string,
 	g := s.Model.Gallery
 	hasFilters := g.Scope != state.GalleryScopeAll || g.AlbumID > 0 || g.Tag != "" || g.UID != "" || g.Search != ""
 
-	ui.Column(c.Key("gallery-empty")).Absolute().Left(galleryInset).Right(galleryInset).Top(top).
-		Padding(wishEmptyPadding).Gap(16).Radius(wishCardRadius).Border(1, hairline).
-		Material(frostedSurface{Tint: ui.RGBA(12, 14, 18, .28)}).Children(func() {
+	ui.Column(c.Key("gallery-empty")).Absolute().Left(contentLeft).Right(galleryInset).Top(top).
+		Padding(wishEmptyPadding).Gap(16).Radius(wishCardRadius).Clip().
+		Material(crystallineSurface{}).Shadow(0, 12, 32, 0, ui.RGBA(0, 0, 0, .22)).Children(func() {
 		ui.Text(c, title).FontSize(22).FontWeight(600)
 		ui.Text(c, body).FontSize(14).TextColor(muted).LineHeight(1.6)
 		ui.Row(c).Gap(10).Children(func() {
@@ -589,16 +587,16 @@ func (s *Shell) galleryVirtualGrid(c *ui.Context, available, top, bottom float32
 		row := rows[rowIdx]
 		if row.kind == galleryRowHeader {
 			hdr := ui.Row(c.Key(fmt.Sprintf("gallery-date-%d-%s", rowIdx, row.date))).FillWidth().Height(galleryDateHeaderHeight).
-				Padding(0, 4).AlignItems(ui.Center).Gap(8)
+				Padding(0, 12).Radius(10).AlignItems(ui.Center).Gap(8)
 			if opaque {
 				hdr.Background(s.theme.Surface)
 			} else {
-				hdr.Background(ui.RGBA(14, 15, 20, .86))
+				hdr.Background(ui.RGBA(14, 17, 26, .46))
 			}
 			hdr.Children(func() {
 				ui.Text(c, row.date).FontSize(14).FontWeight(600).TextColor(paper).SingleLine()
 				mono(c, fmt.Sprintf("%d 项", row.count), 12).TextColor(muted)
-				ui.Box(c).Grow(1).Height(1).Background(hairline)
+				ui.Box(c).Grow(1).Height(1).Background(ui.RGBA(255, 255, 255, .10))
 			})
 			return
 		}
@@ -612,7 +610,7 @@ func (s *Shell) galleryVirtualGrid(c *ui.Context, available, top, bottom float32
 				}
 			}
 		})
-	}).Absolute().Left(galleryInset).Right(galleryInset).Top(top).Bottom(bottom).Scrollbars(true).Label("摄影作品网格").AutoFocus()
+	}).Absolute().Left(contentLeft).Right(galleryInset).Top(top).Bottom(bottom).Scrollbars(true).Label("摄影作品网格").AutoFocus()
 
 	first, last := ls.Visible()
 	if first >= 0 && last >= first && len(rows) > 0 {
@@ -801,21 +799,21 @@ func (s *Shell) galleryStatusBar(c *ui.Context, g state.GalleryState, tone ui.Co
 		summary += fmt.Sprintf(" · 损坏 %d", g.InvalidCount)
 	}
 
-	pillBg := ui.RGBA(12, 14, 18, .72)
-	ui.Row(c.Key("gallery-status-bar")).Absolute().Left(galleryInset).Right(galleryInset).Bottom(galleryBottomInset).
+	ui.Row(c.Key("gallery-status-bar")).Absolute().Left(contentLeft).Right(galleryInset).Bottom(galleryBottomInset).
 		Height(galleryStatusBarHeight).AlignItems(ui.Center).Gap(10).Children(func() {
-		// Left translucent status capsule.
-		ui.Row(c).Height(galleryStatusBarHeight).Padding(0, 12).Radius(16).AlignItems(ui.Center).Gap(8).
-			Background(pillBg).Border(1, ui.RGBA(255, 255, 255, .08)).Children(func() {
-			ui.Box(c).Size(6, 6).Radius(3).Background(dot)
-			ui.Text(c, statusText).FontSize(12).TextColor(paper).SingleLine()
+		// Left Prismatic Liquid Glass status capsule.
+		ui.Row(c).Height(galleryStatusBarHeight).Padding(0, 14).Radius(galleryStatusBarHeight/2).AlignItems(ui.Center).Gap(8).
+			Material(liquidGlass{Tint: ui.RGBA(12, 16, 28, .34), Clarity: .28, Accent: tone, OpaqueFill: s.theme.Surface}).
+			Shadow(0, 12, 30, -2, ui.RGBA(0, 0, 0, .34)).Children(func() {
+			ui.Box(c).Size(6.5, 6.5).Radius(3.25).Background(dot).Shadow(0, 0, 8, 0, dot.Alpha(.80))
+			ui.Text(c, statusText).FontSize(12).FontWeight(500).TextColor(paper).SingleLine()
 			ui.Text(c, "·").FontSize(12).TextColor(muted)
 			ui.Text(c, summary).FontSize(12).TextColor(muted).SingleLine().Tooltip(summary)
 			if s.OpenFolder != nil && (g.EffectiveArchive != "" || len(s.gallery.sources) > 0) {
 				folderBtn := ui.ButtonBase(c.Key("gallery-open-folder")).Label("打开文件夹").Tooltip("打开归档目录").
-					Height(22).Padding(0, 6).Radius(6).Gap(4).Justify(ui.Center).TextColor(muted)
+					Height(22).Padding(0, 6).Radius(11).Gap(4).Justify(ui.Center).TextColor(muted)
 				if folderBtn.Hovered() || folderBtn.FocusVisible() {
-					folderBtn.Background(ui.RGBA(255, 255, 255, .08)).TextColor(paper)
+					folderBtn.Background(ui.RGBA(255, 255, 255, .12)).TextColor(paper)
 				}
 				folderBtn.Children(func() {
 					glyph(c, "\uE8B7", 12)
@@ -831,18 +829,19 @@ func (s *Shell) galleryStatusBar(c *ui.Context, g state.GalleryState, tone ui.Co
 
 		ui.Box(c).Grow(1)
 
-		// Right floating canvas controls (zoom & recenter) or timeline shortcut hint.
+		// Right floating Liquid Glass canvas HUD or timeline shortcut pill.
 		if showCanvasControls {
 			quilt := s.gallery.canvas.ensureQuilt(s.gallery.assets, s.gallery.rowsRev)
 			zoomPct := int(math.Round(float64(max(s.gallery.canvas.zoom, 0.1) * 100)))
-			ui.Row(c.Key("gallery-canvas-hud")).Height(galleryStatusBarHeight).Padding(0, 6).Radius(16).AlignItems(ui.Center).Gap(2).
-				Background(pillBg).Border(1, ui.RGBA(255, 255, 255, .08)).Children(func() {
+			ui.Row(c.Key("gallery-canvas-hud")).Height(galleryStatusBarHeight).Padding(0, 8).Radius(galleryStatusBarHeight/2).AlignItems(ui.Center).Gap(2).
+				Material(liquidGlass{Tint: ui.RGBA(12, 16, 28, .34), Clarity: .28, Accent: tone, OpaqueFill: s.theme.Surface}).
+				Shadow(0, 12, 30, -2, ui.RGBA(0, 0, 0, .34)).Children(func() {
 				ui.Text(c, "左键拖拽 · Ctrl+滚轮缩放").FontSize(11).TextColor(muted).Padding(0, 8, 0, 6).SingleLine()
 				zoomBtn := func(key, label, text string, onClick func()) {
 					b := ui.ButtonBase(c.Key(key)).Label(label).Tooltip(label).
 						Height(24).Padding(0, 7).Radius(12).Justify(ui.Center).TextColor(paper)
 					if b.Hovered() || b.FocusVisible() {
-						b.Background(ui.RGBA(255, 255, 255, .10))
+						b.Background(ui.RGBA(255, 255, 255, .12))
 					}
 					b.Children(func() { mono(c, text, 11) }).OnClick(onClick)
 				}
@@ -852,7 +851,7 @@ func (s *Shell) galleryStatusBar(c *ui.Context, g state.GalleryState, tone ui.Co
 				resetBtn := ui.ButtonBase(c.Key("gallery-canvas-reset")).Label("重置画廊视角").Tooltip("重置视角与缩放 (0)").
 					Height(24).Padding(0, 8).Radius(12).Gap(5).Justify(ui.Center).TextColor(paper)
 				if resetBtn.Hovered() || resetBtn.FocusVisible() {
-					resetBtn.Background(ui.RGBA(255, 255, 255, .10))
+					resetBtn.Background(ui.RGBA(255, 255, 255, .12))
 				}
 				resetBtn.Children(func() {
 					ui.Box(c).TextColor(muted).Children(func() { glyph(c, "\uE72A", 11) })
@@ -865,8 +864,9 @@ func (s *Shell) galleryStatusBar(c *ui.Context, g state.GalleryState, tone ui.Co
 				})
 			})
 		} else {
-			ui.Row(c).Height(galleryStatusBarHeight).Padding(0, 12).Radius(16).AlignItems(ui.Center).
-				Background(pillBg).Border(1, ui.RGBA(255, 255, 255, .08)).Children(func() {
+			ui.Row(c).Height(galleryStatusBarHeight).Padding(0, 14).Radius(galleryStatusBarHeight/2).AlignItems(ui.Center).
+				Material(liquidGlass{Tint: ui.RGBA(12, 16, 28, .34), Clarity: .28, Accent: tone, OpaqueFill: s.theme.Surface}).
+				Shadow(0, 12, 30, -2, ui.RGBA(0, 0, 0, .34)).Children(func() {
 				ui.Text(c, "Space 预览 · Ctrl+A 全选 · Ctrl+S 导出").FontSize(11).TextColor(muted).SingleLine()
 			})
 		}

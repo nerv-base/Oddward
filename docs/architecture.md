@@ -51,7 +51,7 @@ cmd/launcher
 
 输入经 `Shell.Dispatch` 进入 reducer，产生新模型和副作用。后台工作携带 context 与任务 token，将结果写入有界 channel；下一帧在 UI 线程再次分派事件。过期结果由 reducer 丢弃，后台不直接修改界面。
 
-颜色和尺寸集中在 `internal/launcher/view.go`，强调色使用 `s.tone()`。共享控件放在 `controls.go`。素材以 contain 方式呈现，不假设宽高比；无障碍标签、高对比度及减少动态效果应覆盖每个可交互页面。主页体力卡内嵌官方「本性像素」「都市活力」图标，版权与来源见 `THIRD_PARTY_NOTICES.md`。
+颜色和尺寸集中在 `internal/launcher/view.go`，光学材质分层集中在 `internal/launcher/frost.go`（MyGo 原生 `glass.Glass` 棱镜液态玻璃浮岛与弹窗、弯月面光带与色散高光边、吹制宝石质感启动主按钮、`glass.Blur` 全出血大气模糊幕层、带顶部光学辉光的晶体卡片，以及环形轨道与分段计量表；减少透明度与高对比度下统一回退不透明表面）。窗口采用无左侧竖栏的全出血宽屏影院架构：顶部为天际三联悬浮岛（左上 Oddward 轨道徽标、居中图标+文字导航浮岛、右上「设置+窗口控制」胶囊），主页右下将实时体力胶囊、账号切换与启动核心聚合为一座启动控制台，左下为可折叠轻盈公告浮卡；子页采用全宽 Bento 布局（抽卡页含三池总览带、签到页为左通行证+右任务卡零滚动双栏、数据页为非对称双栏、相册为 100% 边到边无限画布、设置页居中双栏）。强调色使用 `s.tone()`，自动派生前景字 `s.onTone()`、深色玻璃高可读强调字 `s.toneText()` 及色散伴色 `accentCompanion()`。共享控件放在 `controls.go`。素材以 contain 方式呈现，不假设宽高比；无障碍标签、高对比度及减少动态效果应覆盖每个可交互页面。主页体力胶囊与便签内嵌官方「本性像素」「都市活力」图标，版权与来源见 `THIRD_PARTY_NOTICES.md`。
 
 应用图标统一来自 `internal/branding`：主窗口与内置 MyGo 登录助手通过 MyGo `SetIcon` 设置任务栏图标，导航栏与登录卡片使用单色 SVG（`symbol.svg`）。两个 Go 入口链接已提交的 Windows/amd64 COFF 图标资源，安装器直接使用同一 ICO；修改 ICO 后用 `scripts/update-icons.ps1` 再生成 COFF。
 

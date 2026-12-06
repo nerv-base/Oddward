@@ -124,23 +124,18 @@ func TestNativeSpineCellsKeepAccessibleTargets(t *testing.T) {
 		t.Cleanup(s.Dispose)
 		tt := ui.NewTester(s.View, size[0], size[1])
 
-		for _, label := range []string{"游戏主页", "抽卡分析", "每日签到", "游戏数据", "相册", "启动器设置"} {
+		for _, label := range []string{"游戏主页", "抽卡分析", "每日签到", "游戏数据", "相册"} {
 			a, ok := tt.AccessByRole(ui.RoleButton, label)
-			if !ok || a.Bounds.X != (railWidth-tileSize)/2 || a.Bounds.W != tileSize || a.Bounds.H != tileSize || !a.Focusable {
-				t.Fatalf("rail must retain a centered tile target: %s %+v", label, a)
+			if !ok || a.Bounds.H != skyNavTabH || a.Bounds.W < 58 || !a.Focusable {
+				t.Fatalf("top sky nav island must retain accessible icon+label targets: %s %+v", label, a)
 			}
 			if a.Description != label {
-				t.Fatalf("icon %s lost its tooltip: %+v", label, a)
+				t.Fatalf("nav tab %s lost its tooltip: %+v", label, a)
 			}
 		}
-		settings, _ := tt.AccessByRole(ui.RoleButton, "启动器设置")
-		if settings.Bounds.Y+settings.Bounds.H < float32(size[1])-24 {
-			t.Fatal("settings must anchor at the full-height rail bottom")
-		}
-		for _, a := range tt.AccessAll() {
-			if a.Role == ui.RoleText && (a.Name == "游戏" || a.Name == "抽卡" || a.Name == "签到") {
-				t.Fatalf("spine must be icon-only, found visible caption %q", a.Name)
-			}
+		settings, ok := tt.AccessByRole(ui.RoleButton, "启动器设置")
+		if !ok || settings.Bounds.W != captionSize || settings.Bounds.H != captionSize || settings.Bounds.Y > skyBarTop+skyBarHeight {
+			t.Fatalf("settings orb must sit inside the top-right system capsule: %+v", settings)
 		}
 		for _, tc := range []struct {
 			label string
@@ -163,12 +158,12 @@ func TestNativeSpineIsFullHeightAndMarksSelectionWithQuietFill(t *testing.T) {
 	tt := ui.NewTester(func(c *ui.Context) {
 		c.SetTheme(s.theme)
 		ui.Box(c).Fill().Background(ui.Hex("#404040")).Children(func() { s.navigation(c) })
-	}, 300, 640)
-	for _, y := range []int{0, 639} {
-		left, _, _, _ := tt.Image().At(1, y).RGBA()
-		right, _, _, _ := tt.Image().At(120, y).RGBA()
-		if left >= right {
-			t.Fatalf("rail is not flush-left and full-height at y%d", y)
+	}, 1024, 160)
+	// The sky bar floats cleanly off the window edges so full-bleed art shines around it.
+	for _, pt := range [][2]int{{2, 2}, {2, 120}, {1020, 120}} {
+		px := tt.Image().RGBAAt(pt[0], pt[1])
+		if px.R < 55 || px.G < 55 || px.B < 55 {
+			t.Fatalf("sky nav must float without a flush bezel at %v: %+v", pt, px)
 		}
 	}
 	for _, tc := range []struct {
@@ -180,17 +175,14 @@ func TestNativeSpineIsFullHeightAndMarksSelectionWithQuietFill(t *testing.T) {
 		tt.Advance(time.Second)
 		tt.Frame()
 		r, _ := tt.Find(tc.label)
-		if mark := tt.Image().RGBAAt(2, int(r.Y+r.H/2)); mark.R != 14 || mark.G != 15 || mark.B != 18 {
-			t.Fatalf("selected navigation %s must not draw a bar, got %+v", tc.label, mark)
-		}
 		other, _ := tt.Find("抽卡分析")
 		if tc.page == state.WishAnalysis {
 			other, _ = tt.Find("游戏主页")
 		}
-		selected := tt.Image().RGBAAt(int(r.X+5), int(r.Y+r.H/2))
-		idle := tt.Image().RGBAAt(int(other.X+5), int(other.Y+other.H/2))
+		selected := tt.Image().RGBAAt(int(r.X+6), int(r.Y+r.H/2))
+		idle := tt.Image().RGBAAt(int(other.X+6), int(other.Y+other.H/2))
 		if selected.R <= idle.R || selected.G <= idle.G || selected.B <= idle.B {
-			t.Fatalf("selected navigation %s needs the quiet fill: selected %+v idle %+v", tc.label, selected, idle)
+			t.Fatalf("selected navigation %s needs the luminous inner lens: selected %+v idle %+v", tc.label, selected, idle)
 		}
 	}
 }

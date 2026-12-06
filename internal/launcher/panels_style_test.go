@@ -82,10 +82,11 @@ func TestCheckInPageLeadsWithALinkedTonePill(t *testing.T) {
 	}
 	img := tt.Image()
 	want := color.RGBA{defaultAccent.R, defaultAccent.G, defaultAccent.B, 255}
-	if got := img.RGBAAt(int(b.X+14), int(b.Y+b.H/2)); !sameColor(got, want, 12) {
+	// Blown-glass jewel pill highlights the art tone with a subtle specular sheen.
+	if got := img.RGBAAt(int(b.X+14), int(b.Y+b.H/2)); !sameColor(got, want, 42) {
 		t.Fatalf("the page's main action must wear the tone: %+v", got)
 	}
-	if got := img.RGBAAt(int(b.X+1), int(b.Y+1)); sameColor(got, want, 12) {
+	if got := img.RGBAAt(int(b.X+1), int(b.Y+1)); sameColor(got, want, 24) {
 		t.Fatalf("the main action must be a pill: %+v", got)
 	}
 

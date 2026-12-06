@@ -68,13 +68,12 @@ func (s *Shell) galleryAlbumModalOverlay(c *ui.Context) {
 			panel := ui.Column(c.Key("gallery-album-panel")).Size(dialogW, dialogH).
 				Padding(22, 24, 18, 24).Gap(14).
 				Radius(sheetRadius).Clip().
-				Border(1, ui.RGBA(255, 255, 255, .10)).
-				Shadow(0, 20, 56, 0, ui.RGBA(0, 0, 0, .50)).
+				Shadow(0, 24, 60, 0, ui.RGBA(0, 0, 0, .52)).
 				Role(ui.RoleDialog).Label("管理自定义相册")
 			if opaque {
-				panel.Background(tint)
+				panel.Background(tint).Border(1, muted)
 			} else {
-				panel.Material(frostedSurface{Tint: tint})
+				panel.Material(liquidGlass{Tint: ui.RGBA(14, 16, 24, .78), OpaqueFill: s.theme.Surface})
 			}
 			if s.motion() {
 				entered := ui.Local(panel, "gallery-album-entered", func() bool { return false })
@@ -261,13 +260,12 @@ func (s *Shell) galleryTagModalOverlay(c *ui.Context) {
 			panel := ui.Column(c.Key("gallery-tag-panel")).Size(dialogW, dialogH).
 				Padding(22, 24, 18, 24).Gap(14).
 				Radius(sheetRadius).Clip().
-				Border(1, ui.RGBA(255, 255, 255, .10)).
-				Shadow(0, 20, 56, 0, ui.RGBA(0, 0, 0, .50)).
+				Shadow(0, 24, 60, 0, ui.RGBA(0, 0, 0, .52)).
 				Role(ui.RoleDialog).Label("管理标签")
 			if opaque {
-				panel.Background(tint)
+				panel.Background(tint).Border(1, muted)
 			} else {
-				panel.Material(frostedSurface{Tint: tint})
+				panel.Material(liquidGlass{Tint: ui.RGBA(14, 16, 24, .78), OpaqueFill: s.theme.Surface})
 			}
 
 			panel.Children(func() {
@@ -386,14 +384,13 @@ func (s *Shell) galleryBatchDeleteArchiveConfirm(c *ui.Context) {
 			Justify(ui.Center).AlignItems(ui.Center).Padding(24).Background(backdrop).Modal()
 		back.Children(func() {
 			dlg := ui.Column(c.Key("gallery-batch-delete-confirm")).Width(wishConfirmWidth).
-				Padding(wishConfirmPadding).Gap(14).Radius(sheetRadius).
-				Border(1, ui.RGBA(255, 255, 255, .10)).
-				Shadow(0, 20, 48, 0, ui.RGBA(0, 0, 0, .52)).
+				Padding(wishConfirmPadding).Gap(14).Radius(sheetRadius).Clip().
+				Shadow(0, 24, 60, 0, ui.RGBA(0, 0, 0, .52)).
 				Role(ui.RoleDialog).Label("批量删除归档副本")
 			if opaque {
-				dlg.Background(tint)
+				dlg.Background(tint).Border(1, muted)
 			} else {
-				dlg.Material(frostedSurface{Tint: tint})
+				dlg.Material(liquidGlass{Tint: ui.RGBA(14, 16, 24, .80), OpaqueFill: s.theme.Surface})
 			}
 			dlg.Children(func() {
 				ui.Text(c, "批量删除 Oddward 归档副本").FontSize(wishTextDialog).FontWeight(700).TextColor(paper)
