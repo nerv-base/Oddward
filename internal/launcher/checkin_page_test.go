@@ -113,7 +113,7 @@ func TestCheckInPageAccessibleLabelsAcrossPreferences(t *testing.T) {
 			}
 		}
 		for _, role := range []struct {
-			role ui.Role
+			role ui.AccessRole
 			name string
 		}{
 			{ui.RoleButton, "签到"},
@@ -389,7 +389,7 @@ func TestCheckInAutoWaitsForTheLaunch(t *testing.T) {
 	s.CheckInBackend = fake
 	tt := ui.NewTester(s.View, 1280, 720)
 	// Keep both simulated launches on one day, outside the midnight grace period.
-	local := tt.Now().In(time.Local)
+	local := s.now.In(time.Local)
 	if local.Hour() == 23 || local.Hour() == 0 {
 		next := time.Date(local.Year(), local.Month(), local.Day(), 1, 0, 0, 0, time.Local)
 		if local.Hour() == 23 {

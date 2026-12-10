@@ -943,12 +943,12 @@ func TestGalleryInfiniteCanvasPanZoomAndClick(t *testing.T) {
 	}
 
 	// Left-drag pans the Bravais gallery canvas in 2D without opening the viewer.
-	tt.Move(640, 360)
-	tt.Press(640, 360)
+	tt.MoveTo(ui.Point{X: 640, Y: 360})
+	tt.Press(ui.Point{X: 640, Y: 360}, 0)
 	tt.Advance(20 * time.Millisecond)
-	tt.Move(520, 290)
+	tt.MoveTo(ui.Point{X: 520, Y: 290})
 	tt.Advance(20 * time.Millisecond)
-	tt.Release(520, 290)
+	tt.Release(ui.Point{X: 520, Y: 290})
 	tt.Frame()
 	if s.Model.Gallery.ViewerOpen {
 		t.Fatal("dragging canvas must not open viewer")
@@ -959,14 +959,14 @@ func TestGalleryInfiniteCanvasPanZoomAndClick(t *testing.T) {
 
 	// Wheel scrolls the canvas camera smoothly back up from the bottom edge.
 	beforeWheelY := s.gallery.canvas.camY
-	tt.Wheel(640, 360, 0, -60)
+	tt.Wheel(ui.Point{X: 640, Y: 360}, 0, -60, false, 0)
 	tt.Frame()
 	if s.gallery.canvas.camY >= beforeWheelY {
 		t.Fatalf("wheel scroll up did not move canvas camera: before=%v after=%v", beforeWheelY, s.gallery.canvas.camY)
 	}
 
 	// Pinch zoom and HUD zoom buttons adjust scale smoothly.
-	tt.Pinch(640, 360, 1.2)
+	tt.Pinch(ui.Point{X: 640, Y: 360}, 1.2)
 	tt.Frame()
 	if s.gallery.canvas.zoom <= 1.05 {
 		t.Fatalf("pinch zoom did not increase scale: %v", s.gallery.canvas.zoom)
@@ -1125,7 +1125,7 @@ func BenchmarkGalleryGridScroll10000(b *testing.B) {
 	tt.Frame()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		tt.Wheel(640, 400, 0, 240)
+		tt.Wheel(ui.Point{X: 640, Y: 400}, 0, 240, false, 0)
 		tt.Frame()
 	}
 }

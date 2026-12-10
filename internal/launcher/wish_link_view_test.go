@@ -13,7 +13,7 @@ func TestWishLinkNoticeConsentAndEscape(t *testing.T) {
 	s.Model.Page = state.WishAnalysis
 	s.Dispatch(state.Event{Kind: state.WishLinkStatus, WishAccountID: "synthetic-account"})
 	s.Dispatch(state.Event{Kind: state.WishLinkStart})
-	tt := ui.NewTester(func(c *ui.Context) { c.SetTheme(s.theme); s.wishLinkOverlay(c) }, 1280, 720)
+	tt := ui.NewTester(func() { c := ui.Current(); c.SetTheme(s.theme); s.wishLinkOverlayMount() }, 1280, 720)
 	if _, ok := tt.AccessByRole(ui.RoleDialog, "关联塔吉多"); !ok {
 		t.Fatal("notice dialog missing")
 	}
@@ -41,7 +41,7 @@ func TestWishLinkRoleListNeverBindsDuringRender(t *testing.T) {
 	s.Model.Wish.Link = state.WishLinkState{AccountID: "synthetic-account", Phase: state.WishLinking, Step: state.WishLinkRole}
 	s.wishLink.roles = []WishLinkRole{{ID: "123", Name: "测试角色", Bound: true}, {ID: "456", Name: "另一个角色"}}
 	for _, prefs := range []ui.Preferences{{}, {HighContrast: true}, {ReduceTransparency: true}} {
-		tt := ui.NewTester(func(c *ui.Context) { c.SetTheme(s.theme); s.wishLinkOverlay(c) }, 1280, 720)
+		tt := ui.NewTester(func() { c := ui.Current(); c.SetTheme(s.theme); s.wishLinkOverlayMount() }, 1280, 720)
 		tt.SetPreferences(prefs)
 		tt.Frame()
 		a, ok := tt.AccessByRole(ui.RoleButton, "选择已绑定角色 测试角色")

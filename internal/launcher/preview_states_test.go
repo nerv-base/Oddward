@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/nerv-base/Oddward/internal/gacha"
@@ -129,7 +130,7 @@ func TestRenderMockStateFrames(t *testing.T) {
 			loaded(s)
 			tt.Frame()
 			if r, ok := tt.Find("启动游戏"); ok {
-				tt.Move(r.X+r.W/2, r.Y+r.H/2)
+				tt.MoveTo(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 			}
 		}},
 		{"15-media-console", func(s *Shell, tt *ui.Tester) {
@@ -319,7 +320,7 @@ func TestRenderMockStateFrames(t *testing.T) {
 			loaded(s)
 		}},
 		{"25-no-art", func(s *Shell, _ *ui.Tester) {
-			s.Poster, s.Logo, s.Slogan, s.News, s.Accent = nil, nil, nil, nil, ui.Color{}
+			s.Poster, s.Logo, s.Slogan, s.News, s.Accent = nil, nil, nil, nil, style.Color{}
 			loaded(s)
 		}},
 		{"38-gallery-empty", func(s *Shell, _ *ui.Tester) {
@@ -517,6 +518,8 @@ func TestRenderMockStateFrames(t *testing.T) {
 		tt := ui.NewTester(s.View, 1280, 720)
 		if f.setup != nil {
 			f.setup(s, tt)
+			s.syncFormSignals()
+			s.markDirty(dirtyAll)
 		}
 		tt.Advance(400 * time.Millisecond)
 		tt.Frame()

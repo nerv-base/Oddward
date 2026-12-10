@@ -54,7 +54,7 @@ func (s *Shell) beginManagedStart(token uint64) {
 	s.cancelManagedWork()
 	ctx, cancel := context.WithCancel(s.ctx)
 	s.managedCancel = cancel
-	out, wake := s.managedOut, s.RequestFrame
+	out, wake := s.managedOut, s.wake
 	if plan == nil || root != s.Model.Managed.Root {
 		closeGamePlan(plan)
 		postManaged(ctx, out, wake, managedResult{event: state.Event{Kind: state.ManagedHostFailed, Token: token, Message: "游戏目录已改变，请重新启动。"}})

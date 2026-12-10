@@ -32,7 +32,7 @@ func TestOfficialCoverRotatesAndWrapsWithoutChangingCategory(t *testing.T) {
 	}
 	tt.Advance(time.Second + time.Millisecond)
 	if s.Model.NewsIndex != 1 || s.Model.NewsTab != 1 || !tt.HasText("官方推荐乙") {
-		t.Fatalf("expected next cover and unchanged category, index=%d tab=%d frameLag=%v rotation=%v motion=%v", s.Model.NewsIndex, s.Model.NewsTab, tt.Now().Sub(s.now), s.bannerRotation.deadline.Sub(tt.Now()), s.motion())
+		t.Fatalf("expected next cover and unchanged category, index=%d tab=%d rotation=%v motion=%v", s.Model.NewsIndex, s.Model.NewsTab, s.bannerRotation.deadline.Sub(s.now), s.motion())
 	}
 	tt.Advance(6*time.Second + time.Millisecond)
 	if s.Model.NewsIndex != 0 || !tt.HasText("官方推荐甲") {
@@ -49,18 +49,18 @@ func TestOfficialCoverWheelStepsAndDebounces(t *testing.T) {
 		t.Fatal("missing cover")
 	}
 	x, y := r.X+r.W/2, r.Y+r.H/2
-	tt.Scroll(x, y, 0, 1)
+	tt.Scroll(ui.Point{X: x, Y: y}, 0, 1)
 	tt.Frame()
 	if s.Model.NewsIndex != 1 {
 		t.Fatalf("wheel down did not select the next cover: index=%d", s.Model.NewsIndex)
 	}
-	tt.Scroll(x, y, 0, 1)
+	tt.Scroll(ui.Point{X: x, Y: y}, 0, 1)
 	tt.Frame()
 	if s.Model.NewsIndex != 1 {
 		t.Fatal("a second wheel event inside the debounce window switched twice")
 	}
 	tt.Advance(200 * time.Millisecond)
-	tt.Scroll(x, y, 0, -1)
+	tt.Scroll(ui.Point{X: x, Y: y}, 0, -1)
 	tt.Frame()
 	if s.Model.NewsIndex != 0 {
 		t.Fatalf("wheel up did not select the previous cover: index=%d", s.Model.NewsIndex)
@@ -75,12 +75,12 @@ func TestOfficialCoverRotationPausesWhileInteractingOrReducingMotion(t *testing.
 	if !ok {
 		t.Fatal("missing cover")
 	}
-	tt.Move(r.X+r.W/2, r.Y+r.H/2)
+	tt.MoveTo(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	tt.Advance(12 * time.Second)
 	if s.Model.NewsIndex != 0 {
 		t.Fatal("cover advanced under the pointer")
 	}
-	tt.Move(1100, 200)
+	tt.MoveTo(ui.Point{X: 1100, Y: 200})
 	tt.Advance(6*time.Second + time.Millisecond)
 	if s.Model.NewsIndex != 1 {
 		t.Fatal("cover did not resume after leaving")

@@ -60,7 +60,7 @@ func TestLauncherSettingsOnlyShowsLauncherControls(t *testing.T) {
 		t.Fatal("launcher settings must occupy its own page")
 	}
 	for _, want := range []struct {
-		role  ui.Role
+		role  ui.AccessRole
 		label string
 	}{
 		{ui.RoleTab, "常规"}, {ui.RoleTab, "外观"}, {ui.RoleTab, "下载与网络"}, {ui.RoleTab, "文件"}, {ui.RoleTab, "关于"},
@@ -73,7 +73,7 @@ func TestLauncherSettingsOnlyShowsLauncherControls(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []struct {
-		role  ui.Role
+		role  ui.AccessRole
 		label string
 	}{
 		{ui.RoleSwitch, "动态背景"}, {ui.RoleSwitch, "减少动态效果"}, {ui.RoleSwitch, "强调色跟随版本主视觉"},
@@ -128,7 +128,7 @@ func TestHomeGameSettingsRoutes(t *testing.T) {
 			t.Fatalf("button %q unavailable", label)
 		}
 		r := button.Bounds
-		tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+		tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	}
 	var shell ui.Rect
 	wantDialog := func(label string) {
@@ -176,12 +176,14 @@ func TestHomeGameSettingsRoutes(t *testing.T) {
 		detail += detail
 	}
 	s.Model.Managed.Error = detail
+	s.markDirty(dirtyOverlay)
 	tt.Frame()
 	if apply, ok := tt.AccessByRole(ui.RoleButton, "定位此目录"); !ok || apply.Bounds.Y+apply.Bounds.H > shell.Y+shell.H-24 {
 		t.Fatalf("directory settings must show its locate action when a long error is present, found=%t bounds=%+v", ok, apply.Bounds)
 	}
 	click("返回")
 	s.Model.Managed.Error = ""
+	s.markDirty(dirtyOverlay)
 	wantDialog("游戏设置")
 	click("关闭面板")
 	if s.Model.Overlay != state.NoOverlay || s.Model.Page != state.Home {
@@ -194,7 +196,7 @@ func TestHomeGameSettingsRoutes(t *testing.T) {
 		t.Fatalf("Escape must close the modal and return to home, overlay=%v page=%v", s.Model.Overlay, s.Model.Page)
 	}
 	click("游戏设置")
-	tt.ClickAt(1, 1)
+	tt.ClickAt(ui.Point{X: 1, Y: 1})
 	if s.Model.Overlay != state.NoOverlay || s.Model.Page != state.Home {
 		t.Fatalf("a backdrop click must dismiss the modal, overlay=%v page=%v", s.Model.Overlay, s.Model.Page)
 	}

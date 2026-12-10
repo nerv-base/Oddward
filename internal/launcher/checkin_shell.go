@@ -5,8 +5,6 @@ package launcher
 import (
 	"context"
 
-	"github.com/egoist/mygo/ui"
-
 	"github.com/nerv-base/Oddward/internal/launcher/state"
 )
 
@@ -24,7 +22,7 @@ func (s *Shell) applyCheckInEffect(f state.Effect) bool {
 		// The switch is written by one serialized worker in syncCheckIn, not
 		// by a goroutine per click: a late "on" must never overwrite a newer
 		// "off" on disk.
-		s.RequestFrame()
+		s.wake()
 	case state.TajiduoCheckInLaunch:
 		// The user asked to start the game: this is the only trigger of an
 		// automatic attempt. The snapshot is refreshed first, so the attempt
@@ -42,7 +40,7 @@ func (s *Shell) beginCheckInState(f state.Effect) {
 		s.Dispatch(state.Event{Kind: state.CheckInStateFailed, Token: f.Token, Check: state.CheckInPayload{Fail: state.CheckInFailureStorage}})
 		return
 	}
-	backend, ctx, wake := s.CheckInBackend, s.ctx, s.RequestFrame
+	backend, ctx, wake := s.CheckInBackend, s.ctx, s.wake
 	go func() {
 		snapshot, err := backend.CheckInState(ctx, f.Enabled)
 		event := state.Event{Kind: state.CheckInStateLoaded, Token: f.Token, Check: checkInPayloadOfSnapshot(snapshot)}
@@ -59,7 +57,7 @@ func (s *Shell) beginCheckInSign(f state.Effect) {
 		s.Dispatch(state.Event{Kind: state.CheckInSigned, Token: f.Token, Check: checkInPayloadOfOutcome(CheckInOutcome{Kind: kind, Result: state.CheckResultFailed, Failure: state.CheckInFailureStorage})})
 		return
 	}
-	backend, ctx, wake := s.CheckInBackend, s.ctx, s.RequestFrame
+	backend, ctx, wake := s.CheckInBackend, s.ctx, s.wake
 	accountID := s.Model.CheckIn.AccountID
 	confirmed := f.Confirmed
 	go func() {
@@ -76,7 +74,7 @@ func (s *Shell) beginCheckInStatus(f state.Effect) {
 		s.Dispatch(state.Event{Kind: state.CheckInStatusFailed, Token: f.Token, Check: state.CheckInPayload{Fail: state.CheckInFailureStorage}})
 		return
 	}
-	backend, ctx, wake := s.CheckInBackend, s.ctx, s.RequestFrame
+	backend, ctx, wake := s.CheckInBackend, s.ctx, s.wake
 	go func() {
 		role, err := backend.RoleStatus(ctx)
 		event := state.Event{Kind: state.CheckInStatusLoaded, Token: f.Token, Check: state.CheckInPayload{Role: role}}
@@ -106,7 +104,7 @@ func (s *Shell) pumpCheckInAuto() {
 		kind, want, token := state.CheckInKind(k), c.Auto[k], c.AutoToken[k]
 		saved := c.AutoSaved[k]
 		accountID := c.AccountID
-		backend, ctx, wake := s.CheckInBackend, s.ctx, s.RequestFrame
+		backend, ctx, wake := s.CheckInBackend, s.ctx, s.wake
 		s.checkinAutoBusy = true
 		go func() {
 			payload := state.CheckInPayload{Kind: kind, Enabled: want}
@@ -169,7 +167,7 @@ func checkInPayloadOfOutcome(o CheckInOutcome) state.CheckInPayload {
 // syncCheckIn runs on the UI thread, from tick. It delivers finished work, then
 // asks for the state once, then reacts to the two triggers the product has: the
 // user opening the page, and the user starting the game.
-func (s *Shell) syncCheckIn(c *ui.Context) {
+func (s *Shell) syncCheckIn() {
 	for {
 		select {
 		case event := <-s.checkinOut:

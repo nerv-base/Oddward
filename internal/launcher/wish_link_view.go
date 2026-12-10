@@ -3,8 +3,8 @@ package launcher
 
 import (
 	"fmt"
-	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nerv-base/Oddward/internal/launcher/state"
 )
@@ -25,122 +25,176 @@ func wishRoleListHeight(roles int) float32 {
 	return min(h, wishRoleListMax)
 }
 
-func (s *Shell) wishLinkOverlay(c *ui.Context) {
-	l := s.Model.Wish.Link
-	if l.Phase != state.WishLinking {
-		return
-	}
-	toneText := s.toneText()
-	ui.Overlay(c, func() {
-		back := ui.Box(c.Key("wish-link-backdrop")).Absolute().Left(0).Top(0).Right(0).Bottom(0).
-			Background(ui.RGBA(5, 7, 12, .64)).Center().Modal()
-		if p := c.Preferences(); p.HighContrast || p.ReduceTransparency {
-			back.Background(ink)
-		}
+func (s *Shell) wishLinkOverlayMount() {
+	sig := s.ensureSignals()
+	ui.Show(sig.wishLinking, func() {
+		s.wishLinkDialogMount()
+	})
+}
+
+func (s *Shell) wishLinkDialogMount() {
+	c := ui.Current()
+	sig := s.ensureSignals()
+	ui.Overlay(func() {
+		back := ui.Box().Key("wish-link-backdrop").Style(
+			style.Position(style.Absolute), style.Left(0), style.Top(0), style.Right(0), style.Bottom(0),
+			style.Background(func() style.Color {
+				if p := c.Preferences(); p.HighContrast || p.ReduceTransparency {
+					return ink
+				}
+				return style.RGBA(5, 7, 12, .64)
+			}),
+			style.Align(style.Center), style.Justify(style.Center),
+		).Modal()
 		back.Children(func() {
-			ui.Column(c.Key("wish-link-dialog")).Width(wishLinkWidth).Padding(wishLinkInset).Gap(wishLinkGap).
-				Radius(sheetRadius).Clip().
-				Material(liquidGlass{Tint: ui.RGBA(14, 16, 24, .78), OpaqueFill: s.theme.Surface}).
-				Shadow(0, 24, 60, 0, ui.RGBA(0, 0, 0, .52)).
-				TextColor(paper).Role(ui.RoleDialog).Label("关联塔吉多").Children(func() {
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-					ui.Column(c).Grow(1).Gap(4).Children(func() {
-						mono(c, fmt.Sprintf("TAJIDUO / 0%d", int(l.Step)+1), 10).TextColor(toneText)
-						ui.Text(c, "关联塔吉多").FontSize(22).FontWeight(700)
+			ui.Column().Key("wish-link-dialog").Style(style.Width(wishLinkWidth), style.Padding(wishLinkInset), style.Gap(wishLinkGap), style.Radius(sheetRadius), style.Overflow(style.Clip), style.Shadow(style.BoxShadow{X: 0, Y: 24, Blur: 60, Spread: 0, Color: style.RGBA(0, 0, 0, .52)}), style.TextColor(paper)).Material(liquidGlass{Tint: style.RGBA(14, 16, 24, .78), OpaqueFill: s.theme.Surface}).
+				Role(ui.RoleDialog).Label("关联塔吉多").Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
+					ui.Column().Style(style.Grow(1), style.Gap(4)).Children(func() {
+						ui.Dynamic(func() {
+							_ = sig.overlayContent.Get()
+							mono(fmt.Sprintf("TAJIDUO / 0%d", int(s.Model.Wish.Link.Step)+1), 10).Style(style.TextColor(s.toneText()))
+						})
+						ui.Text("关联塔吉多").Style(style.FontSize(22), style.FontWeight(700))
 					})
-					s.quietButton(c, "wish-link-cancel", "取消", false).Height(34).Radius(17).Role(ui.RoleButton).OnClick(func() {
+					s.quietButton("wish-link-cancel", "取消", false).Style(style.Height(34), style.Radius(17)).Role(ui.RoleButton).OnClick(func() {
 						s.Dispatch(state.Event{Kind: state.WishLinkCancel})
 					})
 				})
-				ui.Box(c).FillWidth().Height(1).Background(ui.RGBA(255, 255, 255, .10))
-				switch l.Step {
-				case state.WishLinkNotice:
-					ui.Text(c, "关联须知").FontSize(16).FontWeight(600)
-					ui.Text(c, "使用已保存的游戏账号可以直接关联塔吉多，无需短信；这会顶掉手机上已登录的塔吉多。也可以改用短信登录，手机号尚未注册时平台会自动创建账号。").FontSize(13).LineHeight(1.65)
-					ui.Text(c, "Oddward 是非官方工具。仅保存加密的续期凭据，不保存短信验证码；使用前请在官方客户端阅读《用户协议》和《隐私政策》。").FontSize(12).TextColor(muted).LineHeight(1.6)
-					ui.Text(c, "记录仅在你点击更新时获取；解除关联后，本地档案仍会保留。").FontSize(12).TextColor(muted).LineHeight(1.6)
-					ui.Row(c).FillWidth().Padding(10, 14).Radius(14).Background(ui.RGBA(255, 255, 255, .05)).
-						Border(1, ui.RGBA(255, 255, 255, .09)).Gap(12).AlignItems(ui.Center).Children(func() {
-						caption := ui.Text(c, "我已阅读并同意").FontSize(14).FontWeight(500).Grow(1)
-						s.preferenceSwitch(c, "wish-link-agree", caption, l.Agreed, false, state.WishLinkAgree)
-					})
-					ui.Row(c).FillWidth().Gap(10).Justify(ui.End).Children(func() {
-						s.quietButton(c, "wish-link-sms-mode", "用短信登录", !l.Agreed || l.Busy).Radius(20).Role(ui.RoleButton).OnClick(func() {
-							s.Dispatch(state.Event{Kind: state.WishLinkContinue})
-						})
-						s.accentButton(c, "wish-link-saved", "用已保存的游戏账号").Role(ui.RoleButton).Disabled(!l.Agreed || l.Busy).OnClick(func() {
-							s.Dispatch(state.Event{Kind: state.WishLinkUseSaved})
-						})
-					})
-				case state.WishLinkPhone:
-					ui.Text(c, "使用已保存游戏账号对应的手机号").FontSize(13).TextColor(muted)
-					ui.TextInput(c.Key("wish-link-phone"), &s.wishLink.phone).Label("塔吉多手机号").Role(ui.RoleTextField).
-						Placeholder("手机号").FillWidth().Height(42).Padding(8, 12).Radius(12).FontSize(14).
-						Background(ui.RGBA(255, 255, 255, .06)).Border(1, ui.RGBA(255, 255, 255, .14)).TextColor(paper).Disabled(l.Busy)
-					s.wishLink.phone = digitsOnly(s.wishLink.phone, 11)
-					left := state.WishLinkCooldown(l.SMSUntil, s.now)
-					label := "发送验证码"
-					if left > 0 {
-						label = fmt.Sprintf("%d 秒后重发", left)
-					}
-					ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-						ui.TextInput(c.Key("wish-link-code"), &s.wishLink.code).Label("塔吉多验证码").Role(ui.RoleTextField).
-							Placeholder("短信验证码").Grow(1).Height(42).Padding(8, 12).Radius(12).FontSize(14).
-							Background(ui.RGBA(255, 255, 255, .06)).Border(1, ui.RGBA(255, 255, 255, .14)).TextColor(paper).Disabled(l.Busy)
-						s.quietButton(c, "wish-link-sms", label, l.Busy || left > 0 || !mainlandPhone(s.wishLink.phone)).Height(42).Radius(12).Role(ui.RoleButton).OnClick(func() {
-							s.Dispatch(state.Event{Kind: state.WishLinkSendSMS, Now: s.now})
-						})
-					})
-					s.wishLink.code = digitsOnly(s.wishLink.code, 6)
-					if l.CodeSent {
-						ui.Text(c, "验证码已发送").FontSize(12).TextColor(toneText)
-					}
-					s.accentButton(c, "wish-link-login", "登录并读取角色").FillWidth().Role(ui.RoleButton).
-						Disabled(l.Busy || !mainlandPhone(s.wishLink.phone) || len(s.wishLink.code) < 4).OnClick(func() {
-						s.Dispatch(state.Event{Kind: state.WishLinkSubmit})
-					})
-					if left > 0 {
-						c.After(time.Second)
-					}
-				case state.WishLinkRole:
-					ui.Text(c, "选择游戏角色").FontSize(16).FontWeight(600)
-					ui.Text(c, "已绑定角色可以直接选择；其他角色仅在点击「绑定」后提交到塔吉多。").FontSize(12).TextColor(muted).LineHeight(1.6)
-					ui.Scroll(c.Key("wish-link-roles")).FillWidth().Height(wishRoleListHeight(len(s.wishLink.roles))).Scrollbars(true).Children(func() {
-						ui.Column(c).FillWidth().Gap(8).Children(func() {
-							if len(s.wishLink.roles) == 0 {
-								ui.Text(c, "暂无可选角色，请先在官方客户端创建或绑定角色。").FontSize(13).TextColor(muted)
-							}
-							for _, r := range s.wishLink.roles {
-								r := r
-								ui.Row(c.Key("wish-role-"+r.ID)).FillWidth().Padding(8, 12).Radius(12).
-									Background(ui.RGBA(255, 255, 255, .05)).Border(1, ui.RGBA(255, 255, 255, .09)).
-									Gap(12).AlignItems(ui.Center).Children(func() {
-									ui.Column(c).Grow(1).Gap(2).Children(func() {
-										ui.Text(c, r.Name).FontSize(14).FontWeight(600)
-										mono(c, r.ID, 11).TextColor(muted)
-									})
-									label, kind, accessible := "绑定", state.WishLinkBind, "绑定 "+r.Name
-									if r.Bound {
-										label, kind, accessible = "选择已绑定角色", state.WishLinkSelectBound, "选择已绑定角色 "+r.Name
-									}
-									s.quietButton(c, "wish-role-pick-"+r.ID, label, l.Busy).Height(34).Radius(17).Label(accessible).Role(ui.RoleButton).OnClick(func() {
-										s.Dispatch(state.Event{Kind: kind, WishRoleID: r.ID})
-									})
+				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(style.RGBA(255, 255, 255, .10)))
+				ui.DynamicOn(func() state.WishLinkStep {
+					_ = sig.overlayContent.Get()
+					return s.Model.Wish.Link.Step
+				}, func(step state.WishLinkStep) {
+					switch step {
+					case state.WishLinkNotice:
+						ui.Dynamic(func() {
+							_ = sig.overlayContent.Get()
+							l := s.Model.Wish.Link
+							ui.Text("关联须知").Style(style.FontSize(16), style.FontWeight(600))
+							ui.Text("使用已保存的游戏账号可以直接关联塔吉多，无需短信；这会顶掉手机上已登录的塔吉多。也可以改用短信登录，手机号尚未注册时平台会自动创建账号。").Style(style.FontSize(13), style.LineHeight(1.65))
+							ui.Text("Oddward 是非官方工具。仅保存加密的续期凭据，不保存短信验证码；使用前请在官方客户端阅读《用户协议》和《隐私政策》。").Style(style.FontSize(12), style.TextColor(muted), style.LineHeight(1.6))
+							ui.Text("记录仅在你点击更新时获取；解除关联后，本地档案仍会保留。").Style(style.FontSize(12), style.TextColor(muted), style.LineHeight(1.6))
+							ui.Row().Style(style.Width(style.Fill), style.Padding(10, 14), style.Radius(14), style.Background(style.RGBA(255, 255, 255, .05)), style.BorderWidth(1), style.BorderColor(style.RGBA(255, 255, 255, .09)), style.Gap(12), style.Align(style.Center)).Children(func() {
+								caption := ui.Text("我已阅读并同意").Style(style.FontSize(14), style.FontWeight(500), style.Grow(1))
+								s.preferenceSwitch("wish-link-agree", caption, l.Agreed, false, state.WishLinkAgree)
+							})
+							ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Justify(style.End)).Children(func() {
+								s.quietButton("wish-link-sms-mode", "用短信登录", !l.Agreed || l.Busy).Style(style.Radius(20)).Role(ui.RoleButton).OnClick(func() {
+									s.Dispatch(state.Event{Kind: state.WishLinkContinue})
 								})
-							}
+								s.accentButton("wish-link-saved", "用已保存的游戏账号").Role(ui.RoleButton).Disabled(!l.Agreed || l.Busy).OnClick(func() {
+									s.Dispatch(state.Event{Kind: state.WishLinkUseSaved})
+								})
+							})
 						})
-					})
-				}
-				if l.Busy {
-					ui.Text(c, "正在处理…").FontSize(13).TextColor(muted)
-				}
-				if l.Failure != state.WishLinkFailureNone {
-					ui.Text(c, wishLinkFailureText(l.Failure)).FontSize(13).TextColor(warning).LineHeight(1.5)
-				}
+					case state.WishLinkPhone:
+						busy := func() bool {
+							_ = sig.overlayContent.Get()
+							return s.Model.Wish.Link.Busy
+						}
+						ui.Text("使用已保存游戏账号对应的手机号").Style(style.FontSize(13), style.TextColor(muted))
+						ui.TextInput(sig.wishLinkPhone).
+							Placeholder("手机号").
+							Key("wish-link-phone").Label("塔吉多手机号").Role(ui.RoleTextField).
+							Style(style.Width(style.Fill), style.Height(42), style.Padding(8, 12), style.Radius(12), style.FontSize(14), style.Background(style.RGBA(255, 255, 255, .06)), style.BorderWidth(1), style.BorderColor(style.RGBA(255, 255, 255, .14)), style.TextColor(paper)).
+							Disabled(busy).
+							OnChange(func() {
+								clean := digitsOnly(sig.wishLinkPhone.Peek(), 11)
+								s.wishLink.phone = clean
+								if clean != sig.wishLinkPhone.Peek() {
+									sig.wishLinkPhone.Set(clean)
+								}
+							})
+						ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center)).Children(func() {
+							ui.TextInput(sig.wishLinkCode).
+								Placeholder("短信验证码").
+								Key("wish-link-code").Label("塔吉多验证码").Role(ui.RoleTextField).
+								Style(style.Grow(1), style.Height(42), style.Padding(8, 12), style.Radius(12), style.FontSize(14), style.Background(style.RGBA(255, 255, 255, .06)), style.BorderWidth(1), style.BorderColor(style.RGBA(255, 255, 255, .14)), style.TextColor(paper)).
+								Disabled(busy).
+								OnChange(func() {
+									clean := digitsOnly(sig.wishLinkCode.Peek(), 6)
+									s.wishLink.code = clean
+									if clean != sig.wishLinkCode.Peek() {
+										sig.wishLinkCode.Set(clean)
+									}
+								})
+							ui.Dynamic(func() {
+								_ = sig.overlayContent.Get()
+								phone := sig.wishLinkPhone.Get()
+								l := s.Model.Wish.Link
+								left := state.WishLinkCooldown(l.SMSUntil, s.now)
+								label := "发送验证码"
+								if left > 0 {
+									label = fmt.Sprintf("%d 秒后重发", left)
+								}
+								s.quietButton("wish-link-sms", label, l.Busy || left > 0 || !mainlandPhone(phone)).Style(style.Height(42), style.Radius(12)).Role(ui.RoleButton).OnClick(func() {
+									s.wishLink.phone = digitsOnly(sig.wishLinkPhone.Peek(), 11)
+									s.Dispatch(state.Event{Kind: state.WishLinkSendSMS, Now: s.now})
+								})
+							})
+						})
+						ui.Dynamic(func() {
+							_ = sig.overlayContent.Get()
+							phone := sig.wishLinkPhone.Get()
+							code := sig.wishLinkCode.Get()
+							l := s.Model.Wish.Link
+							if l.CodeSent {
+								ui.Text("验证码已发送").Style(style.FontSize(12), style.TextColor(s.toneText()))
+							}
+							s.accentButton("wish-link-login", "登录并读取角色").Style(style.Width(style.Fill)).Role(ui.RoleButton).
+								Disabled(l.Busy || !mainlandPhone(phone) || len(code) < 4).OnClick(func() {
+								s.wishLink.phone = digitsOnly(sig.wishLinkPhone.Peek(), 11)
+								s.wishLink.code = digitsOnly(sig.wishLinkCode.Peek(), 6)
+								s.Dispatch(state.Event{Kind: state.WishLinkSubmit})
+							})
+						})
+					case state.WishLinkRole:
+						ui.Dynamic(func() {
+							_ = sig.overlayContent.Get()
+							l := s.Model.Wish.Link
+							ui.Text("选择游戏角色").Style(style.FontSize(16), style.FontWeight(600))
+							ui.Text("已绑定角色可以直接选择；其他角色仅在点击「绑定」后提交到塔吉多。").Style(style.FontSize(12), style.TextColor(muted), style.LineHeight(1.6))
+							ui.ScrollView().Key("wish-link-roles").Style(style.Width(style.Fill), style.Height(wishRoleListHeight(len(s.wishLink.roles)))).Scrollbars(true).Children(func() {
+								ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+									if len(s.wishLink.roles) == 0 {
+										ui.Text("暂无可选角色，请先在官方客户端创建或绑定角色。").Style(style.FontSize(13), style.TextColor(muted))
+									}
+									for _, r := range s.wishLink.roles {
+										r := r
+										ui.Row().Key("wish-role-"+r.ID).Style(style.Width(style.Fill), style.Padding(8, 12), style.Radius(12), style.Background(style.RGBA(255, 255, 255, .05)), style.BorderWidth(1), style.BorderColor(style.RGBA(255, 255, 255, .09)), style.Gap(12), style.Align(style.Center)).Children(func() {
+											ui.Column().Style(style.Grow(1), style.Gap(2)).Children(func() {
+												ui.Text(r.Name).Style(style.FontSize(14), style.FontWeight(600))
+												mono(r.ID, 11).Style(style.TextColor(muted))
+											})
+											label, kind, accessible := "绑定", state.WishLinkBind, "绑定 "+r.Name
+											if r.Bound {
+												label, kind, accessible = "选择已绑定角色", state.WishLinkSelectBound, "选择已绑定角色 "+r.Name
+											}
+											s.quietButton("wish-role-pick-"+r.ID, label, l.Busy).Style(style.Height(34), style.Radius(17)).Label(accessible).Role(ui.RoleButton).OnClick(func() {
+												s.Dispatch(state.Event{Kind: kind, WishRoleID: r.ID})
+											})
+										})
+									}
+								})
+							})
+						})
+					}
+				})
+				ui.Dynamic(func() {
+					_ = sig.overlayContent.Get()
+					l := s.Model.Wish.Link
+					if l.Busy {
+						ui.Text("正在处理…").Style(style.FontSize(13), style.TextColor(muted))
+					}
+					if l.Failure != state.WishLinkFailureNone {
+						ui.Text(wishLinkFailureText(l.Failure)).Style(style.FontSize(13), style.TextColor(warning), style.LineHeight(1.5))
+					}
+				})
 			})
 		})
-		if back.OverlayShortcut(0, ui.KeyEscape) {
+		back.OverlayShortcut(0, ui.KeyEscape, func() {
 			s.Dispatch(state.Event{Kind: state.WishLinkCancel})
-		}
+		})
 	})
 }

@@ -219,7 +219,7 @@ func TestNativeSloganPreservesAspectAndDoesNotCoverActions(t *testing.T) {
 	t.Cleanup(s.Dispose)
 	s.Slogan = ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1097, 500)))
 	for _, size := range [][2]int{{1024, 631}, {1280, 720}, {1600, 900}} {
-		tt := ui.NewTester(s.View, size[0], size[1])
+		tt := ui.NewTester(s.View, float32(size[0]), float32(size[1]))
 		slogan, ok := tt.Find("异环官网活动标语")
 		if !ok {
 			t.Fatal("official slogan missing from native image view")

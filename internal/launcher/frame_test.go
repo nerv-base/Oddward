@@ -8,6 +8,7 @@ import (
 	"math"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/nerv-base/Oddward/internal/launcher/state"
@@ -46,7 +47,7 @@ type band = struct {
 	c     color.RGBA
 }
 
-func relLuminance(c ui.Color) float64 {
+func relLuminance(c style.Color) float64 {
 	lin := func(v uint8) float64 {
 		f := float64(v) / 255
 		if f <= .04045 {
@@ -57,7 +58,7 @@ func relLuminance(c ui.Color) float64 {
 	return .2126*lin(c.R) + .7152*lin(c.G) + .0722*lin(c.B)
 }
 
-func contrast(a, b ui.Color) float64 {
+func contrast(a, b style.Color) float64 {
 	la, lb := relLuminance(a), relLuminance(b)
 	if la < lb {
 		la, lb = lb, la
@@ -67,9 +68,9 @@ func contrast(a, b ui.Color) float64 {
 
 func TestLaunchButtonWearsTheArtTone(t *testing.T) {
 	for _, tc := range []struct {
-		accent ui.Color
-		want   ui.Color
-	}{{ui.Color{}, defaultAccent}, {ui.Hex("#FF8A66"), ui.Hex("#FF8A66")}} {
+		accent style.Color
+		want   style.Color
+	}{{style.Color{}, defaultAccent}, {style.Hex("#FF8A66"), style.Hex("#FF8A66")}} {
 		s := NewShell(settled(state.Ready))
 		s.Accent = tc.accent
 		tt := ui.NewTester(s.View, 1280, 720)
@@ -108,7 +109,7 @@ func TestDockSharesOneBaselineAcrossSizesAndFlows(t *testing.T) {
 	for _, size := range frameSizes {
 		for _, flow := range []state.Flow{state.Ready, state.Paused, state.Failed, state.Running} {
 			s := NewShell(settled(flow))
-			tt := ui.NewTester(s.View, size[0], size[1])
+			tt := ui.NewTester(s.View, float32(size[0]), float32(size[1]))
 			w, h := float32(size[0]), float32(size[1])
 			cta, ok := tt.AccessByRole(ui.RoleButton, state.Present(s.Model).Primary)
 			menu, menuOK := tt.AccessByRole(ui.RoleButton, "游戏设置")
@@ -174,7 +175,7 @@ func TestHeroAcceptsAnySloganShape(t *testing.T) {
 			s := NewShell(settled(state.Ready))
 			s.Logo = logoBitmap
 			s.Slogan = ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, sloganSize[0], sloganSize[1])))
-			tt := ui.NewTester(s.View, size[0], size[1])
+			tt := ui.NewTester(s.View, float32(size[0]), float32(size[1]))
 			logo, ok := tt.Find("异环官方标志")
 			slogan, sloganOK := tt.Find("异环官网活动标语")
 			news, _ := tt.Find("官方公告")
@@ -199,7 +200,7 @@ func TestHeroAcceptsAnySloganShape(t *testing.T) {
 func TestRailHoldsRoundedPageTiles(t *testing.T) {
 	for _, size := range frameSizes {
 		s := NewShell(settled(state.Ready))
-		tt := ui.NewTester(s.View, size[0], size[1])
+		tt := ui.NewTester(s.View, float32(size[0]), float32(size[1]))
 		var first, previous ui.Rect
 		for i, label := range []string{"游戏主页", "抽卡分析", "每日签到", "游戏数据", "相册"} {
 			b, ok := tt.AccessByRole(ui.RoleButton, label)
@@ -242,7 +243,7 @@ func TestRailMarksCurrentPageWithQuietFill(t *testing.T) {
 func TestCaptionButtonsAreRoundGlassInsideTheCanvas(t *testing.T) {
 	for _, size := range frameSizes {
 		s := NewShell(settled(state.Ready))
-		tt := ui.NewTester(s.View, size[0], size[1])
+		tt := ui.NewTester(s.View, float32(size[0]), float32(size[1]))
 		closeButton, ok := tt.AccessByRole(ui.RoleButton, "关闭窗口")
 		minimize, minOK := tt.AccessByRole(ui.RoleButton, "最小化")
 		if !ok || !minOK {

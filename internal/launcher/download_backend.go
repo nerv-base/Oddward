@@ -134,7 +134,7 @@ func (s *Shell) startDownloadWork(req DownloadRequest, serial bool) {
 		s.download.workers[workerID] = cancel
 		s.download.workersMu.Unlock()
 	}
-	backend, lifetime, wake := s.GameDownloads, s.ctx, s.RequestFrame
+	backend, lifetime, wake := s.GameDownloads, s.ctx, s.wake
 	out, progress, sequence := s.download.out, s.download.progress, &s.download.sequence
 	post := func(ev state.Event, reliable bool) {
 		if ev.Kind == 0 || lifetime.Err() != nil || ctx.Err() != nil {
@@ -274,7 +274,7 @@ func (s *Shell) closeAfterDownloads() {
 	default:
 	}
 	s.download.closing = true
-	done, ready, wake := s.download.done, s.download.closeReady, s.RequestFrame
+	done, ready, wake := s.download.done, s.download.closeReady, s.wake
 	go func() {
 		timer := time.NewTimer(3 * time.Second)
 		defer timer.Stop()

@@ -11,7 +11,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/style"
 )
 
 // srgbLinearLUT precomputes the exact WCAG 2.x sRGB-to-linear transfer curve
@@ -31,17 +31,17 @@ var srgbLinearLUT = func() [256]float64 {
 
 // defaultAccent is the launch tone when no key art is loaded or the art has no
 // usable hue: a warm radiant amber-gold that reads crisply on dark glass.
-var defaultAccent = ui.Hex("#FFD84D")
+var defaultAccent = style.Hex("#FFD84D")
 
 // ArtAccent borrows the dominant vivid hue of a version's key art and tunes it
 // into a jewel-saturated launch tone. Warm/bright hues pair with ink text at
 // high contrast; deep blue/indigo/violet hues stay vibrant and saturated instead
 // of bleaching into chalky pastel, pairing cleanly with crisp white text via
 // accentForeground.
-func ArtAccent(img image.Image) (ui.Color, bool) {
+func ArtAccent(img image.Image) (style.Color, bool) {
 	b := img.Bounds()
 	if b.Empty() {
-		return ui.Color{}, false
+		return style.Color{}, false
 	}
 	const bins = 36
 	var weight [bins]float64
@@ -125,7 +125,7 @@ func ArtAccent(img image.Image) (ui.Color, bool) {
 	}
 	// A few stray vivid pixels are noise, not a palette.
 	if best < 0 || total < .02*float64(samples) {
-		return ui.Color{}, false
+		return style.Color{}, false
 	}
 	var x, y, ws, wt float64
 	for _, i := range []int{(best + bins - 1) % bins, best, (best + 1) % bins} {
@@ -158,7 +158,7 @@ func ArtAccent(img image.Image) (ui.Color, bool) {
 
 // accentForeground selects crisp dark ink or pure white over an accent fill,
 // choosing whichever delivers higher perceptual contrast.
-func accentForeground(bg ui.Color) ui.Color {
+func accentForeground(bg style.Color) style.Color {
 	if contrastRatio(bg, ink) >= contrastRatio(bg, pureWhite) {
 		return ink
 	}
@@ -168,8 +168,8 @@ func accentForeground(bg ui.Color) ui.Color {
 // accentReadable lifts dark-luminance accents (such as electric cobalt/indigo)
 // gently when used as foreground text or small icons over dark glass so links
 // and status numbers always meet comfortable contrast.
-func accentReadable(c ui.Color) ui.Color {
-	darkGlass := ui.Hex("#141722")
+func accentReadable(c style.Color) style.Color {
+	darkGlass := style.Hex("#141722")
 	if contrastRatio(c, darkGlass) >= 5.2 {
 		return c
 	}
@@ -185,10 +185,10 @@ func accentReadable(c ui.Color) ui.Color {
 // accentCompanion shifts the art-derived accent along the hue wheel to create a
 // harmonious prismatic split color for optical rim dispersion and ambient
 // sub-page caustics without hardcoding any single game version's palette.
-func accentCompanion(c ui.Color) ui.Color {
+func accentCompanion(c style.Color) style.Color {
 	h, s, v := hsv(float64(c.R)/255, float64(c.G)/255, float64(c.B)/255)
 	if s < .15 || v < .15 {
-		return ui.Hex("#7CE8FF")
+		return style.Hex("#7CE8FF")
 	}
 	shifted := math.Mod(h+46, 360)
 	return hslColor(shifted, min(max(s, .76), .94), .68)
@@ -196,21 +196,21 @@ func accentCompanion(c ui.Color) ui.Color {
 
 // PosterAccent reads the same still LoadPoster would show, without caching or
 // copying it, and derives its launch tone.
-func PosterAccent(videoPath, posterPath string) (ui.Color, bool) {
+func PosterAccent(videoPath, posterPath string) (style.Color, bool) {
 	if posterPath == "" && videoPath != "" {
 		posterPath = filepath.Join(filepath.Dir(videoPath), "bg_0.png")
 	}
 	if posterPath == "" {
-		return ui.Color{}, false
+		return style.Color{}, false
 	}
 	f, err := os.Open(posterPath)
 	if err != nil {
-		return ui.Color{}, false
+		return style.Color{}, false
 	}
 	defer f.Close()
 	img, _, err := image.Decode(f)
 	if err != nil {
-		return ui.Color{}, false
+		return style.Color{}, false
 	}
 	return ArtAccent(img)
 }
@@ -237,7 +237,7 @@ func hsv(r, g, b float64) (h, s, v float64) {
 	return h, s, v
 }
 
-func hslColor(h, s, l float64) ui.Color {
+func hslColor(h, s, l float64) style.Color {
 	c := (1 - math.Abs(2*l-1)) * s
 	x := c * (1 - math.Abs(math.Mod(h/60, 2)-1))
 	m := l - c/2
@@ -257,14 +257,14 @@ func hslColor(h, s, l float64) ui.Color {
 		r, b = c, x
 	}
 	to := func(v float64) uint8 { return uint8(math.Round(min(max(v+m, 0), 1) * 255)) }
-	return ui.RGBA(to(r), to(g), to(b), 1)
+	return style.RGBA(to(r), to(g), to(b), 1)
 }
 
-func luminance(c ui.Color) float64 {
+func luminance(c style.Color) float64 {
 	return .2126*srgbLinearLUT[c.R] + .7152*srgbLinearLUT[c.G] + .0722*srgbLinearLUT[c.B]
 }
 
-func contrastRatio(a, b ui.Color) float64 {
+func contrastRatio(a, b style.Color) float64 {
 	la, lb := luminance(a), luminance(b)
 	if la < lb {
 		la, lb = lb, la

@@ -4,8 +4,10 @@ package native
 
 import (
 	"fmt"
+	"math"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/nerv-base/Oddward/internal/cnlogin/loginui"
@@ -36,28 +38,115 @@ type ViewShell struct {
 	// OnInvalidate requests a redraw when local state changes outside a build.
 	OnInvalidate func()
 
-	formScroll     ui.ScrollState
-	accountsScroll ui.ScrollState
-	statusScroll   ui.ScrollState
-	composing      bool
-	lastScrollGen  uint64
+	stateSig       *ui.Signal[state.State]
+	bannerAlphaSig *ui.Signal[float32]
+	phoneSig       *ui.Signal[string]
+	captchaSig     *ui.Signal[string]
+	renameSig      *ui.Signal[string]
+	rememberSig    *ui.Signal[bool]
+
+	formScroll     *ui.ScrollState
+	accountsScroll *ui.ScrollState
+	statusScroll   *ui.ScrollState
+
+	phoneEl   *ui.TextInputElement
+	captchaEl *ui.TextInputElement
+	renameEl  *ui.TextInputElement
+	ctx       *ui.Context
+
+	composing     bool
+	lastScrollGen uint64
 }
 
 // NewViewShell returns an initialized login UI presentation shell.
 func NewViewShell(onEffect func(state.Effect)) *ViewShell {
-	return &ViewShell{OnEffect: onEffect}
+	v := &ViewShell{OnEffect: onEffect}
+	v.ensureSignals()
+	return v
+}
+
+func (v *ViewShell) ensureSignals() {
+	if v.stateSig == nil {
+		v.stateSig = ui.NewSignalFunc(v.State, nil)
+	}
+	if v.bannerAlphaSig == nil {
+		initAlpha := float32(1)
+		if v.BannerAlphaSet {
+			initAlpha = clampAlpha(v.BannerAlpha)
+		}
+		v.bannerAlphaSig = ui.NewSignal(initAlpha)
+	}
+	if v.phoneSig == nil {
+		v.phoneSig = ui.NewSignal(v.State.Form.Phone)
+	}
+	if v.captchaSig == nil {
+		v.captchaSig = ui.NewSignal(v.State.Form.Captcha)
+	}
+	if v.renameSig == nil {
+		v.renameSig = ui.NewSignal(v.State.Form.RenameDraft)
+	}
+	if v.rememberSig == nil {
+		v.rememberSig = ui.NewSignal(v.State.Form.Remember)
+	}
+	if v.formScroll == nil {
+		v.formScroll = ui.NewScrollState()
+	}
+	if v.accountsScroll == nil {
+		v.accountsScroll = ui.NewScrollState()
+	}
+	if v.statusScroll == nil {
+		v.statusScroll = ui.NewScrollState()
+	}
+}
+
+func clampAlpha(a float32) float32 {
+	if a < 0 {
+		return 0
+	}
+	if a > 1 {
+		return 1
+	}
+	return a
+}
+
+// SetBannerAlpha updates the welcome banner opacity reactively.
+func (v *ViewShell) SetBannerAlpha(alpha float32) {
+	v.ensureSignals()
+	clamped := clampAlpha(alpha)
+	v.BannerAlpha = clamped
+	v.BannerAlphaSet = true
+	v.bannerAlphaSig.Set(clamped)
+}
+
+func (v *ViewShell) syncFormSignals() {
+	v.ensureSignals()
+	if v.phoneSig.Peek() != v.State.Form.Phone {
+		v.phoneSig.Set(v.State.Form.Phone)
+	}
+	if v.captchaSig.Peek() != v.State.Form.Captcha {
+		v.captchaSig.Set(v.State.Form.Captcha)
+	}
+	if v.renameSig.Peek() != v.State.Form.RenameDraft {
+		v.renameSig.Set(v.State.Form.RenameDraft)
+	}
+	if v.rememberSig.Peek() != v.State.Form.Remember {
+		v.rememberSig.Set(v.State.Form.Remember)
+	}
 }
 
 // Dispatch advances the pure state machine and forwards any emitted effects.
 func (v *ViewShell) Dispatch(ev state.Event) {
+	v.ensureSignals()
 	next, effects := state.Reduce(v.State, ev)
 	v.State = next
+	v.syncFormSignals()
 	if v.State.FormGen != v.lastScrollGen {
-		v.formScroll.Y = v.State.Form.FormScroll
-		v.accountsScroll.Y = v.State.Form.AccountsScroll
-		v.statusScroll.Y = 0
+		v.formScroll.ScrollTo(0, v.State.Form.FormScroll)
+		v.accountsScroll.ScrollTo(0, v.State.Form.AccountsScroll)
+		v.statusScroll.ScrollTo(0, 0)
 		v.lastScrollGen = v.State.FormGen
 	}
+	v.stateSig.Set(v.State)
 	if v.OnInvalidate != nil {
 		v.OnInvalidate()
 	}
@@ -76,20 +165,36 @@ func (v *ViewShell) ApplyModel(m loginui.Model) {
 // CaptureForm returns the in-memory unsubmitted form state, including current
 // scroll offsets, for controlled window recreation.
 func (v *ViewShell) CaptureForm() state.FormState {
+	v.ensureSignals()
 	f := v.State.CaptureForm()
-	f.FormScroll = v.formScroll.Y
-	f.AccountsScroll = v.accountsScroll.Y
+	if v.phoneEl != nil && v.phoneEl.Valid() {
+		s, e := v.phoneEl.TextSelection()
+		f.PhoneSel = state.Selection{Start: s, End: e}
+	}
+	if v.captchaEl != nil && v.captchaEl.Valid() {
+		s, e := v.captchaEl.TextSelection()
+		f.CaptchaSel = state.Selection{Start: s, End: e}
+	}
+	if v.renameEl != nil && v.renameEl.Valid() {
+		s, e := v.renameEl.TextSelection()
+		f.RenameSel = state.Selection{Start: s, End: e}
+	}
+	f.FormScroll = ui.Untrack(v.formScroll.Y)
+	f.AccountsScroll = ui.Untrack(v.accountsScroll.Y)
 	return f
 }
 
 // RestoreForm restores form text, selections, focus and scroll positions into
 // a freshly created view for the same screen.
 func (v *ViewShell) RestoreForm(captured state.FormState) {
+	v.ensureSignals()
 	v.State = v.State.RestoreForm(captured)
+	v.syncFormSignals()
 	if v.State.HasModel && captured.Screen == v.State.Model.Screen {
-		v.formScroll.Y = captured.FormScroll
-		v.accountsScroll.Y = captured.AccountsScroll
+		v.formScroll.ScrollTo(0, captured.FormScroll)
+		v.accountsScroll.ScrollTo(0, captured.AccountsScroll)
 	}
+	v.stateSig.Set(v.State)
 }
 
 func (v *ViewShell) preferences(c *ui.Context) (highContrast, transparencyEnabled bool) {
@@ -133,269 +238,413 @@ func (v *ViewShell) loginTheme(highContrast bool) *ui.Theme {
 	return &t
 }
 
-// View builds one MyGo frame for either the welcome banner or the login card.
-func (v *ViewShell) View(c *ui.Context) {
-	highContrast, transparencyEnabled := v.preferences(c)
-	c.SetTheme(v.loginTheme(highContrast))
+type rootScreenKey struct {
+	hasModel bool
+	screen   string
+}
 
-	if !v.State.HasModel {
-		c.SetZoom(1)
-		ui.Box(c).Fill().Background(colTransparent)
-		return
-	}
+// View mounts the retained MyGo 1.0 view for either the welcome banner or the
+// login card.
+func (v *ViewShell) View() {
+	c := ui.Current()
+	v.ctx = c
+	v.ensureSignals()
 
-	if v.State.Model.Screen == "welcome" {
-		c.SetZoom(1)
-		v.bannerView(c, highContrast, transparencyEnabled)
-		return
-	}
+	// Keep the window theme synchronized with OS high-contrast preferences.
+	ui.Watch(func() bool {
+		hc, _ := v.preferences(c)
+		return hc
+	}, func(hc, _ bool) {
+		c.SetTheme(v.loginTheme(hc))
+	})
 
-	if v.OverlayMode {
-		cw, ch := c.Size()
-		zoom := c.Zoom()
-		winW, winH := cw*zoom, ch*zoom
-		c.SetZoom(OverlayCardScale(winW, winH))
-	} else {
-		c.SetZoom(1)
-	}
-
-	v.composing = false
-	c.OnWindowShortcut(0, ui.KeyEscape, func() {
-		if !v.composing {
-			v.Dispatch(state.Event{Kind: state.EvPressEscape})
+	// Keep overlay zoom synchronized with window size and active screen.
+	winSize := c.Size()
+	ui.Watch(func() float32 {
+		st := v.stateSig.Get()
+		sz := winSize.Get()
+		z := ui.Untrack(c.Zoom)
+		if !st.HasModel || st.Model.Screen == "welcome" || !v.OverlayMode {
+			return 1
+		}
+		winW := float32(math.Round(float64(sz.Width * z)))
+		winH := float32(math.Round(float64(sz.Height * z)))
+		return OverlayCardScale(winW, winH)
+	}, func(z, _ float32) {
+		if math.Abs(float64(z-ui.Untrack(c.Zoom))) >= 1e-4 {
+			c.SetZoom(z)
 		}
 	})
-	if v.State.Model.Screen == "notice" || (v.State.Model.Screen == "accounts" && v.State.Form.EditMode != state.EditRename) {
-		c.OnWindowShortcut(0, ui.KeyEnter, func() {
+
+	ui.DynamicOn(func() rootScreenKey {
+		st := v.stateSig.Get()
+		return rootScreenKey{hasModel: st.HasModel, screen: st.Model.Screen}
+	}, func(k rootScreenKey) {
+		if !k.hasModel {
+			ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(colTransparent))
+			return
+		}
+		if k.screen == "welcome" {
+			v.bannerView()
+			return
+		}
+
+		ui.Shortcut(0, ui.KeyEscape, func() {
 			if !v.composing {
-				v.Dispatch(state.Event{Kind: state.EvPressEnter})
+				v.Dispatch(state.Event{Kind: state.EvPressEscape})
 			}
 		})
-	}
-
-	if v.OverlayMode {
-		mask := OverlayMaskColor(highContrast, transparencyEnabled)
-		ui.Column(c.Key("overlay-mask")).Fill().Justify(ui.Center).AlignItems(ui.Center).Background(mask).Children(func() {
-			v.loginCard(c, highContrast)
-		})
-		return
-	}
-	ui.Column(c.Key("standalone-root")).Fill().Justify(ui.Center).AlignItems(ui.Center).Background(colTransparent).Children(func() {
-		v.loginCard(c, highContrast)
-	})
-}
-
-func (v *ViewShell) bannerView(c *ui.Context, highContrast, transparencyEnabled bool) {
-	alpha := float32(1)
-	if v.BannerAlphaSet {
-		alpha = v.BannerAlpha
-		if alpha < 0 {
-			alpha = 0
-		} else if alpha > 1 {
-			alpha = 1
+		if k.screen == "notice" || k.screen == "accounts" {
+			ui.Shortcut(0, ui.KeyEnter, func() {
+				st := v.stateSig.Peek()
+				if !v.composing && (st.Model.Screen == "notice" || (st.Model.Screen == "accounts" && st.Form.EditMode != state.EditRename)) {
+					v.Dispatch(state.Event{Kind: state.EvPressEnter})
+				}
+			})
 		}
-	}
-	bg, border, fg := BannerColors(highContrast, transparencyEnabled)
-	cw, _ := c.Size()
-	maxPillW := cw - bannerSideInset*2
-	if maxPillW < 0 {
-		maxPillW = 0
-	}
-	ui.Column(c.Key("banner-root")).Fill().Padding(bannerTopInset, bannerSideInset, 0, bannerSideInset).
-		AlignItems(ui.Center).Background(colTransparent).Children(func() {
-		pill := ui.Row(c.Key("banner_card")).
-			Label("欢迎登录横幅").
-			Padding(10, 22, 10, 18).
-			Gap(9).
-			Radius(22).
-			MaxWidth(maxPillW).
-			AlignItems(ui.Center).
-			Background(bg).
-			Border(1, border).
-			Shadow(0, 3, 18, 0, ui.RGBA(0, 0, 0, 0.35)).
-			Opacity(alpha)
-		pill.Children(func() {
-			ui.Icon(c.Key("banner_mark"), svgBrandMark).
-				Label("Oddward").
-				Size(20, 20).
-				TextColor(fg).
-				Shrink(0)
-			textMax := maxPillW - 18 - 22 - 20 - 9 - 2
-			if textMax < 0 {
-				textMax = 0
-			}
-			ui.Text(c.Key("banner"), v.State.Model.Banner).
-				Label(v.State.Model.Banner).
-				Font(loginFont).
-				FontSize(15).
-				FontWeight(600).
-				TextColor(fg).
-				SingleLine().
-				Ellipsis("…").
-				MaxWidth(textMax)
+
+		if v.OverlayMode {
+			ui.Column().Key("overlay-mask").Style(
+				style.Width(style.Fill),
+				style.Height(style.Fill),
+				style.Justify(style.Center),
+				style.Align(style.Center),
+				style.Background(func() style.Color {
+					hc, trans := v.preferences(c)
+					return OverlayMaskColor(hc, trans)
+				}),
+			).Children(func() {
+				v.loginCard()
+			})
+			return
+		}
+		ui.Column().Key("standalone-root").Style(
+			style.Width(style.Fill),
+			style.Height(style.Fill),
+			style.Justify(style.Center),
+			style.Align(style.Center),
+			style.Background(colTransparent),
+		).Children(func() {
+			v.loginCard()
 		})
 	})
 }
 
-func (v *ViewShell) loginCard(c *ui.Context, highContrast bool) {
-	card := ui.Box(c.Key("login_card")).
+func (v *ViewShell) bannerView() {
+	c := v.ctx
+	winSize := c.Size()
+	maxPillW := func() float32 {
+		w := winSize.Get().Width - bannerSideInset*2
+		if w < 0 {
+			return 0
+		}
+		return w
+	}
+
+	ui.Column().Key("banner-root").Style(
+		style.Width(style.Fill),
+		style.Height(style.Fill),
+		style.Padding(bannerTopInset, bannerSideInset, 0, bannerSideInset),
+		style.Align(style.Center),
+		style.Background(colTransparent),
+	).Children(func() {
+		pill := ui.Row().Key("banner_card").
+			Label("欢迎登录横幅").
+			Style(
+				style.Padding(10, 22, 10, 18),
+				style.Gap(9),
+				style.Radius(22),
+				style.Align(style.Center),
+				style.BorderWidth(1),
+				style.Shadow(style.BoxShadow{X: 0, Y: 3, Blur: 18, Spread: 0, Color: style.RGBA(0, 0, 0, 0.35)}),
+				ui.LiveOpacity(func() float32 {
+					return v.bannerAlphaSig.Get()
+				}),
+				style.Dynamic(func() style.Attr {
+					hc, trans := v.preferences(c)
+					bg, border, _ := BannerColors(hc, trans)
+					return style.Of(
+						style.MaxWidth(maxPillW()),
+						style.Background(bg),
+						style.BorderColor(border),
+					)
+				}),
+			)
+		pill.Children(func() {
+			ui.Icon(svgBrandMark).Key("banner_mark").
+				Label("Oddward").
+				Style(
+					style.Width(20),
+					style.Height(20),
+					style.NoShrink(true),
+					style.TextColor(func() style.Color {
+						hc, trans := v.preferences(c)
+						_, _, fg := BannerColors(hc, trans)
+						return fg
+					}),
+				)
+			bannerText := func() string { return v.stateSig.Get().Model.Banner }
+			ui.Text(bannerText).Key("banner").
+				Label(bannerText).
+				Style(
+					style.Font(loginFont),
+					style.FontSize(15),
+					style.FontWeight(600),
+					style.SingleLine(true),
+					style.Ellipsis("…"),
+					style.Dynamic(func() style.Attr {
+						hc, trans := v.preferences(c)
+						_, _, fg := BannerColors(hc, trans)
+						textMax := maxPillW() - 18 - 22 - 20 - 9 - 2
+						if textMax < 0 {
+							textMax = 0
+						}
+						return style.Of(style.TextColor(fg), style.MaxWidth(textMax))
+					}),
+				)
+		})
+	})
+}
+
+func (v *ViewShell) loginCard() {
+	c := v.ctx
+	card := ui.Box().Key("login_card").
 		Role(ui.RoleDialog).
 		Label("社区/非官方登录窗口").
-		Size(cardWidth, cardHeight).
-		Radius(cardRadius).
-		Padding(bezelWidth).
-		Gradient(colBezelTop, colBezelBottom, 90).
-		Border(1, colBezelBorder).
-		Shadow(0, 6, 28, 0, ui.RGBA(0, 0, 0, 0.42))
-	if highContrast {
-		card.Background(colBlack).Border(2, colWhite)
-	}
+		Style(
+			style.Width(cardWidth),
+			style.Height(cardHeight),
+			style.Radius(cardRadius),
+			style.Padding(bezelWidth),
+			style.Shadow(style.BoxShadow{X: 0, Y: 6, Blur: 28, Spread: 0, Color: style.RGBA(0, 0, 0, 0.42)}),
+			style.Dynamic(func() style.Attr {
+				hc, _ := v.preferences(c)
+				if hc {
+					return style.Of(
+						style.Background(colBlack),
+						style.BorderWidth(2),
+						style.BorderColor(colWhite),
+					)
+				}
+				return style.Of(
+					ui.GradientFill(ui.LinearGradient{From: colBezelTop, To: colBezelBottom, Angle: 90}),
+					style.BorderWidth(1),
+					style.BorderColor(colBezelBorder),
+				)
+			}),
+		)
 	card.Children(func() {
-		bodyBg := colBody
-		if highContrast {
-			bodyBg = colWhite
-		}
-		ui.Column(c.Key("login_frame")).Fill().Radius(frameRadius).Clip().Background(bodyBg).Children(func() {
-			v.headerBar(c)
-			ui.Box(c.Key("header_seam")).FillWidth().Height(2).Background(colSeam)
-			v.cardBody(c, highContrast)
-			v.cardFooter(c, highContrast)
+		ui.Column().Key("login_frame").Style(
+			style.Width(style.Fill),
+			style.Height(style.Fill),
+			style.Radius(frameRadius),
+			style.Overflow(style.Clip),
+			style.Background(func() style.Color {
+				hc, _ := v.preferences(c)
+				if hc {
+					return colWhite
+				}
+				return colBody
+			}),
+		).Children(func() {
+			v.headerBar()
+			ui.Box().Key("header_seam").Style(style.Width(style.Fill), style.Height(2), style.Background(colSeam))
+			v.cardBody()
+			v.cardFooter()
 		})
 	})
 }
 
-func (v *ViewShell) headerBar(c *ui.Context) {
-	canAct := v.State.CanAct()
-	ui.Row(c.Key("header_bar")).FillWidth().Height(headerHeight).Background(colHeader).AlignItems(ui.Center).Children(func() {
+func (v *ViewShell) headerBar() {
+	disabledFn := func() bool { return !v.stateSig.Get().CanAct() }
+	ui.Row().Key("header_bar").Style(
+		style.Width(style.Fill),
+		style.Height(headerHeight),
+		style.Background(colHeader),
+		style.Align(style.Center),
+	).Children(func() {
 		// Left leading actions (Back + Help).
-		ui.Row(c.Key("header_leading")).Width(headerSideWidth).FillHeight().Padding(0, 0, 0, 10).AlignItems(ui.Center).Children(func() {
-			if v.State.ShowBack() {
-				b := v.ghostIconButton(c, "back", "返回", svgBack, 22, !canAct)
-				if b.Clicked() {
+		ui.Row().Key("header_leading").Style(
+			style.Width(headerSideWidth),
+			style.Height(style.Fill),
+			style.Padding(0, 0, 0, 10),
+			style.Align(style.Center),
+		).Children(func() {
+			ui.Show(func() bool { return v.stateSig.Get().ShowBack() }, func() {
+				b := v.ghostIconButton("back", "返回", svgBack, 22, disabledFn)
+				b.OnClick(func() {
 					v.Dispatch(state.Event{Kind: state.EvClickBack})
-				}
-			}
-			if v.State.ShowHelp() {
-				b := v.ghostIconButton(c, "help", "登录说明", svgHelp, 24, !canAct)
-				if b.Clicked() {
+				})
+			})
+			ui.Show(func() bool { return v.stateSig.Get().ShowHelp() }, func() {
+				b := v.ghostIconButton("help", "登录说明", svgHelp, 24, disabledFn)
+				b.OnClick(func() {
 					v.Dispatch(state.Event{Kind: state.EvClickHelp})
-				}
-			}
+				})
+			})
 		})
 
 		// Center brand lockup: Anomaly Eye + ODDWARD + 非官方.
-		ui.Row(c.Key("header_brand")).Grow(1).FillHeight().Justify(ui.Center).AlignItems(ui.Center).
-			Label("Oddward 社区启动器 · 非官方").Children(func() {
-			ui.Icon(c.Key("brand_mark"), svgBrandMark).Size(24, 24).TextColor(colWhite).Shrink(0)
-			ui.Box(c).Width(9)
-			ui.Text(c.Key("brand_wordmark"), "ODDWARD").
-				Font(wordmarkFont).FontSize(21).FontWeight(600).TextColor(colWhite).SingleLine()
-			ui.Box(c.Key("brand_tag")).
-				Margin(1, 0, 0, 9).Padding(1, 5, 2, 5).Radius(4).Border(1, colTagBorder).Children(func() {
-				ui.Text(c, "非官方").Font(loginFont).FontSize(10).TextColor(colTagText).SingleLine()
+		ui.Row().Key("header_brand").Style(
+			style.Grow(1),
+			style.Height(style.Fill),
+			style.Justify(style.Center),
+			style.Align(style.Center),
+		).Label("Oddward 社区启动器 · 非官方").Children(func() {
+			ui.Icon(svgBrandMark).Key("brand_mark").Style(style.Width(24), style.Height(24), style.TextColor(colWhite), style.NoShrink(true))
+			ui.Box().Style(style.Width(9))
+			ui.Text("ODDWARD").Key("brand_wordmark").
+				Style(style.Font(wordmarkFont), style.FontSize(21), style.FontWeight(600), style.TextColor(colWhite), style.SingleLine(true))
+			ui.Box().Key("brand_tag").
+				Style(style.Margin(1, 0, 0, 9), style.Padding(1, 5, 2, 5), style.Radius(4), style.BorderWidth(1), style.BorderColor(colTagBorder)).Children(func() {
+				ui.Text("非官方").Style(style.Font(loginFont), style.FontSize(10), style.TextColor(colTagText), style.SingleLine(true))
 			})
 		})
 
 		// Right trailing action (Close).
-		ui.Row(c.Key("header_trailing")).Width(headerSideWidth).FillHeight().Padding(0, 10, 0, 0).
-			Justify(ui.End).AlignItems(ui.Center).Children(func() {
-			if v.State.ShowClose() {
-				b := v.ghostIconButton(c, "close", "关闭", svgClose, 22, false)
-				if b.Clicked() {
+		ui.Row().Key("header_trailing").Style(
+			style.Width(headerSideWidth),
+			style.Height(style.Fill),
+			style.Padding(0, 10, 0, 0),
+			style.Justify(style.End),
+			style.Align(style.Center),
+		).Children(func() {
+			ui.Show(func() bool { return v.stateSig.Get().ShowClose() }, func() {
+				b := v.ghostIconButton("close", "关闭", svgClose, 22, func() bool { return false })
+				b.OnClick(func() {
 					v.Dispatch(state.Event{Kind: state.EvClickClose})
-				}
-			}
+				})
+			})
 		})
 	})
 }
 
-func (v *ViewShell) ghostIconButton(c *ui.Context, key, label string, icon *ui.SVG, iconSize float32, disabled bool) ui.Element {
-	b := ui.ButtonBase(c.Key(key)).
+func (v *ViewShell) ghostIconButton(key, label string, icon *ui.SVG, iconSize float32, disabled func() bool) ui.Element {
+	b := ui.ButtonBase().Key(key).
 		Label(label).
-		Size(iconBtnSize, iconBtnSize).
-		Radius(iconBtnSize/2).
-		Justify(ui.Center).AlignItems(ui.Center).
-		Border(1.5, colTransparent).
 		Disabled(disabled).
-		DimDisabled(false)
-	switch {
-	case disabled:
-		b.Opacity(0.40)
-	case b.Pressed():
-		b.Background(colGhostPress)
-	case b.Hovered():
-		b.Background(colGhostHover)
-	}
-	if b.FocusVisible() {
-		b.Border(1.5, colGhostFocus)
-	}
+		DimDisabled(false).
+		Style(
+			style.Width(iconBtnSize),
+			style.Height(iconBtnSize),
+			style.Radius(iconBtnSize/2),
+			style.Justify(style.Center),
+			style.Align(style.Center),
+			style.BorderWidth(1.5),
+			style.BorderColor(colTransparent),
+			style.Hover(style.Background(colGhostHover)),
+			style.Pressed(style.Background(colGhostPress)),
+			style.Disabled(style.Opacity(0.40), style.Background(colTransparent)),
+			style.FocusVisible(style.BorderWidth(1.5), style.BorderColor(colGhostFocus)),
+		)
 	b.Children(func() {
-		ui.Icon(c, icon).Size(iconSize, iconSize).TextColor(colWhite)
+		ui.Icon(icon).Style(style.Width(iconSize), style.Height(iconSize), style.TextColor(colWhite))
 	})
 	return b
 }
 
-func (v *ViewShell) cardBody(c *ui.Context, highContrast bool) {
-	ui.Column(c.Key("card_body")).Grow(1).FillWidth().AlignItems(ui.Center).Children(func() {
+type bodyFormKey struct {
+	screen   string
+	editMode state.EditMode
+	formGen  uint64
+}
+
+func (v *ViewShell) cardBody() {
+	c := v.ctx
+	ui.Column().Key("card_body").Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center)).Children(func() {
 		// Heading.
-		ui.Column(c.Key("heading")).FillWidth().Padding(22, 32, 0, 32).AlignItems(ui.Center).Children(func() {
-			textCol := colText
-			mutedCol := colMutedText
-			if highContrast {
-				textCol = colBlack
-				mutedCol = colBlack
-			}
-			ui.Text(c.Key("title"), v.State.Title()).
-				Font(loginFont).FontSize(16).Bold().TextColor(textCol).TextAlign(ui.Center)
-			if v.State.Model.Subtitle != "" {
-				ui.Box(c).Height(4)
-				ui.Text(c.Key("subtitle"), v.State.Model.Subtitle).
-					Font(loginFont).FontSize(12).TextColor(mutedCol).TextAlign(ui.Center)
-			}
+		ui.Column().Key("heading").Style(style.Width(style.Fill), style.Padding(22, 32, 0, 32), style.Align(style.Center)).Children(func() {
+			ui.Text(func() string { return v.stateSig.Get().Title() }).Key("title").
+				Style(
+					style.Font(loginFont),
+					style.FontSize(16),
+					style.FontWeight(style.Bold),
+					style.TextAlign(style.Center),
+					style.TextColor(func() style.Color {
+						hc, _ := v.preferences(c)
+						if hc {
+							return colBlack
+						}
+						return colText
+					}),
+				)
+			ui.Show(func() bool { return v.stateSig.Get().Model.Subtitle != "" }, func() {
+				ui.Box().Style(style.Height(4))
+				ui.Text(func() string { return v.stateSig.Get().Model.Subtitle }).Key("subtitle").
+					Style(
+						style.Font(loginFont),
+						style.FontSize(12),
+						style.TextAlign(style.Center),
+						style.TextColor(func() style.Color {
+							hc, _ := v.preferences(c)
+							if hc {
+								return colBlack
+							}
+							return colMutedText
+						}),
+					)
+			})
 		})
 
 		// Status chip (only visible when Status has non-whitespace text).
-		if strings.TrimSpace(v.State.Model.Status) != "" {
-			ui.Box(c.Key("status_wrap")).FillWidth().Padding(12, 32, 0, 32).Children(func() {
-				ui.Scroll(c.Key("status_scroll")).
-					TrackScroll(&v.statusScroll).
-					FillWidth().
-					MaxHeight(statusMaxH).
+		ui.Show(func() bool { return strings.TrimSpace(v.stateSig.Get().Model.Status) != "" }, func() {
+			ui.Box().Key("status_wrap").Style(style.Width(style.Fill), style.Padding(12, 32, 0, 32)).Children(func() {
+				ui.ScrollView().Key("status_scroll").
+					TrackScroll(v.statusScroll).
+					Style(style.Width(style.Fill), style.MaxHeight(statusMaxH)).
 					Children(func() {
-						chip := ui.Box(c.Key("status_chip")).
-							FillWidth().
-							Radius(14).
-							Background(colStatus).
-							Padding(9, 14)
-						if highContrast {
-							chip.Background(colBlack).Border(1, colWhite)
-						}
+						chip := ui.Box().Key("status_chip").
+							Style(
+								style.Width(style.Fill),
+								style.Radius(14),
+								style.Padding(9, 14),
+								style.Dynamic(func() style.Attr {
+									hc, _ := v.preferences(c)
+									if hc {
+										return style.Of(style.Background(colBlack), style.BorderWidth(1), style.BorderColor(colWhite))
+									}
+									return style.Background(colStatus)
+								}),
+							)
 						chip.Children(func() {
-							ui.Text(c.Key("status"), v.State.Model.Status).
+							ui.Text(func() string { return v.stateSig.Get().Model.Status }).Key("status").
 								Label("登录状态").
-								Font(loginFont).FontSize(12.5).TextColor(colWhite)
+								Style(style.Font(loginFont), style.FontSize(12.5), style.TextColor(colWhite))
 						})
 					})
 			})
-		}
+		})
 
 		// Scrollable form body (344px centered column).
-		ui.Box(c.Key("form_wrap")).Grow(1).FillWidth().Padding(16, 24, 12, 24).Children(func() {
-			ui.Scroll(c.Key("form_scroll")).
+		ui.Box().Key("form_wrap").Style(style.Grow(1), style.Width(style.Fill), style.Padding(16, 24, 12, 24)).Children(func() {
+			ui.ScrollView().Key("form_scroll").
 				Label("登录表单").
-				TrackScroll(&v.formScroll).
-				Fill().
+				TrackScroll(v.formScroll).
+				Style(style.Width(style.Fill), style.Height(style.Fill)).
 				Children(func() {
-					ui.Column(c.Key("form_inner")).FillWidth().AlignItems(ui.Center).Children(func() {
-						ui.Column(c.Key("form_content")).Width(fieldWidth).Children(func() {
-							switch v.State.Model.Screen {
-							case "notice":
-								v.noticeForm(c, highContrast)
-							case "accounts":
-								v.accountsForm(c, highContrast)
-							default:
-								v.phoneForm(c, highContrast)
-							}
+					ui.Column().Key("form_inner").Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
+						ui.Column().Key("form_content").Style(style.Width(fieldWidth)).Children(func() {
+							ui.DynamicOn(func() bodyFormKey {
+								st := v.stateSig.Get()
+								return bodyFormKey{
+									screen:   st.Model.Screen,
+									editMode: st.Form.EditMode,
+									formGen:  st.FormGen,
+								}
+							}, func(k bodyFormKey) {
+								switch k.screen {
+								case "notice":
+									v.noticeForm()
+								case "accounts":
+									if k.editMode != state.EditNone {
+										v.accountEditForm()
+									} else {
+										v.accountsForm()
+									}
+								default:
+									v.phoneForm(k.formGen)
+								}
+							})
 						})
 					})
 				})
@@ -403,346 +652,547 @@ func (v *ViewShell) cardBody(c *ui.Context, highContrast bool) {
 	})
 }
 
-func (v *ViewShell) noticeForm(c *ui.Context, highContrast bool) {
-	textCol := colText
-	if highContrast {
-		textCol = colBlack
+func (v *ViewShell) noticeForm() {
+	c := v.ctx
+	type indexedSection struct {
+		idx int
+		sec loginui.Section
 	}
-	for i, sec := range v.State.Model.Notice {
-		if sec.Title != "" {
-			ui.Text(c.Key(fmt.Sprintf("notice_title_%d", i)), sec.Title).
-				Font(loginFont).FontSize(14).Bold().TextColor(textCol).Margin(10, 0, 8, 0)
+	sections := ui.NewMemoFunc(func() []indexedSection {
+		raw := v.stateSig.Get().Model.Notice
+		out := make([]indexedSection, len(raw))
+		for i, sec := range raw {
+			out[i] = indexedSection{idx: i, sec: sec}
 		}
-		if sec.Body != "" {
-			ui.Text(c.Key(fmt.Sprintf("notice_body_%d", i)), sec.Body).
-				Font(loginFont).FontSize(12.5).TextColor(textCol).Margin(4, 0, 8, 0)
+		return out
+	}, nil)
+	textCol := func() style.Color {
+		hc, _ := v.preferences(c)
+		if hc {
+			return colBlack
 		}
+		return colText
 	}
+	ui.For(sections, func(item indexedSection) int { return item.idx }, func(item indexedSection) {
+		if item.sec.Title != "" {
+			ui.Text(item.sec.Title).Key(fmt.Sprintf("notice_title_%d", item.idx)).
+				Style(style.Font(loginFont), style.FontSize(14), style.FontWeight(style.Bold), style.TextColor(textCol), style.Margin(10, 0, 8, 0))
+		}
+		if item.sec.Body != "" {
+			ui.Text(item.sec.Body).Key(fmt.Sprintf("notice_body_%d", item.idx)).
+				Style(style.Font(loginFont), style.FontSize(12.5), style.TextColor(textCol), style.Margin(4, 0, 8, 0))
+		}
+	})
 }
 
-func (v *ViewShell) phoneForm(c *ui.Context, highContrast bool) {
-	canAct := v.State.CanAct()
-	textCol := colText
-	borderCol := colInputBorder
-	if highContrast {
-		textCol = colBlack
-		borderCol = colBlack
+func (v *ViewShell) phoneForm(formGen uint64) {
+	c := v.ctx
+	canAct := func() bool { return v.stateSig.Get().CanAct() }
+	disabledFn := func() bool { return !v.stateSig.Get().CanAct() }
+	textCol := func() style.Color {
+		hc, _ := v.preferences(c)
+		if hc {
+			return colBlack
+		}
+		return colText
 	}
+	borderCol := func() style.Color {
+		hc, _ := v.preferences(c)
+		if hc {
+			return colBlack
+		}
+		return colInputBorder
+	}
+
+	var phoneInput, captchaInput *ui.TextInputElement
 
 	// Phone pill input with "+86" prefix.
-	phoneVal := v.State.Form.Phone
-	phoneShell := ui.Row(c.Key("phone_group")).
+	phoneFocused := ui.NewSignal(false)
+	phoneShell := ui.Row().Key("phone_group").
 		Label("手机号").
-		Width(fieldWidth).Height(fieldHeight).
-		Radius(fieldHeight/2).
-		Background(colInputBg).
-		Border(1.5, borderCol).
-		AlignItems(ui.Center).
-		Margin(0, 0, 14, 0)
-	if !canAct {
-		phoneShell.Opacity(0.55)
-	}
-	if v.State.Form.Focused == state.FocusPhone {
-		phoneShell.Border(1.5, colInputFocus)
-	}
+		Style(
+			style.Width(fieldWidth),
+			style.Height(fieldHeight),
+			style.Radius(fieldHeight/2),
+			style.Background(colInputBg),
+			style.BorderWidth(1.5),
+			style.Align(style.Center),
+			style.Margin(0, 0, 14, 0),
+			style.Dynamic(func() style.Attr {
+				bc := borderCol()
+				if phoneFocused.Get() || v.stateSig.Get().Form.Focused == state.FocusPhone {
+					bc = colInputFocus
+				}
+				if !canAct() {
+					return style.Of(style.BorderColor(bc), style.Opacity(0.55))
+				}
+				return style.Of(style.BorderColor(bc), style.Opacity(1))
+			}),
+		)
 	phoneShell.Children(func() {
-		ui.Box(c).Width(22)
-		ui.Text(c, "+86").Font(loginFont).FontSize(15).Bold().TextColor(textCol).SingleLine().Shrink(0)
-		ui.Box(c).Width(14)
-		ui.Box(c).Width(2).Height(24).Radius(1).Background(borderCol).Shrink(0)
-		ui.Box(c).Width(14)
+		ui.Box().Style(style.Width(22))
+		ui.Text("+86").Style(style.Font(loginFont), style.FontSize(15), style.FontWeight(style.Bold), style.TextColor(textCol), style.SingleLine(true), style.NoShrink(true))
+		ui.Box().Style(style.Width(14))
+		ui.Box().Style(style.Width(2), style.Height(24), style.Radius(1), style.Background(borderCol), style.NoShrink(true))
+		ui.Box().Style(style.Width(14))
 
-		phoneInput := ui.TextInput(c.Key(fmt.Sprintf("phone-%d", v.State.FormGen)), &phoneVal).
-			Label("请输入手机号").
+		phoneInput = ui.TextInput(v.phoneSig).
 			Placeholder("请输入手机号").
-			PlaceholderColor(colMutedText).
 			MaxLength(11).
 			Keyboard(ui.KeyboardPhone).
-			Font(loginFont).FontSize(15).FontWeight(600).
-			TextColor(textCol).
-			Background(colTransparent).
-			Border(0, colTransparent).
-			Padding(0, 0).
-			Grow(1).
-			Height(fieldHeight - 6).
-			Disabled(!canAct).
-			DimDisabled(false).
 			OnSubmit(func() {
 				if !v.composing {
 					v.Dispatch(state.Event{Kind: state.EvPressEnter})
 				}
 			})
-		if phoneVal != v.State.Form.Phone {
-			v.Dispatch(state.Event{Kind: state.EvSetPhone, Text: phoneVal})
-		}
-		if v.State.RestoreFocus == state.FocusPhone {
-			phoneInput.Focus()
-			if v.State.RestoreSelection {
-				phoneInput.SetTextSelection(v.State.Form.PhoneSel.Start, v.State.Form.PhoneSel.End)
-			}
-			v.Dispatch(state.Event{Kind: state.EvConsumeRestore})
-		} else if v.State.RestoreSelection && v.State.RestoreFocus == state.FocusNone {
-			phoneInput.SetTextSelection(v.State.Form.PhoneSel.Start, v.State.Form.PhoneSel.End)
-		}
-		if phoneInput.Composing() {
-			v.composing = true
-		}
-		if phoneInput.Focused() {
-			s, e := phoneInput.TextSelection()
-			v.State.Form.Focused = state.FocusPhone
-			v.State.Form.PhoneSel = state.Selection{Start: s, End: e}
-		}
-		ui.Box(c).Width(22)
+		phoneInput.Key(fmt.Sprintf("phone-%d", formGen)).
+			Label("请输入手机号").
+			Style(
+				style.PlaceholderColor(colMutedText),
+				style.Font(loginFont),
+				style.FontSize(15),
+				style.FontWeight(600),
+				style.TextColor(textCol),
+				style.Background(colTransparent),
+				style.BorderWidth(0),
+				style.BorderColor(colTransparent),
+				style.Padding(0, 0),
+				style.Grow(1),
+				style.Height(fieldHeight-6),
+			).
+			Disabled(disabledFn).
+			DimDisabled(false).
+			OnChange(func() {
+				val := v.phoneSig.Peek()
+				if val != v.State.Form.Phone {
+					v.Dispatch(state.Event{Kind: state.EvSetPhone, Text: val})
+				}
+			}).
+			OnFocus(func(focused bool) {
+				phoneFocused.Set(focused)
+				if focused {
+					s, e := phoneInput.TextSelection()
+					v.State.Form.Focused = state.FocusPhone
+					v.State.Form.PhoneSel = state.Selection{Start: s, End: e}
+				}
+			})
+		ui.Box().Style(style.Width(22))
 	})
 
 	// Captcha pill input with embedded SMS button.
-	captchaVal := v.State.Form.Captcha
-	captchaShell := ui.Row(c.Key("captcha_group")).
+	captchaFocused := ui.NewSignal(false)
+	captchaShell := ui.Row().Key("captcha_group").
 		Label("验证码").
-		Width(fieldWidth).Height(fieldHeight).
-		Radius(fieldHeight/2).
-		Background(colInputBg).
-		Border(1.5, borderCol).
-		AlignItems(ui.Center).
-		Margin(0, 0, 14, 0)
-	if !canAct {
-		captchaShell.Opacity(0.55)
-	}
-	if v.State.Form.Focused == state.FocusCaptcha {
-		captchaShell.Border(1.5, colInputFocus)
-	}
+		Style(
+			style.Width(fieldWidth),
+			style.Height(fieldHeight),
+			style.Radius(fieldHeight/2),
+			style.Background(colInputBg),
+			style.BorderWidth(1.5),
+			style.Align(style.Center),
+			style.Margin(0, 0, 14, 0),
+			style.Dynamic(func() style.Attr {
+				bc := borderCol()
+				if captchaFocused.Get() || v.stateSig.Get().Form.Focused == state.FocusCaptcha {
+					bc = colInputFocus
+				}
+				if !canAct() {
+					return style.Of(style.BorderColor(bc), style.Opacity(0.55))
+				}
+				return style.Of(style.BorderColor(bc), style.Opacity(1))
+			}),
+		)
 	captchaShell.Children(func() {
-		ui.Box(c).Width(22)
-		captchaInput := ui.TextInput(c.Key(fmt.Sprintf("captcha-%d", v.State.FormGen)), &captchaVal).
-			Label("请输入验证码").
+		ui.Box().Style(style.Width(22))
+		captchaInput = ui.TextInput(v.captchaSig).
 			Placeholder("请输入验证码").
-			PlaceholderColor(colMutedText).
 			MaxLength(8).
 			Keyboard(ui.KeyboardNumber).
-			Font(loginFont).FontSize(15).FontWeight(600).
-			TextColor(textCol).
-			Background(colTransparent).
-			Border(0, colTransparent).
-			Padding(0, 0).
-			Grow(1).
-			Height(fieldHeight - 6).
-			Disabled(!canAct).
-			DimDisabled(false).
 			OnSubmit(func() {
 				if !v.composing {
 					v.Dispatch(state.Event{Kind: state.EvPressEnter})
 				}
 			})
-		if captchaVal != v.State.Form.Captcha {
-			v.Dispatch(state.Event{Kind: state.EvSetCaptcha, Text: captchaVal})
+		captchaInput.Key(fmt.Sprintf("captcha-%d", formGen)).
+			Label("请输入验证码").
+			Style(
+				style.PlaceholderColor(colMutedText),
+				style.Font(loginFont),
+				style.FontSize(15),
+				style.FontWeight(600),
+				style.TextColor(textCol),
+				style.Background(colTransparent),
+				style.BorderWidth(0),
+				style.BorderColor(colTransparent),
+				style.Padding(0, 0),
+				style.Grow(1),
+				style.Height(fieldHeight-6),
+			).
+			Disabled(disabledFn).
+			DimDisabled(false).
+			OnChange(func() {
+				val := v.captchaSig.Peek()
+				if val != v.State.Form.Captcha {
+					v.Dispatch(state.Event{Kind: state.EvSetCaptcha, Text: val})
+				}
+			}).
+			OnFocus(func(focused bool) {
+				captchaFocused.Set(focused)
+				if focused {
+					s, e := captchaInput.TextSelection()
+					v.State.Form.Focused = state.FocusCaptcha
+					v.State.Form.CaptchaSel = state.Selection{Start: s, End: e}
+				}
+			})
+
+		smsBtn := v.linkButton(
+			"send_sms",
+			func() string { return v.stateSig.Get().SMSLabel() },
+			120,
+			36,
+			func() bool { return !v.stateSig.Get().CanSendSMS() },
+		)
+		smsBtn.OnClick(func() {
+			v.Dispatch(state.Event{Kind: state.EvClickSendSMS})
+		})
+		ui.Box().Style(style.Width(10))
+	})
+
+	v.phoneEl = phoneInput
+	v.captchaEl = captchaInput
+	ui.OnCleanup(func() {
+		if v.phoneEl == phoneInput {
+			v.phoneEl = nil
 		}
-		if v.State.RestoreFocus == state.FocusCaptcha {
-			captchaInput.Focus()
-			if v.State.RestoreSelection {
-				captchaInput.SetTextSelection(v.State.Form.CaptchaSel.Start, v.State.Form.CaptchaSel.End)
+		if v.captchaEl == captchaInput {
+			v.captchaEl = nil
+		}
+		v.composing = false
+	})
+
+	ui.Watch(func() bool {
+		return phoneInput.Composing() || captchaInput.Composing()
+	}, func(comp, _ bool) {
+		v.composing = comp
+	})
+
+	type restoreReq struct {
+		focus state.FocusTarget
+		sel   bool
+	}
+	ui.Watch(func() restoreReq {
+		st := v.stateSig.Get()
+		return restoreReq{focus: st.RestoreFocus, sel: st.RestoreSelection}
+	}, func(req, _ restoreReq) {
+		if req.focus == state.FocusNone && !req.sel {
+			return
+		}
+		st := v.stateSig.Peek()
+		switch req.focus {
+		case state.FocusPhone:
+			phoneInput.Focus()
+			if req.sel {
+				phoneInput.SetTextSelection(st.Form.PhoneSel.Start, st.Form.PhoneSel.End)
 			}
 			v.Dispatch(state.Event{Kind: state.EvConsumeRestore})
-		} else if v.State.RestoreSelection {
-			captchaInput.SetTextSelection(v.State.Form.CaptchaSel.Start, v.State.Form.CaptchaSel.End)
+		case state.FocusCaptcha:
+			captchaInput.Focus()
+			if req.sel {
+				captchaInput.SetTextSelection(st.Form.CaptchaSel.Start, st.Form.CaptchaSel.End)
+			}
+			v.Dispatch(state.Event{Kind: state.EvConsumeRestore})
+		default:
+			if req.sel {
+				phoneInput.SetTextSelection(st.Form.PhoneSel.Start, st.Form.PhoneSel.End)
+				captchaInput.SetTextSelection(st.Form.CaptchaSel.Start, st.Form.CaptchaSel.End)
+				v.Dispatch(state.Event{Kind: state.EvConsumeRestore})
+			}
 		}
-		if captchaInput.Composing() {
-			v.composing = true
-		}
-		if captchaInput.Focused() {
-			s, e := captchaInput.TextSelection()
-			v.State.Form.Focused = state.FocusCaptcha
-			v.State.Form.CaptchaSel = state.Selection{Start: s, End: e}
-		}
-
-		smsBtn := v.linkButton(c, "send_sms", v.State.SMSLabel(), 120, 36, !v.State.CanSendSMS())
-		if smsBtn.Clicked() {
-			v.Dispatch(state.Event{Kind: state.EvClickSendSMS})
-		}
-		ui.Box(c).Width(10)
 	})
-	if v.State.RestoreSelection && v.State.RestoreFocus == state.FocusNone {
-		v.Dispatch(state.Event{Kind: state.EvConsumeRestore})
-	}
 }
 
-func (v *ViewShell) accountsForm(c *ui.Context, highContrast bool) {
-	if v.State.Form.EditMode != state.EditNone {
-		v.accountEditForm(c, highContrast)
-		return
-	}
-	canAct := v.State.CanAct()
-	ui.Scroll(c.Key("accounts_scroll")).
+func (v *ViewShell) accountsForm() {
+	accounts := ui.NewMemoFunc(func() []loginui.Account {
+		return v.stateSig.Get().Model.Accounts
+	}, nil)
+	disabledFn := func() bool { return !v.stateSig.Get().CanAct() }
+
+	ui.ScrollView().Key("accounts_scroll").
 		Label("保存的账号").
-		TrackScroll(&v.accountsScroll).
-		FillWidth().
-		MaxHeight(accountsMaxH).
+		TrackScroll(v.accountsScroll).
+		Style(style.Width(style.Fill), style.MaxHeight(accountsMaxH)).
 		Children(func() {
-			ui.Column(c.Key("accounts_list")).FillWidth().Gap(8).Children(func() {
-				for _, acc := range v.State.Model.Accounts {
-					selected := acc.ID == v.State.Model.SelectedAccountID
-					v.accountItem(c, acc, selected, !canAct, highContrast)
-				}
+			ui.Column().Key("accounts_list").Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+				ui.For(accounts, func(acc loginui.Account) string { return acc.ID }, func(acc loginui.Account) {
+					v.accountItem(acc, disabledFn)
+				})
 			})
 		})
 
-	sel := v.State.SelectedAccount()
-	toolsDisabled := !canAct || sel == nil
-	ui.Row(c.Key("accounts_tools")).FillWidth().Justify(ui.Center).Gap(8).Margin(8, 0, 0, 0).Children(func() {
-		renameBtn := v.linkButton(c, "rename", "重命名", 0, 32, toolsDisabled)
-		if renameBtn.Clicked() {
+	toolsDisabled := func() bool {
+		st := v.stateSig.Get()
+		return !st.CanAct() || st.SelectedAccount() == nil
+	}
+	ui.Row().Key("accounts_tools").Style(style.Width(style.Fill), style.Justify(style.Center), style.Gap(8), style.Margin(8, 0, 0, 0)).Children(func() {
+		renameBtn := v.linkButton("rename", func() string { return "重命名" }, 0, 32, toolsDisabled)
+		renameBtn.OnClick(func() {
 			v.Dispatch(state.Event{Kind: state.EvBeginRename})
-		}
-		deleteBtn := v.linkButton(c, "delete", "删除账号", 0, 32, toolsDisabled)
-		if deleteBtn.Clicked() {
+		})
+		deleteBtn := v.linkButton("delete", func() string { return "删除账号" }, 0, 32, toolsDisabled)
+		deleteBtn.OnClick(func() {
 			v.Dispatch(state.Event{Kind: state.EvBeginDelete})
-		}
+		})
 	})
 }
 
-func (v *ViewShell) accountItem(c *ui.Context, acc loginui.Account, selected, disabled, highContrast bool) {
+func (v *ViewShell) accountItem(acc loginui.Account, disabled func() bool) {
+	c := v.ctx
 	accessLabel := strings.TrimSpace(acc.Label + " " + acc.MaskedPhone)
-	bg := colAccBg
-	border := colAccBg
-	fg := colWhite
-	if selected {
-		bg = colWhite
-		border = colWhite
-		fg = colAccSelText
+	isSelected := func() bool {
+		return v.stateSig.Get().Model.SelectedAccountID == acc.ID
 	}
-	if highContrast {
+	colors := func() (bg, border, fg style.Color) {
+		selected := isSelected()
+		hc, _ := v.preferences(c)
+		bg, border, fg = colAccBg, colAccBg, colWhite
 		if selected {
-			bg, border, fg = colWhite, colBlack, colBlack
-		} else {
-			bg, border, fg = colBlack, colWhite, colWhite
+			bg, border, fg = colWhite, colWhite, colAccSelText
 		}
+		if hc {
+			if selected {
+				bg, border, fg = colWhite, colBlack, colBlack
+			} else {
+				bg, border, fg = colBlack, colWhite, colWhite
+			}
+		}
+		return bg, border, fg
 	}
 
-	b := ui.ButtonBase(c.Key("account_"+acc.ID)).
+	hovered := ui.NewSignal(false)
+	b := ui.ButtonBase().Key("account_" + acc.ID).
 		Label(accessLabel).
-		FillWidth().
-		MinHeight(70).
-		Radius(18).
-		Padding(11, 14).
-		Border(2, border).
 		Disabled(disabled).
-		DimDisabled(false)
-	if !selected && !disabled && b.Hovered() && !highContrast {
-		bg = colAccHover
-		border = colAccHover
-		b.Border(2, border)
-	}
-	if b.FocusVisible() {
-		b.Border(2, colPrimaryBorder)
-	}
-	if disabled {
-		b.Opacity(0.55)
-	}
-	b.Background(bg)
+		DimDisabled(false).
+		OnHover(func(in bool) { hovered.Set(in) })
+	b.Style(
+		style.Width(style.Fill),
+		style.MinHeight(70),
+		style.Radius(18),
+		style.Padding(11, 14),
+		style.BorderWidth(2),
+		style.Dynamic(func() style.Attr {
+			bg, border, _ := colors()
+			selected := isSelected()
+			hc, _ := v.preferences(c)
+			dis := disabled()
+			if !selected && !dis && hovered.Get() && !hc {
+				bg = colAccHover
+				border = colAccHover
+			}
+			if dis {
+				return style.Of(style.Background(bg), style.BorderColor(border), style.Opacity(0.55))
+			}
+			return style.Of(style.Background(bg), style.BorderColor(border), style.Opacity(1))
+		}),
+		style.FocusVisible(style.BorderWidth(2), style.BorderColor(colPrimaryBorder)),
+	)
 	b.Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+		fgColor := func() style.Color {
+			_, _, fg := colors()
+			return fg
+		}
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
 			// Avatar circle.
-			ui.Box(c).Size(44, 44).Radius(22).Background(colAccAvatarBg).
-				Justify(ui.Center).AlignItems(ui.Center).Shrink(0).Children(func() {
-				ui.Icon(c, svgUser).Size(20, 20).TextColor(colWhite)
+			ui.Box().Style(style.Width(44), style.Height(44), style.Radius(22), style.Background(colAccAvatarBg), style.Justify(style.Center), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+				ui.Icon(svgUser).Style(style.Width(20), style.Height(20), style.TextColor(colWhite))
 			})
 			// Vertical divider.
-			ui.Box(c).Width(2).Height(38).Radius(1).Margin(0, 14).Background(fg.Alpha(0.30)).Shrink(0)
-			// Name + MaskedPhone / Tajiduo badge.
-			ui.Column(c).Grow(1).Children(func() {
-				ui.Text(c, acc.Label).Font(loginFont).FontSize(16).Bold().TextColor(fg).SingleLine().Ellipsis("…")
+			ui.Box().Style(
+				style.Width(2),
+				style.Height(38),
+				style.Radius(1),
+				style.Margin(0, 14),
+				style.Background(func() style.Color { return fgColor().Alpha(0.30) }),
+				style.NoShrink(true),
+			)
+			// Name + MaskedPhone.
+			ui.Column().Style(style.Grow(1)).Children(func() {
+				ui.Text(acc.Label).Style(
+					style.Font(loginFont),
+					style.FontSize(16),
+					style.FontWeight(style.Bold),
+					style.TextColor(fgColor),
+					style.SingleLine(true),
+					style.Ellipsis("…"),
+				)
 				if acc.MaskedPhone != "" {
-					ui.Text(c, acc.MaskedPhone).Font(loginFont).FontSize(12.5).FontWeight(600).
-						TextColor(fg.Alpha(0.80)).Margin(3, 0, 0, 0).SingleLine().Ellipsis("…")
+					ui.Text(acc.MaskedPhone).Style(
+						style.Font(loginFont),
+						style.FontSize(12.5),
+						style.FontWeight(600),
+						style.TextColor(func() style.Color { return fgColor().Alpha(0.80) }),
+						style.Margin(3, 0, 0, 0),
+						style.SingleLine(true),
+						style.Ellipsis("…"),
+					)
 				}
 			})
-			ui.Text(c, "本机").Font(loginFont).FontSize(11).TextColor(fg.Alpha(0.70)).Margin(0, 0, 0, 8).SingleLine().Shrink(0)
+			ui.Text("本机").Style(
+				style.Font(loginFont),
+				style.FontSize(11),
+				style.TextColor(func() style.Color { return fgColor().Alpha(0.70) }),
+				style.Margin(0, 0, 0, 8),
+				style.SingleLine(true),
+				style.NoShrink(true),
+			)
 		})
 	})
-	if b.Clicked() {
+	b.OnClick(func() {
 		v.Dispatch(state.Event{Kind: state.EvSelectAccount, AccountID: acc.ID})
-	}
+	})
 }
 
-func (v *ViewShell) accountEditForm(c *ui.Context, highContrast bool) {
-	acc := v.State.EditingAccount()
+func (v *ViewShell) accountEditForm() {
+	c := v.ctx
+	stInit := v.stateSig.Peek()
+	acc := stInit.EditingAccount()
 	if acc == nil {
-		v.Dispatch(state.Event{Kind: state.EvCancelEdit})
+		c.Post(func() {
+			v.Dispatch(state.Event{Kind: state.EvCancelEdit})
+		})
 		return
 	}
-	canAct := v.State.CanAct()
-	deletion := v.State.Form.EditMode == state.EditDelete
-	textCol := colText
-	borderCol := colInputBorder
-	if highContrast {
-		textCol = colBlack
-		borderCol = colBlack
+	deletion := stInit.Form.EditMode == state.EditDelete
+	disabledFn := func() bool { return !v.stateSig.Get().CanAct() }
+	textCol := func() style.Color {
+		hc, _ := v.preferences(c)
+		if hc {
+			return colBlack
+		}
+		return colText
+	}
+	borderCol := func() style.Color {
+		hc, _ := v.preferences(c)
+		if hc {
+			return colBlack
+		}
+		return colInputBorder
 	}
 
 	heading := "修改账号名称"
 	if deletion {
 		heading = "删除本机保存的账号？"
 	}
-	ui.Text(c.Key("edit_heading"), heading).Font(loginFont).FontSize(14).Bold().TextColor(textCol).Margin(2, 0, 4, 0)
+	ui.Text(heading).Key("edit_heading").Style(
+		style.Font(loginFont),
+		style.FontSize(14),
+		style.FontWeight(style.Bold),
+		style.TextColor(textCol),
+		style.Margin(2, 0, 4, 0),
+	)
 
 	summary := acc.Label
 	if acc.MaskedPhone != "" {
 		summary = acc.Label + " · " + acc.MaskedPhone
 	}
-	ui.Text(c.Key("edit_summary"), summary).Font(loginFont).FontSize(12.5).TextColor(textCol).Margin(0, 0, 10, 0)
+	ui.Text(summary).Key("edit_summary").Style(
+		style.Font(loginFont),
+		style.FontSize(12.5),
+		style.TextColor(textCol),
+		style.Margin(0, 0, 10, 0),
+	)
 
 	if !deletion {
-		draft := v.State.Form.RenameDraft
-		shell := ui.Row(c.Key("rename_group")).
+		renameFocused := ui.NewSignal(false)
+		var labelIn *ui.TextInputElement
+		shell := ui.Row().Key("rename_group").
 			Label("账号名称").
-			Width(fieldWidth).Height(fieldHeight).
-			Radius(fieldHeight/2).
-			Background(colInputBg).
-			Border(1.5, borderCol).
-			AlignItems(ui.Center).
-			Margin(0, 0, 12, 0)
-		if v.State.Form.Focused == state.FocusRename {
-			shell.Border(1.5, colInputFocus)
-		}
+			Style(
+				style.Width(fieldWidth),
+				style.Height(fieldHeight),
+				style.Radius(fieldHeight/2),
+				style.Background(colInputBg),
+				style.BorderWidth(1.5),
+				style.Align(style.Center),
+				style.Margin(0, 0, 12, 0),
+				style.BorderColor(func() style.Color {
+					if renameFocused.Get() || v.stateSig.Get().Form.Focused == state.FocusRename {
+						return colInputFocus
+					}
+					return borderCol()
+				}),
+			)
 		shell.Children(func() {
-			ui.Box(c).Width(22)
-			labelIn := ui.TextInput(c.Key("account_label"), &draft).
-				Label("账号名称").
+			ui.Box().Style(style.Width(22))
+			labelIn = ui.TextInput(v.renameSig).
 				Placeholder("账号名称").
-				PlaceholderColor(colMutedText).
 				MaxLength(32).
-				Font(loginFont).FontSize(15).FontWeight(600).
-				TextColor(textCol).
-				Background(colTransparent).
-				Border(0, colTransparent).
-				Padding(0, 0).
-				Grow(1).
-				Height(fieldHeight - 6).
-				Disabled(!canAct).
-				DimDisabled(false).
 				OnSubmit(func() {
 					if !v.composing {
 						v.Dispatch(state.Event{Kind: state.EvConfirmRename})
 					}
 				})
-			if draft != v.State.Form.RenameDraft {
-				v.Dispatch(state.Event{Kind: state.EvSetRenameDraft, Text: draft})
+			labelIn.Key("account_label").
+				Label("账号名称").
+				Style(
+					style.PlaceholderColor(colMutedText),
+					style.Font(loginFont),
+					style.FontSize(15),
+					style.FontWeight(600),
+					style.TextColor(textCol),
+					style.Background(colTransparent),
+					style.BorderWidth(0),
+					style.BorderColor(colTransparent),
+					style.Padding(0, 0),
+					style.Grow(1),
+					style.Height(fieldHeight-6),
+				).
+				Disabled(disabledFn).
+				DimDisabled(false).
+				OnChange(func() {
+					draft := v.renameSig.Peek()
+					if draft != v.State.Form.RenameDraft {
+						v.Dispatch(state.Event{Kind: state.EvSetRenameDraft, Text: draft})
+					}
+				}).
+				OnFocus(func(focused bool) {
+					renameFocused.Set(focused)
+					if focused {
+						s, e := labelIn.TextSelection()
+						v.State.Form.Focused = state.FocusRename
+						v.State.Form.RenameSel = state.Selection{Start: s, End: e}
+					}
+				})
+			ui.Box().Style(style.Width(22))
+		})
+
+		v.renameEl = labelIn
+		ui.OnCleanup(func() {
+			if v.renameEl == labelIn {
+				v.renameEl = nil
 			}
-			if v.State.RestoreFocus == state.FocusRename {
-				labelIn.Focus()
-				if v.State.RestoreSelection {
-					labelIn.SetTextSelection(v.State.Form.RenameSel.Start, v.State.Form.RenameSel.End)
-				}
-				v.Dispatch(state.Event{Kind: state.EvConsumeRestore})
+			v.composing = false
+		})
+		ui.Watch(labelIn.Composing, func(comp, _ bool) {
+			v.composing = comp
+		})
+		type restoreReq struct {
+			focus state.FocusTarget
+			sel   bool
+		}
+		ui.Watch(func() restoreReq {
+			st := v.stateSig.Get()
+			return restoreReq{focus: st.RestoreFocus, sel: st.RestoreSelection}
+		}, func(req, _ restoreReq) {
+			if req.focus != state.FocusRename {
+				return
 			}
-			if labelIn.Composing() {
-				v.composing = true
+			st := v.stateSig.Peek()
+			labelIn.Focus()
+			if req.sel {
+				labelIn.SetTextSelection(st.Form.RenameSel.Start, st.Form.RenameSel.End)
 			}
-			if labelIn.Focused() {
-				s, e := labelIn.TextSelection()
-				v.State.Form.Focused = state.FocusRename
-				v.State.Form.RenameSel = state.Selection{Start: s, End: e}
-			}
-			ui.Box(c).Width(22)
+			v.Dispatch(state.Event{Kind: state.EvConsumeRestore})
 		})
 	}
 
@@ -750,224 +1200,336 @@ func (v *ViewShell) accountEditForm(c *ui.Context, highContrast bool) {
 	if deletion {
 		confirmKey, confirmLabel = "confirm_delete", "确认删除"
 	}
-	ui.Row(c.Key("confirm_row")).FillWidth().Height(secondaryHeight).Children(func() {
-		confirmBtn := v.secondaryButton(c, confirmKey, confirmLabel, !canAct, highContrast)
-		if confirmBtn.Clicked() {
+	ui.Row().Key("confirm_row").Style(style.Width(style.Fill), style.Height(secondaryHeight)).Children(func() {
+		confirmBtn := v.secondaryButton(confirmKey, confirmLabel, disabledFn)
+		confirmBtn.OnClick(func() {
 			if deletion {
 				v.Dispatch(state.Event{Kind: state.EvConfirmDelete})
 			} else {
 				v.Dispatch(state.Event{Kind: state.EvConfirmRename})
 			}
-		}
+		})
 	})
-	ui.Box(c).Height(6)
-	ui.Row(c).FillWidth().Justify(ui.Center).Children(func() {
-		cancelBtn := v.linkButton(c, "cancel_edit", "取消", 0, 32, false)
-		if cancelBtn.Clicked() {
+	ui.Box().Style(style.Height(6))
+	ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center)).Children(func() {
+		cancelBtn := v.linkButton("cancel_edit", func() string { return "取消" }, 0, 32, func() bool { return false })
+		cancelBtn.OnClick(func() {
 			v.Dispatch(state.Event{Kind: state.EvCancelEdit})
-		}
+		})
 	})
 }
 
-func (v *ViewShell) cardFooter(c *ui.Context, highContrast bool) {
-	canAct := v.State.CanAct()
-	ui.Column(c.Key("footer")).
+func (v *ViewShell) cardFooter() {
+	disabledFn := func() bool { return !v.stateSig.Get().CanAct() }
+	ui.Column().Key("footer").
 		Label("登录操作").
-		FillWidth().
-		Height(footerHeight+footerInset).
-		Padding(0, 0, footerInset, 0).
-		AlignItems(ui.Center).
+		Style(style.Width(style.Fill), style.Height(footerHeight+footerInset), style.Padding(0, 0, footerInset, 0), style.Align(style.Center)).
 		Children(func() {
-			ui.Column(c.Key("footer_inner")).Width(fieldWidth).Height(footerHeight).Children(func() {
+			ui.Column().Key("footer_inner").Style(style.Width(fieldWidth), style.Height(footerHeight)).Children(func() {
 				// Row 1: Primary action pill (52px).
-				prim := v.primaryButton(c, "primary", v.State.PrimaryLabel(), !v.State.CanPrimary(), highContrast)
-				if prim.Clicked() {
+				prim := v.primaryButton(
+					"primary",
+					func() string { return v.stateSig.Get().PrimaryLabel() },
+					func() bool { return !v.stateSig.Get().CanPrimary() },
+				)
+				prim.OnClick(func() {
 					v.Dispatch(state.Event{Kind: state.EvClickPrimary})
-				}
+				})
 
-				ui.Box(c).Height(12)
+				ui.Box().Style(style.Height(12))
 
 				// Row 2: Secondary pills (44px), split 50/50 when both visible.
-				showOther := v.State.ShowOtherAccount()
-				showOfficial := v.State.ShowOfficial()
-				ui.Row(c.Key("secondary_row")).FillWidth().Height(secondaryHeight).Gap(10).Children(func() {
-					if showOther {
-						otherBtn := v.secondaryButton(c, "other_account", "其他账号", !canAct, highContrast)
-						if otherBtn.Clicked() {
+				ui.Row().Key("secondary_row").Style(style.Width(style.Fill), style.Height(secondaryHeight), style.Gap(10)).Children(func() {
+					ui.Show(func() bool { return v.stateSig.Get().ShowOtherAccount() }, func() {
+						otherBtn := v.secondaryButton("other_account", "其他账号", disabledFn)
+						otherBtn.OnClick(func() {
 							v.Dispatch(state.Event{Kind: state.EvClickOtherAccount})
-						}
-					}
-					if showOfficial {
-						offBtn := v.secondaryButton(c, "official", "使用官方启动器", !canAct, highContrast)
-						if offBtn.Clicked() {
+						})
+					})
+					ui.Show(func() bool { return v.stateSig.Get().ShowOfficial() }, func() {
+						offBtn := v.secondaryButton("official", "使用官方启动器", disabledFn)
+						offBtn.OnClick(func() {
 							v.Dispatch(state.Event{Kind: state.EvClickOfficial})
-						}
-					}
+						})
+					})
 				})
 
-				ui.Box(c).Height(10)
+				ui.Box().Style(style.Height(10))
 
 				// Row 3: Remember checkbox (26px, visible on phone screen only).
-				ui.Row(c.Key("remember_row")).FillWidth().Height(rememberHeight).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-					if v.State.ShowRemember() {
-						v.rememberCheckbox(c, !canAct, highContrast)
-					}
+				ui.Row().Key("remember_row").Style(style.Width(style.Fill), style.Height(rememberHeight), style.Justify(style.Center), style.Align(style.Center)).Children(func() {
+					ui.Show(func() bool { return v.stateSig.Get().ShowRemember() }, func() {
+						v.rememberCheckbox(disabledFn)
+					})
 				})
 			})
 		})
 }
 
-func (v *ViewShell) primaryButton(c *ui.Context, key, label string, disabled, highContrast bool) ui.Element {
-	b := ui.ButtonBase(c.Key(key)).
+func (v *ViewShell) primaryButton(key string, label func() string, disabled func() bool) ui.Element {
+	c := v.ctx
+	hovered := ui.NewSignal(false)
+	pressed := ui.NewSignal(false)
+	b := ui.ButtonBase().Key(key).
 		Label(label).
-		FillWidth().
-		Height(primaryHeight).
-		Radius(primaryHeight / 2).
-		Padding(3).
-		Disabled(disabled).
-		DimDisabled(false)
-
-	ringBg, ringBorder := colPrimaryRingBg, colPrimaryRingBd
-	if disabled {
-		ringBg, ringBorder = colTransparent, colTransparent
-	}
-	if highContrast {
-		ringBg, ringBorder = colWhite, colBlack
-	}
-	b.Background(ringBg).Border(1, ringBorder)
-
-	b.Children(func() {
-		inner := ui.Box(c).Fill().Radius((primaryHeight - 6) / 2).Justify(ui.Center).AlignItems(ui.Center)
-		textCol := colPrimaryText
-		switch {
-		case disabled:
-			inner.Background(colPrimaryDisBg).Border(1.2, colPrimaryDisBg)
-			textCol = colPrimaryDisTxt
-		case b.Pressed():
-			inner.Background(colPrimaryPress).Border(1.2, colPrimaryBorder)
-		case b.Hovered():
-			inner.Background(colWhite).Border(1.2, colInputFocus)
-		default:
-			inner.Gradient(colPrimaryTop, colPrimaryBot, 90).Border(1.2, colPrimaryBorder)
-		}
-		if b.FocusVisible() {
-			inner.Border(2, colPrimaryText)
-		}
-		if highContrast && !disabled {
-			inner.Background(colBlack).Border(2, colWhite)
-			textCol = colWhite
-		}
-		inner.Children(func() {
-			ui.Text(c, label).Font(loginFont).FontSize(16).Bold().TextColor(textCol).SingleLine()
-		})
-	})
-	return b
-}
-
-func (v *ViewShell) secondaryButton(c *ui.Context, key, label string, disabled, highContrast bool) ui.Element {
-	b := ui.ButtonBase(c.Key(key)).
-		Label(label).
-		Grow(1).
-		Height(secondaryHeight).
-		Radius(secondaryHeight/2).
-		Padding(4, 14).
-		Justify(ui.Center).AlignItems(ui.Center).
-		Border(2, colTransparent).
-		Disabled(disabled).
-		DimDisabled(false)
-	bg := colSecondBg
-	fg := colSecondText
-	switch {
-	case disabled:
-		b.Opacity(0.55)
-	case b.Pressed():
-		bg = colSecondPress
-		fg = colText
-	case b.Hovered():
-		bg = colSecondHover
-		fg = colText
-	}
-	if b.FocusVisible() {
-		b.Border(2, colPrimaryText)
-	}
-	if highContrast {
-		bg, fg = colWhite, colBlack
-		b.Border(2, colBlack)
-	}
-	b.Background(bg).Children(func() {
-		ui.Text(c, label).Font(loginFont).FontSize(14).Bold().TextColor(fg).SingleLine()
-	})
-	return b
-}
-
-func (v *ViewShell) linkButton(c *ui.Context, key, label string, width, height float32, disabled bool) ui.Element {
-	b := ui.ButtonBase(c.Key(key)).
-		Label(label).
-		Height(height).
-		Radius(height/2).
-		Padding(2, 8).
-		Justify(ui.Center).AlignItems(ui.Center).
-		Border(1.5, colTransparent).
-		Disabled(disabled).
-		DimDisabled(false)
-	if width > 0 {
-		b.Width(width).Shrink(0)
-	}
-	fg := colLinkText
-	switch {
-	case disabled:
-		fg = colLinkDisText
-	case b.Hovered():
-		fg = colBlack
-		b.Background(colLinkHoverBg)
-	}
-	if b.FocusVisible() {
-		b.Border(1.5, colPrimaryText)
-	}
-	b.Children(func() {
-		ui.Text(c, label).Font(loginFont).FontSize(13).Bold().TextColor(fg).SingleLine()
-	})
-	return b
-}
-
-func (v *ViewShell) rememberCheckbox(c *ui.Context, disabled, highContrast bool) {
-	checked := v.State.Form.Remember
-	cb := ui.CheckboxBase(c.Key("remember"), &checked).
-		Label("在此设备保存账号").
-		Height(rememberHeight).
-		AlignItems(ui.Center).
-		Gap(8).
 		Disabled(disabled).
 		DimDisabled(false).
-		OnChange(func() {
-			v.Dispatch(state.Event{Kind: state.EvSetRemember, Bool: checked})
+		OnHover(func(in bool) { hovered.Set(in) }).
+		OnPointer(func(ev ui.PointerEvent) {
+			switch ev.Kind {
+			case ui.PointerPress:
+				pressed.Set(true)
+			case ui.PointerRelease, ui.PointerCancel:
+				pressed.Set(false)
+			}
+		}).
+		Style(
+			style.Width(style.Fill),
+			style.Height(primaryHeight),
+			style.Radius(primaryHeight/2),
+			style.Padding(3),
+			style.BorderWidth(1),
+			style.Dynamic(func() style.Attr {
+				hc, _ := v.preferences(c)
+				dis := disabled()
+				ringBg, ringBorder := colPrimaryRingBg, colPrimaryRingBd
+				if dis {
+					ringBg, ringBorder = colTransparent, colTransparent
+				}
+				if hc {
+					ringBg, ringBorder = colWhite, colBlack
+				}
+				return style.Of(style.Background(ringBg), style.BorderColor(ringBorder))
+			}),
+		)
+
+	b.Children(func() {
+		inner := ui.Box().Style(
+			style.Width(style.Fill),
+			style.Height(style.Fill),
+			style.Radius((primaryHeight-6)/2),
+			style.Justify(style.Center),
+			style.Align(style.Center),
+			style.Dynamic(func() style.Attr {
+				hc, _ := v.preferences(c)
+				dis := disabled()
+				if hc && !dis {
+					return style.Of(style.Background(colBlack), style.BorderWidth(2), style.BorderColor(colWhite))
+				}
+				var base style.Attr
+				switch {
+				case dis:
+					base = style.Of(style.Background(colPrimaryDisBg), style.BorderWidth(1.2), style.BorderColor(colPrimaryDisBg))
+				case pressed.Get():
+					base = style.Of(style.Background(colPrimaryPress), style.BorderWidth(1.2), style.BorderColor(colPrimaryBorder))
+				case hovered.Get():
+					base = style.Of(style.Background(colWhite), style.BorderWidth(1.2), style.BorderColor(colInputFocus))
+				default:
+					base = style.Of(ui.GradientFill(ui.LinearGradient{From: colPrimaryTop, To: colPrimaryBot, Angle: 90}), style.BorderWidth(1.2), style.BorderColor(colPrimaryBorder))
+				}
+				if b.FocusVisible() {
+					return style.Of(base, style.BorderWidth(2), style.BorderColor(colPrimaryText))
+				}
+				return base
+			}),
+		)
+		inner.Children(func() {
+			ui.Text(label).Style(
+				style.Font(loginFont),
+				style.FontSize(16),
+				style.FontWeight(style.Bold),
+				style.SingleLine(true),
+				style.TextColor(func() style.Color {
+					hc, _ := v.preferences(c)
+					dis := disabled()
+					if dis {
+						return colPrimaryDisTxt
+					}
+					if hc {
+						return colWhite
+					}
+					return colPrimaryText
+				}),
+			)
 		})
-	if disabled {
-		cb.Opacity(0.50)
+	})
+	return b
+}
+
+func (v *ViewShell) secondaryButton(key, label string, disabled func() bool) ui.Element {
+	c := v.ctx
+	hovered := ui.NewSignal(false)
+	pressed := ui.NewSignal(false)
+	b := ui.ButtonBase().Key(key).
+		Label(label).
+		Disabled(disabled).
+		DimDisabled(false).
+		OnHover(func(in bool) { hovered.Set(in) }).
+		OnPointer(func(ev ui.PointerEvent) {
+			switch ev.Kind {
+			case ui.PointerPress:
+				pressed.Set(true)
+			case ui.PointerRelease, ui.PointerCancel:
+				pressed.Set(false)
+			}
+		}).
+		Style(
+			style.Grow(1),
+			style.Height(secondaryHeight),
+			style.Radius(secondaryHeight/2),
+			style.Padding(4, 14),
+			style.Justify(style.Center),
+			style.Align(style.Center),
+			style.BorderWidth(2),
+			style.Dynamic(func() style.Attr {
+				hc, _ := v.preferences(c)
+				dis := disabled()
+				if hc {
+					if dis {
+						return style.Of(style.Background(colWhite), style.BorderColor(colBlack), style.Opacity(0.55))
+					}
+					return style.Of(style.Background(colWhite), style.BorderColor(colBlack), style.Opacity(1))
+				}
+				bg := colSecondBg
+				switch {
+				case dis:
+					return style.Of(style.Background(bg), style.BorderColor(colTransparent), style.Opacity(0.55))
+				case pressed.Get():
+					bg = colSecondPress
+				case hovered.Get():
+					bg = colSecondHover
+				}
+				return style.Of(style.Background(bg), style.BorderColor(colTransparent), style.Opacity(1))
+			}),
+			style.FocusVisible(style.BorderWidth(2), style.BorderColor(colPrimaryText)),
+		)
+	b.Children(func() {
+		ui.Text(label).Style(
+			style.Font(loginFont),
+			style.FontSize(14),
+			style.FontWeight(style.Bold),
+			style.SingleLine(true),
+			style.TextColor(func() style.Color {
+				hc, _ := v.preferences(c)
+				if hc {
+					return colBlack
+				}
+				if !disabled() && (pressed.Get() || hovered.Get()) {
+					return colText
+				}
+				return colSecondText
+			}),
+		)
+	})
+	return b
+}
+
+func (v *ViewShell) linkButton(key string, label func() string, width, height float32, disabled func() bool) ui.Element {
+	hovered := ui.NewSignal(false)
+	attrs := []style.Attr{
+		style.Height(height),
+		style.Radius(height / 2),
+		style.Padding(2, 8),
+		style.Justify(style.Center),
+		style.Align(style.Center),
+		style.BorderWidth(1.5),
+		style.BorderColor(colTransparent),
+		style.Hover(style.Background(colLinkHoverBg)),
+		style.Disabled(style.Background(colTransparent)),
+		style.FocusVisible(style.BorderWidth(1.5), style.BorderColor(colPrimaryText)),
 	}
-	ringBorder := colCheckRing
-	ringWidth := float32(1.6)
-	if !disabled && cb.Hovered() {
-		ringBorder = colInputFocus
+	if width > 0 {
+		attrs = append(attrs, style.Width(width), style.NoShrink(true))
 	}
-	if cb.FocusVisible() {
-		ringBorder = colPrimaryText
-		ringWidth = 2.2
-	}
-	labelCol := colCheckLabel
-	if highContrast {
-		ringBorder = colBlack
-		labelCol = colBlack
-	}
+	b := ui.ButtonBase().Key(key).
+		Label(label).
+		Disabled(disabled).
+		DimDisabled(false).
+		OnHover(func(in bool) { hovered.Set(in) }).
+		Style(attrs...)
+	b.Children(func() {
+		ui.Text(label).Style(
+			style.Font(loginFont),
+			style.FontSize(13),
+			style.FontWeight(style.Bold),
+			style.SingleLine(true),
+			style.TextColor(func() style.Color {
+				if disabled() {
+					return colLinkDisText
+				}
+				if hovered.Get() {
+					return colBlack
+				}
+				return colLinkText
+			}),
+		)
+	})
+	return b
+}
+
+func (v *ViewShell) rememberCheckbox(disabled func() bool) {
+	c := v.ctx
+	hovered := ui.NewSignal(false)
+	cb := ui.CheckboxBase(v.rememberSig).Key("remember").
+		Label("在此设备保存账号").
+		Disabled(disabled).
+		DimDisabled(false).
+		OnHover(func(in bool) { hovered.Set(in) }).
+		OnChange(func() {
+			v.Dispatch(state.Event{Kind: state.EvSetRemember, Bool: v.rememberSig.Peek()})
+		}).
+		Style(
+			style.Height(rememberHeight),
+			style.Align(style.Center),
+			style.Gap(8),
+			style.Disabled(style.Opacity(0.50)),
+		)
+
 	cb.Children(func() {
-		dot := ui.Box(c).Size(18, 18).Radius(9).Justify(ui.Center).AlignItems(ui.Center)
-		if checked {
-			dot.Background(colText).Border(ringWidth, colText).Children(func() {
-				ui.Icon(c, svgCheck).Size(12, 12).TextColor(colWhite)
+		dot := ui.Box().Style(
+			style.Width(18),
+			style.Height(18),
+			style.Radius(9),
+			style.Justify(style.Center),
+			style.Align(style.Center),
+			style.Dynamic(func() style.Attr {
+				checked := v.rememberSig.Get()
+				hc, _ := v.preferences(c)
+				ringBorder := colCheckRing
+				ringWidth := float32(1.6)
+				if !disabled() && hovered.Get() {
+					ringBorder = colInputFocus
+				}
+				if cb.FocusVisible() {
+					ringBorder = colPrimaryText
+					ringWidth = 2.2
+				}
+				if hc {
+					ringBorder = colBlack
+				}
+				if checked {
+					return style.Of(style.Background(colText), style.BorderWidth(ringWidth), style.BorderColor(colText))
+				}
+				return style.Of(style.Background(colWhite), style.BorderWidth(ringWidth), style.BorderColor(ringBorder))
+			}),
+		)
+		dot.Children(func() {
+			ui.Show(v.rememberSig, func() {
+				ui.Icon(svgCheck).Style(style.Width(12), style.Height(12), style.TextColor(colWhite))
 			})
-		} else {
-			dot.Background(colWhite).Border(ringWidth, ringBorder)
-		}
-		ui.Text(c, "在此设备保存账号").Font(loginFont).FontSize(12).FontWeight(600).TextColor(labelCol).SingleLine()
+		})
+		ui.Text("在此设备保存账号").Style(
+			style.Font(loginFont),
+			style.FontSize(12),
+			style.FontWeight(600),
+			style.SingleLine(true),
+			style.TextColor(func() style.Color {
+				hc, _ := v.preferences(c)
+				if hc {
+					return colBlack
+				}
+				return colCheckLabel
+			}),
+		)
 	})
 }

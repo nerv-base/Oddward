@@ -5,6 +5,7 @@ package native
 import (
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/nerv-base/Oddward/internal/branding"
@@ -45,51 +46,51 @@ const (
 )
 
 var (
-	colHeader        = ui.Hex("#1E1F22")
-	colBody          = ui.Hex("#E3E3E3")
-	colStatus        = ui.Hex("#2B2C30")
-	colInputBg       = ui.Hex("#FFFFFF")
-	colInputBorder   = ui.Hex("#D0D1D3")
-	colInputFocus    = ui.Hex("#55575C")
-	colText          = ui.Hex("#2A2B2E")
-	colMutedText     = ui.Hex("#8A8C90")
-	colBezelTop      = ui.Hex("#4B4C51")
-	colBezelBottom   = ui.Hex("#2A2B2F")
-	colBezelBorder   = ui.RGBA(0x7A, 0x7B, 0x80, 0.40)
-	colBannerBezel   = ui.Hex("#3A3B3F")
-	colSeam          = ui.Hex("#B4B5B8")
-	colWhite         = ui.Hex("#FFFFFF")
-	colBlack         = ui.Hex("#000000")
-	colTransparent   = ui.RGBA(0, 0, 0, 0)
-	colPrimaryRingBg = ui.Hex("#F6F6F6")
-	colPrimaryRingBd = ui.Hex("#D3D4D6")
-	colPrimaryTop    = ui.Hex("#FDFDFD")
-	colPrimaryBot    = ui.Hex("#EDEDED")
-	colPrimaryBorder = ui.Hex("#8E9094")
-	colPrimaryText   = ui.Hex("#1F2023")
-	colPrimaryPress  = ui.Hex("#E2E2E2")
-	colPrimaryDisBg  = ui.Hex("#D3D3D4")
-	colPrimaryDisTxt = ui.Hex("#8B8C90")
-	colSecondBg      = ui.Hex("#D4D4D5")
-	colSecondHover   = ui.Hex("#CACACC")
-	colSecondPress   = ui.Hex("#BEBFC1")
-	colSecondText    = ui.Hex("#46484C")
-	colLinkText      = ui.Hex("#3A3B3F")
-	colLinkHoverBg   = ui.RGBA(0, 0, 0, 0.06)
-	colLinkDisText   = ui.Hex("#75777B")
-	colGhostHover    = ui.RGBA(255, 255, 255, 0.12)
-	colGhostPress    = ui.RGBA(255, 255, 255, 0.20)
-	colGhostFocus    = ui.RGBA(255, 255, 255, 0.80)
-	colCheckRing     = ui.Hex("#9C9EA2")
-	colCheckLabel    = ui.Hex("#5F6165")
-	colAccBg         = ui.Hex("#26272B")
-	colAccHover      = ui.Hex("#34353A")
-	colAccSelText    = ui.Hex("#4A4C50")
-	colAccAvatarBg   = ui.Hex("#3B3C41")
-	colTagBorder     = ui.RGBA(255, 255, 255, 0.50)
-	colTagText       = ui.RGBA(255, 255, 255, 0.80)
-	colScrollbar     = ui.Hex("#A2A4A8")
-	colSelection     = ui.Hex("#8E9094")
+	colHeader        = s.Hex("#1E1F22")
+	colBody          = s.Hex("#E3E3E3")
+	colStatus        = s.Hex("#2B2C30")
+	colInputBg       = s.Hex("#FFFFFF")
+	colInputBorder   = s.Hex("#D0D1D3")
+	colInputFocus    = s.Hex("#55575C")
+	colText          = s.Hex("#2A2B2E")
+	colMutedText     = s.Hex("#8A8C90")
+	colBezelTop      = s.Hex("#4B4C51")
+	colBezelBottom   = s.Hex("#2A2B2F")
+	colBezelBorder   = s.RGBA(0x7A, 0x7B, 0x80, 0.40)
+	colBannerBezel   = s.Hex("#3A3B3F")
+	colSeam          = s.Hex("#B4B5B8")
+	colWhite         = s.Hex("#FFFFFF")
+	colBlack         = s.Hex("#000000")
+	colTransparent   = s.RGBA(0, 0, 0, 0)
+	colPrimaryRingBg = s.Hex("#F6F6F6")
+	colPrimaryRingBd = s.Hex("#D3D4D6")
+	colPrimaryTop    = s.Hex("#FDFDFD")
+	colPrimaryBot    = s.Hex("#EDEDED")
+	colPrimaryBorder = s.Hex("#8E9094")
+	colPrimaryText   = s.Hex("#1F2023")
+	colPrimaryPress  = s.Hex("#E2E2E2")
+	colPrimaryDisBg  = s.Hex("#D3D3D4")
+	colPrimaryDisTxt = s.Hex("#8B8C90")
+	colSecondBg      = s.Hex("#D4D4D5")
+	colSecondHover   = s.Hex("#CACACC")
+	colSecondPress   = s.Hex("#BEBFC1")
+	colSecondText    = s.Hex("#46484C")
+	colLinkText      = s.Hex("#3A3B3F")
+	colLinkHoverBg   = s.RGBA(0, 0, 0, 0.06)
+	colLinkDisText   = s.Hex("#75777B")
+	colGhostHover    = s.RGBA(255, 255, 255, 0.12)
+	colGhostPress    = s.RGBA(255, 255, 255, 0.20)
+	colGhostFocus    = s.RGBA(255, 255, 255, 0.80)
+	colCheckRing     = s.Hex("#9C9EA2")
+	colCheckLabel    = s.Hex("#5F6165")
+	colAccBg         = s.Hex("#26272B")
+	colAccHover      = s.Hex("#34353A")
+	colAccSelText    = s.Hex("#4A4C50")
+	colAccAvatarBg   = s.Hex("#3B3C41")
+	colTagBorder     = s.RGBA(255, 255, 255, 0.50)
+	colTagText       = s.RGBA(255, 255, 255, 0.80)
+	colScrollbar     = s.Hex("#A2A4A8")
+	colSelection     = s.Hex("#8E9094")
 )
 
 var (
@@ -103,24 +104,23 @@ var (
 
 // OverlayMaskColor returns the backdrop mask color behind the login card.
 // High contrast or disabled Windows transparency falls back to opaque black.
-func OverlayMaskColor(highContrast, transparencyEnabled bool) ui.Color {
+func OverlayMaskColor(highContrast, transparencyEnabled bool) s.Color {
 	if highContrast || !transparencyEnabled {
-		return ui.Color{R: 0, G: 0, B: 0, A: 255}
+		return s.RGB(0, 0, 0)
 	}
-	return ui.Color{R: 0, G: 0, B: 0, A: 166}
+	return s.Hex("#000000A6")
 }
 
 // BannerColors returns the pill background, border and monochrome foreground
 // for the welcome banner, respecting high contrast and reduced transparency.
-func BannerColors(highContrast, transparencyEnabled bool) (bg, border, fg ui.Color) {
+func BannerColors(highContrast, transparencyEnabled bool) (bg, border, fg s.Color) {
 	if highContrast {
 		return colBlack, colWhite, colWhite
 	}
-	alpha := uint8(235)
 	if !transparencyEnabled {
-		alpha = 255
+		return s.RGB(0xE3, 0xE3, 0xE3), colBannerBezel, colText
 	}
-	return ui.Color{R: 0xE3, G: 0xE3, B: 0xE3, A: alpha}, colBannerBezel, colText
+	return s.Hex("#E3E3E3EB"), colBannerBezel, colText
 }
 
 // OverlayCardScale computes the uniform zoom factor that fits the 420×520 card

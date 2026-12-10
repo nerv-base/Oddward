@@ -17,7 +17,7 @@ func TestNativeNewsBalancesPrimaryOnSharedBaseline(t *testing.T) {
 		for _, flow := range []state.Flow{state.Ready, state.Paused, state.Failed, state.Running} {
 			s := NewShell(settled(flow))
 			t.Cleanup(s.Dispose)
-			tt := ui.NewTester(s.View, size[0], size[1])
+			tt := ui.NewTester(s.View, float32(size[0]), float32(size[1]))
 			news, ok := tt.Find("官方公告")
 			if !ok {
 				t.Fatal("missing connected cover and announcements")

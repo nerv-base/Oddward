@@ -17,7 +17,7 @@ func TestHomeTransferUsesCompactDockAndTemporaryDetails(t *testing.T) {
 		m := downloadFixture(state.DownloadRunning, state.StageNetwork)
 		m.Download.Rate, m.Download.ETA = 3<<20, 442
 		s := NewShell(m)
-		tt := ui.NewTester(s.View, size[0], size[1])
+		tt := ui.NewTester(s.View, float32(size[0]), float32(size[1]))
 		pause, pauseOK := tt.AccessByRole(ui.RoleButton, "暂停下载")
 		gear, gearOK := tt.AccessByRole(ui.RoleButton, "游戏设置")
 		if !pauseOK || !gearOK || pause.Bounds.H != homeDockHeight || gear.Bounds.H != homeDockHeight {
@@ -29,7 +29,7 @@ func TestHomeTransferUsesCompactDockAndTemporaryDetails(t *testing.T) {
 		if tt.HasText("MB/s") || !tt.HasText("07:22") {
 			t.Fatal("only reported remaining time belongs in the compact dock")
 		}
-		tt.Move(pause.Bounds.X+pause.Bounds.W/2, pause.Bounds.Y+pause.Bounds.H/2)
+		tt.MoveTo(ui.Point{X: pause.Bounds.X + pause.Bounds.W/2, Y: pause.Bounds.Y + pause.Bounds.H/2})
 		tt.Frame()
 		popup, ok := tt.AccessByRole(ui.RoleGroup, "下载详情")
 		if !ok || popup.Bounds.W > homeTransferWidth+4 || popup.Bounds.H > 152 || popup.Bounds.Y+popup.Bounds.H >= pause.Bounds.Y || !tt.HasText("3.0 MB/s") || tt.HasText("本地复用") {
@@ -46,7 +46,7 @@ func TestHomeTransferUsesCompactDockAndTemporaryDetails(t *testing.T) {
 		if !reached {
 			t.Fatal("the transfer action is not keyboard reachable")
 		}
-		tt.Move(500, 280)
+		tt.MoveTo(ui.Point{X: 500, Y: 280})
 		tt.Frame()
 		if _, ok := tt.AccessByRole(ui.RoleGroup, "下载详情"); ok {
 			t.Fatal("hover details stayed open after leaving the dock")
@@ -128,7 +128,7 @@ func TestRenderCompactHomeFrames(t *testing.T) {
 				if !ok {
 					t.Fatalf("missing download action %q", tc.peekLabel)
 				}
-				tt.Move(button.Bounds.X+button.Bounds.W/2, button.Bounds.Y+button.Bounds.H/2)
+				tt.MoveTo(ui.Point{X: button.Bounds.X + button.Bounds.W/2, Y: button.Bounds.Y + button.Bounds.H/2})
 				tt.Frame()
 			}
 			file, err := os.Create(filepath.Join(out, tc.name+".png"))
@@ -156,7 +156,7 @@ func TestHomeCancelRequiresConfirmation(t *testing.T) {
 	if !ok {
 		t.Fatal("missing download action")
 	}
-	tt.Move(pause.Bounds.X+pause.Bounds.W/2, pause.Bounds.Y+pause.Bounds.H/2)
+	tt.MoveTo(ui.Point{X: pause.Bounds.X + pause.Bounds.W/2, Y: pause.Bounds.Y + pause.Bounds.H/2})
 	tt.Frame()
 	if err := tt.Click("取消任务"); err != nil {
 		t.Fatal(err)
@@ -183,7 +183,7 @@ func TestHomeTransferSummaryShowsVerifyAndRebuildThroughput(t *testing.T) {
 		if !ok {
 			t.Fatalf("missing verify capsule: texts=%q", tt.Texts())
 		}
-		tt.Move(primary.Bounds.X+primary.Bounds.W/2, primary.Bounds.Y+primary.Bounds.H/2)
+		tt.MoveTo(ui.Point{X: primary.Bounds.X + primary.Bounds.W/2, Y: primary.Bounds.Y + primary.Bounds.H/2})
 		tt.Frame()
 		popup, ok := tt.AccessByRole(ui.RoleGroup, "下载详情")
 		if !ok || popup.Bounds.W > homeTransferWidth+4 || popup.Bounds.H > 152 || popup.Bounds.Y+popup.Bounds.H >= primary.Bounds.Y {
@@ -210,7 +210,7 @@ func TestHomeTransferSummaryShowsVerifyAndRebuildThroughput(t *testing.T) {
 		if !ok {
 			t.Fatalf("missing rebuild capsule: texts=%q", tt.Texts())
 		}
-		tt.Move(primary.Bounds.X+primary.Bounds.W/2, primary.Bounds.Y+primary.Bounds.H/2)
+		tt.MoveTo(ui.Point{X: primary.Bounds.X + primary.Bounds.W/2, Y: primary.Bounds.Y + primary.Bounds.H/2})
 		tt.Frame()
 		popup, ok := tt.AccessByRole(ui.RoleGroup, "下载详情")
 		if !ok || popup.Bounds.W > homeTransferWidth+4 || popup.Bounds.H > 152 {
@@ -237,7 +237,7 @@ func TestHomeTransferSummaryShowsVerifyAndRebuildThroughput(t *testing.T) {
 		if !ok {
 			t.Fatalf("missing commit capsule: texts=%q", tt.Texts())
 		}
-		tt.Move(primary.Bounds.X+primary.Bounds.W/2, primary.Bounds.Y+primary.Bounds.H/2)
+		tt.MoveTo(ui.Point{X: primary.Bounds.X + primary.Bounds.W/2, Y: primary.Bounds.Y + primary.Bounds.H/2})
 		tt.Frame()
 		popup, ok := tt.AccessByRole(ui.RoleGroup, "下载详情")
 		if !ok || popup.Bounds.W > homeTransferWidth+4 || popup.Bounds.H > 152 {
@@ -269,7 +269,7 @@ func TestHomeTransferPeekReplacesAccountSlotWithoutBlockingAccounts(t *testing.T
 		t.Fatal("account row missing at rest")
 	}
 	// Approaching the account row directly must keep it clickable without opening transfer details.
-	tt.Move(acct.Bounds.X+acct.Bounds.W/2, acct.Bounds.Y+acct.Bounds.H/2)
+	tt.MoveTo(ui.Point{X: acct.Bounds.X + acct.Bounds.W/2, Y: acct.Bounds.Y + acct.Bounds.H/2})
 	tt.Frame()
 	if _, ok := tt.AccessByRole(ui.RoleGroup, "下载详情"); ok {
 		t.Fatal("hovering account row directly must not hijack into transfer details")
@@ -288,7 +288,7 @@ func TestHomeTransferPeekReplacesAccountSlotWithoutBlockingAccounts(t *testing.T
 	if !ok {
 		t.Fatal("missing pause button")
 	}
-	tt.Move(pause.Bounds.X+pause.Bounds.W/2, pause.Bounds.Y+pause.Bounds.H/2)
+	tt.MoveTo(ui.Point{X: pause.Bounds.X + pause.Bounds.W/2, Y: pause.Bounds.Y + pause.Bounds.H/2})
 	tt.Frame()
 	popup, ok := tt.AccessByRole(ui.RoleGroup, "下载详情")
 	if !ok {
@@ -301,13 +301,13 @@ func TestHomeTransferPeekReplacesAccountSlotWithoutBlockingAccounts(t *testing.T
 		t.Fatalf("transfer card must sit directly above capsule, gap=%v popup=%+v pause=%+v", gap, popup.Bounds, pause.Bounds)
 	}
 	// Moving into the left side of the 236px summary card must keep it open.
-	tt.Move(popup.Bounds.X+16, popup.Bounds.Y+popup.Bounds.H/2)
+	tt.MoveTo(ui.Point{X: popup.Bounds.X + 16, Y: popup.Bounds.Y + popup.Bounds.H/2})
 	tt.Frame()
 	if _, ok := tt.AccessByRole(ui.RoleGroup, "下载详情"); !ok {
 		t.Fatal("pointer on left side of transfer summary dismissed the card")
 	}
 	// Leaving the dock restores the account row and dismisses the card.
-	tt.Move(500, 280)
+	tt.MoveTo(ui.Point{X: 500, Y: 280})
 	tt.Frame()
 	if _, ok := tt.AccessByRole(ui.RoleGroup, "下载详情"); ok {
 		t.Fatal("transfer summary stayed open after leaving dock")

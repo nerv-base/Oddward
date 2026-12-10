@@ -8,6 +8,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/nerv-base/Oddward/internal/launcher/state"
@@ -416,10 +417,9 @@ func (q galleryQuilt) cameraBounds(viewW, viewH, zoom float32) (minX, maxX, minY
 	return minX, maxX, minY, maxY
 }
 
-func (s *Shell) stepGalleryCanvasPhysics(c *ui.Context, q galleryQuilt, viewW, viewH float32) {
+func (s *Shell) stepGalleryCanvasPhysics(now time.Time, q galleryQuilt, viewW, viewH float32) bool {
 	st := &s.gallery.canvas
 	st.ensureInit()
-	now := c.Now()
 	dt := float32(0.016)
 	if !st.lastTick.IsZero() {
 		raw := float32(now.Sub(st.lastTick).Seconds())
@@ -438,11 +438,11 @@ func (s *Shell) stepGalleryCanvasPhysics(c *ui.Context, q galleryQuilt, viewW, v
 			st.camX = clampFloat32(st.camX, minX, maxX)
 			st.camY = clampFloat32(st.camY, minY, maxY)
 		}
-		return
+		return false
 	}
 
 	if st.dragging {
-		return
+		return false
 	}
 
 	// Integrate damped inertia velocity.
@@ -473,10 +473,7 @@ func (s *Shell) stepGalleryCanvasPhysics(c *ui.Context, q galleryQuilt, viewW, v
 	} else {
 		st.camX, st.camY = targetX, targetY
 	}
-
-	if moving {
-		c.AnimationFrame()
-	}
+	return moving
 }
 
 func (s *Shell) adjustGalleryCanvasZoom(q galleryQuilt, viewW, viewH, factor, anchorX, anchorY float32) {
@@ -513,94 +510,208 @@ func galleryCanvasTileThumbEdge(sw, sh, dpiScale float32) int {
 	}
 }
 
-// galleryInfiniteCanvas renders the seamless sharp-cornered multi-scale
+func galleryCanvasHeartRect(sw, sh float32) (rect ui.Rect, inset, iconSize float32) {
+	_ = sh
+	heartSize := float32(28)
+	inset = 8
+	iconSize = 13
+	if sw < 240 {
+		heartSize = 22
+		inset = 6
+		iconSize = 11
+	}
+	return ui.Rect{X: sw - heartSize - inset, Y: inset, W: heartSize, H: heartSize}, inset, iconSize
+}
+
+func (s *Shell) galleryCanvasViewport(c *ui.Context) (float32, float32) {
+	sz := ui.Untrack(c.Size().Get)
+	return max(sz.Width, 480), max(sz.Height, 360)
+}
+
+func (s *Shell) galleryCanvasHitTile(q galleryQuilt, viewW, viewH, cx, cy float32) (asset GalleryAsset, onHeart bool, ok bool) {
+	st := &s.gallery.canvas
+	assets := s.gallery.assets
+	if len(assets) == 0 || st.zoom <= 0 || q.rows == 0 {
+		return GalleryAsset{}, false, false
+	}
+	worldY := st.camY + (cy-viewH/2)/st.zoom
+	row := int(math.Floor(float64((worldY - q.originY) / galleryCanvasUnitH)))
+	rowStart := max(0, row-2)
+	rowEnd := min(q.rows-1, row+1)
+	for r := rowStart; r <= rowEnd; r++ {
+		for _, ti := range q.rowBuckets[r] {
+			qt := q.tiles[ti]
+			if qt.assetIdx < 0 || qt.assetIdx >= len(assets) {
+				continue
+			}
+			wr := q.tileWorldRect(qt)
+			sx := float32(math.Round(float64(viewW/2 + (wr.X-st.camX)*st.zoom)))
+			sy := float32(math.Round(float64(viewH/2 + (wr.Y-st.camY)*st.zoom)))
+			sx1 := float32(math.Round(float64(viewW/2 + (wr.X+wr.W-st.camX)*st.zoom)))
+			sy1 := float32(math.Round(float64(viewH/2 + (wr.Y+wr.H-st.camY)*st.zoom)))
+			sw := max(sx1-sx, 1)
+			sh := max(sy1-sy, 1)
+			if cx >= sx && cx < sx+sw && cy >= sy && cy < sy+sh {
+				a := assets[qt.assetIdx]
+				heartRect, _, _ := galleryCanvasHeartRect(sw, sh)
+				lx, ly := cx-sx, cy-sy
+				hitHeart := !s.Model.Gallery.SelectMode && !a.Invalid &&
+					heartRect.W > 0 && lx >= heartRect.X && lx <= heartRect.X+heartRect.W &&
+					ly >= heartRect.Y && ly <= heartRect.Y+heartRect.H
+				return a, hitHeart, true
+			}
+		}
+	}
+	return GalleryAsset{}, false, false
+}
+
+// galleryInfiniteCanvasMount renders the seamless sharp-cornered multi-scale
 // infinite gallery wall with O(visible) row-bucket culling, rubber-band finite
 // edges, left-drag inertia panning, wheel scroll & Ctrl+wheel zoom.
-func (s *Shell) galleryInfiniteCanvas(c *ui.Context, viewW, viewH float32, opaque bool, tone ui.Color) {
+// The outer canvasEl stays stably mounted across camera updates so active
+// pointer drags never lose capture.
+func (s *Shell) galleryInfiniteCanvasMount(opaque bool) {
+	c := ui.Current()
+	sig := s.ensureSignals()
 	st := &s.gallery.canvas
 	st.ensureInit()
-	assets := s.gallery.assets
-	if len(assets) == 0 {
-		return
-	}
-	quilt := st.ensureQuilt(assets, s.gallery.rowsRev)
-	if st.cameraRev != s.gallery.rowsRev {
-		st.recenter(quilt, viewW, viewH)
-		st.cameraRev = s.gallery.rowsRev
-	}
-	s.stepGalleryCanvasPhysics(c, quilt, viewW, viewH)
-	st.hoveredID = 0
 
-	handleCanvasInput := func(ev ui.InputEvent, offsetX, offsetY float32, tileAsset *GalleryAsset, heartRect ui.Rect) bool {
-		cx := ev.X + offsetX
-		cy := ev.Y + offsetY
-		switch ev.Kind {
-		case ui.InputZoom:
-			if ev.Scale > 0 && ev.Scale != 1 {
-				s.adjustGalleryCanvasZoom(quilt, viewW, viewH, ev.Scale, cx, cy)
-				return true
-			}
+	draggingSig := ui.NewSignal(false)
+	var canvasEl ui.Element
+
+	loop := ui.OnFrame(func(f ui.Frame) bool {
+		assets := s.gallery.assets
+		if len(assets) == 0 || s.Model.Page != state.Gallery || s.Model.Gallery.ViewMode != state.GalleryViewCanvas || s.Model.Gallery.ViewerOpen {
 			return false
-		case ui.InputScroll:
-			if ev.Mods&ui.Ctrl != 0 {
-				if ev.DY == 0 {
-					return false
-				}
-				factor := float32(1.12)
-				if ev.DY > 0 {
-					factor = 1 / factor
-				}
-				s.adjustGalleryCanvasZoom(quilt, viewW, viewH, factor, cx, cy)
-				return true
+		}
+		viewW, viewH := s.galleryCanvasViewport(c)
+		quilt := st.ensureQuilt(assets, s.gallery.rowsRev)
+		moving := s.stepGalleryCanvasPhysics(f.Now, quilt, viewW, viewH)
+		s.markDirty(dirtyGalleryCanvas)
+		canvasEl.Repaint()
+		return moving
+	})
+	loop.Stop()
+	sig.canvasLoop = loop
+	ui.OnCleanup(func() {
+		loop.Stop()
+		if sig.canvasLoop == loop {
+			sig.canvasLoop = nil
+		}
+		st.dragging = false
+		st.hoveredID = 0
+	})
+
+	startPhysics := func() {
+		st.lastTick = c.Now()
+		loop.Start()
+	}
+
+	canvasEl = ui.Box().Key("gallery-infinite-canvas").Style(
+		style.Position(style.Absolute),
+		style.Left(0), style.Right(0), style.Top(0), style.Bottom(0),
+		style.Overflow(style.Clip),
+		style.Cursor(func() style.CursorShape {
+			if draggingSig.Get() {
+				return style.CursorGrabbing
 			}
-			dx, dy := ev.DX, ev.DY
-			if ev.Mods&ui.Shift != 0 && dx == 0 {
-				dx, dy = dy, 0
-			}
-			if dx == 0 && dy == 0 {
+			return style.CursorGrab
+		}),
+	).Label("无限画廊画布").AutoFocus()
+
+	ui.Watch(sig.galleryCanvas.Get, func(_, _ uint64) {
+		canvasEl.Repaint()
+	})
+	ui.Watch(sig.gallery.Get, func(_, _ uint64) {
+		canvasEl.Repaint()
+	})
+
+	canvasEl.OnPinch(func(pn ui.Pinch) {
+		if pn.Scale <= 0 || pn.Scale == 1 || len(s.gallery.assets) == 0 {
+			return
+		}
+		viewW, viewH := s.galleryCanvasViewport(c)
+		quilt := st.ensureQuilt(s.gallery.assets, s.gallery.rowsRev)
+		s.adjustGalleryCanvasZoom(quilt, viewW, viewH, pn.Scale, pn.X, pn.Y)
+		s.markDirty(dirtyGalleryCanvas | dirtyGallery)
+		canvasEl.Repaint()
+	}).OnScroll(func(ev ui.ScrollEvent) bool {
+		if len(s.gallery.assets) == 0 {
+			return false
+		}
+		viewW, viewH := s.galleryCanvasViewport(c)
+		quilt := st.ensureQuilt(s.gallery.assets, s.gallery.rowsRev)
+		if ev.Mods&ui.Ctrl != 0 {
+			if ev.DY == 0 {
 				return false
 			}
-			st.velX, st.velY = 0, 0
-			st.camX += dx / st.zoom
-			st.camY += dy / st.zoom
-			minX, maxX, minY, maxY := quilt.cameraBounds(viewW, viewH, st.zoom)
-			pad := float32(48) / st.zoom
-			if !s.motion() {
-				pad = 0
+			factor := float32(1.12)
+			if ev.DY > 0 {
+				factor = 1 / factor
 			}
-			st.camX = clampFloat32(st.camX, minX-pad, maxX+pad)
-			st.camY = clampFloat32(st.camY, minY-pad, maxY+pad)
-			if s.motion() {
-				c.AnimationFrame()
-			}
+			s.adjustGalleryCanvasZoom(quilt, viewW, viewH, factor, ev.X, ev.Y)
+			s.markDirty(dirtyGalleryCanvas | dirtyGallery)
+			canvasEl.Repaint()
 			return true
-		case ui.InputPointerDown:
+		}
+		dx, dy := ev.DX, ev.DY
+		if ev.Mods&ui.Shift != 0 && dx == 0 {
+			dx, dy = dy, 0
+		}
+		if dx == 0 && dy == 0 {
+			return false
+		}
+		st.velX, st.velY = 0, 0
+		st.camX += dx / st.zoom
+		st.camY += dy / st.zoom
+		minX, maxX, minY, maxY := quilt.cameraBounds(viewW, viewH, st.zoom)
+		pad := float32(48) / st.zoom
+		if !s.motion() {
+			pad = 0
+		}
+		st.camX = clampFloat32(st.camX, minX-pad, maxX+pad)
+		st.camY = clampFloat32(st.camY, minY-pad, maxY+pad)
+		s.markDirty(dirtyGalleryCanvas)
+		canvasEl.Repaint()
+		if s.motion() {
+			startPhysics()
+		}
+		return true
+	}).OnPointer(func(ev ui.PointerEvent) {
+		if len(s.gallery.assets) == 0 {
+			return
+		}
+		viewW, viewH := s.galleryCanvasViewport(c)
+		quilt := st.ensureQuilt(s.gallery.assets, s.gallery.rowsRev)
+		switch ev.Kind {
+		case ui.PointerPress:
 			if ev.Button != 0 {
-				return false
+				return
 			}
+			loop.Stop()
+			hitAsset, onHeart, hit := s.galleryCanvasHitTile(quilt, viewW, viewH, ev.X, ev.Y)
 			st.dragging = true
+			draggingSig.Set(true)
 			st.dragMoved = false
-			st.dragOnHeart = tileAsset != nil && !s.Model.Gallery.SelectMode && !tileAsset.Invalid &&
-				heartRect.W > 0 && ev.X >= heartRect.X && ev.X <= heartRect.X+heartRect.W &&
-				ev.Y >= heartRect.Y && ev.Y <= heartRect.Y+heartRect.H
+			st.dragOnHeart = onHeart
 			st.velX, st.velY = 0, 0
-			st.dragStartX, st.dragStartY = cx, cy
-			st.dragLastX, st.dragLastY = cx, cy
-			st.dragLastTime = ev.Time
-			if tileAsset != nil {
-				st.dragAssetID = tileAsset.ID
+			st.dragStartX, st.dragStartY = ev.X, ev.Y
+			st.dragLastX, st.dragLastY = ev.X, ev.Y
+			st.dragLastTime = c.Now()
+			if hit {
+				st.dragAssetID = hitAsset.ID
 			} else {
 				st.dragAssetID = 0
 			}
-			return true
-		case ui.InputPointerMove:
+		case ui.PointerMove:
 			if !st.dragging {
-				return false
+				return
 			}
-			dx := cx - st.dragLastX
-			dy := cy - st.dragLastY
+			now := c.Now()
+			dx := ev.X - st.dragLastX
+			dy := ev.Y - st.dragLastY
 			if !st.dragMoved {
-				if math.Hypot(float64(cx-st.dragStartX), float64(cy-st.dragStartY)) >= 6 {
+				if math.Hypot(float64(ev.X-st.dragStartX), float64(ev.Y-st.dragStartY)) >= 6 {
 					st.dragMoved = true
 				}
 			}
@@ -616,31 +727,34 @@ func (s *Shell) galleryInfiniteCanvas(c *ui.Context, viewW, viewH float32, opaqu
 				}
 				st.camX += wx
 				st.camY += wy
-				if !st.dragLastTime.IsZero() && ev.Time.After(st.dragLastTime) {
-					dt := float32(ev.Time.Sub(st.dragLastTime).Seconds())
+				if !st.dragLastTime.IsZero() && now.After(st.dragLastTime) {
+					dt := float32(now.Sub(st.dragLastTime).Seconds())
 					if dt > 0.002 && dt < 0.2 {
 						st.velX = st.velX*0.35 + (wx/dt)*0.65
 						st.velY = st.velY*0.35 + (wy/dt)*0.65
 					}
 				}
+				s.markDirty(dirtyGalleryCanvas)
+				canvasEl.Repaint()
 			}
-			st.dragLastX, st.dragLastY = cx, cy
-			st.dragLastTime = ev.Time
-			return true
-		case ui.InputPointerUp:
+			st.dragLastX, st.dragLastY = ev.X, ev.Y
+			st.dragLastTime = now
+		case ui.PointerRelease, ui.PointerCancel:
 			if !st.dragging {
-				return false
+				return
 			}
 			wasMoved := st.dragMoved
 			wasOnHeart := st.dragOnHeart
 			targetID := st.dragAssetID
 			st.dragging = false
+			draggingSig.Set(false)
 			st.dragMoved = false
 			st.dragOnHeart = false
 			st.dragAssetID = 0
-			if ev.Canceled {
+			if ev.Kind == ui.PointerCancel {
 				st.velX, st.velY = 0, 0
-				return true
+				s.markDirty(dirtyGalleryCanvas)
+				return
 			}
 			if !wasMoved && targetID > 0 {
 				st.velX, st.velY = 0, 0
@@ -658,45 +772,30 @@ func (s *Shell) galleryInfiniteCanvas(c *ui.Context, viewW, viewH float32, opaqu
 					s.gallery.viewer.reset(targetID)
 					s.Dispatch(state.Event{Kind: state.GalleryOpenViewer, Gallery: state.GalleryPayload{AssetID: targetID}})
 				}
-				return true
+				return
 			}
 			if s.motion() {
-				c.AnimationFrame()
+				startPhysics()
+			} else {
+				minX, maxX, minY, maxY := quilt.cameraBounds(viewW, viewH, st.zoom)
+				st.camX = clampFloat32(st.camX, minX, maxX)
+				st.camY = clampFloat32(st.camY, minY, maxY)
+				s.markDirty(dirtyGalleryCanvas)
+				canvasEl.Repaint()
 			}
-			return true
 		}
-		return false
-	}
-
-	// Visible row bucket window: tiles span at most 3 atomic rows, so scanning
-	// [rowStart-3 .. rowEnd] is strictly O(visible) even for 10,000+ works.
-	visMinY := st.camY - viewH/(2*st.zoom)
-	visMaxY := st.camY + viewH/(2*st.zoom)
-	rowStart := max(0, int(math.Floor(float64((visMinY-quilt.originY)/galleryCanvasUnitH)))-3)
-	rowEnd := min(quilt.rows-1, int(math.Ceil(float64((visMaxY-quilt.originY)/galleryCanvasUnitH)))+1)
-
-	canvasEl := ui.Box(c.Key("gallery-infinite-canvas")).Absolute().Left(0).Right(0).Top(0).Bottom(0).Clip().
-		Label("无限画廊画布").AutoFocus()
-	if st.dragging {
-		canvasEl.Cursor(ui.CursorGrabbing)
-	} else {
-		canvasEl.Cursor(ui.CursorGrab)
-	}
-	// Precompute opaque quilt interior bounds on screen to avoid painting
-	// hundreds of background grid dots completely occluded behind opaque tiles.
-	qScreenX0 := viewW/2 + (quilt.originX-st.camX)*st.zoom
-	qScreenX1 := viewW/2 + (quilt.originX+quilt.worldW-st.camX)*st.zoom
-	qScreenY0 := viewH/2 + (quilt.originY-st.camY)*st.zoom
-	// Exclude bottom 3 atomic rows where the ragged skyline may leave gaps.
-	solidRows := max(quilt.rows-3, 0)
-	qScreenY1 := viewH/2 + (quilt.originY+float32(solidRows)*galleryCanvasUnitH-st.camY)*st.zoom
-
-	canvasEl.HandleInput(func(ev ui.InputEvent) bool {
-		return handleCanvasInput(ev, 0, 0, nil, ui.Rect{})
 	}).Draw(func(p *ui.Painter, r ui.Rect) {
-		if opaque {
+		if opaque || len(s.gallery.assets) == 0 {
 			return
 		}
+		quilt := st.ensureQuilt(s.gallery.assets, s.gallery.rowsRev)
+		viewW, viewH := max(r.W, 480), max(r.H, 360)
+		qScreenX0 := viewW/2 + (quilt.originX-st.camX)*st.zoom
+		qScreenX1 := viewW/2 + (quilt.originX+quilt.worldW-st.camX)*st.zoom
+		qScreenY0 := viewH/2 + (quilt.originY-st.camY)*st.zoom
+		solidRows := max(quilt.rows-3, 0)
+		qScreenY1 := viewH/2 + (quilt.originY+float32(solidRows)*galleryCanvasUnitH-st.camY)*st.zoom
+
 		dotStep := 48 * st.zoom
 		if dotStep >= 22 {
 			// If the opaque interior covers the entire viewport, skip dot grid completely.
@@ -711,7 +810,7 @@ func (s *Shell) galleryInfiniteCanvas(c *ui.Context, viewW, viewH float32, opaqu
 			if offY < 0 {
 				offY += dotStep
 			}
-			dotColor := ui.RGBA(255, 255, 255, .04)
+			dotColor := style.RGBA(255, 255, 255, .04)
 			for y := r.Y + offY; y < r.Y+r.H; y += dotStep {
 				inSolidY := y >= r.Y+qScreenY0 && y <= r.Y+qScreenY1
 				for x := r.X + offX; x < r.X+r.W; x += dotStep {
@@ -723,64 +822,89 @@ func (s *Shell) galleryInfiniteCanvas(c *ui.Context, viewW, viewH float32, opaqu
 			}
 		}
 	}).Children(func() {
-		// Prefetch margin in world coordinates so horizontal binary search
-		// visits only columns intersecting [prefetchMinX, prefetchMaxX].
-		prefMinX := st.camX - (viewW/2+320)/st.zoom
-		prefMaxX := st.camX + (viewW/2+320)/st.zoom
-		// Max tile span is 3 atomic columns.
-		minCol := int(math.Floor(float64((prefMinX-quilt.originX)/galleryCanvasUnitW))) - 3
-		maxCol := int(math.Ceil(float64((prefMaxX - quilt.originX) / galleryCanvasUnitW)))
-		warningColor := s.wishWarningColor()
-
-		for r := rowStart; r <= rowEnd; r++ {
-			bucket := quilt.rowBuckets[r]
-			startIdx := 0
-			if len(bucket) > 12 {
-				startIdx = sort.Search(len(bucket), func(i int) bool {
-					return quilt.tiles[bucket[i]].col >= minCol
-				})
+		ui.Dynamic(func() {
+			_ = sig.galleryCanvas.Get()
+			_ = sig.gallery.Get()
+			_ = sig.tone.Get()
+			sz := c.Size().Get()
+			viewW, viewH := max(sz.Width, 480), max(sz.Height, 360)
+			assets := s.gallery.assets
+			if len(assets) == 0 {
+				return
 			}
-			for bi := startIdx; bi < len(bucket); bi++ {
-				qt := quilt.tiles[bucket[bi]]
-				if qt.col > maxCol {
-					break
-				}
-				if qt.assetIdx < 0 || qt.assetIdx >= len(assets) {
-					continue
-				}
-				asset := assets[qt.assetIdx]
-				wr := quilt.tileWorldRect(qt)
-				// Snap both edges to integer DIPs so flush adjacent tiles never show subpixel cracks.
-				sx := float32(math.Round(float64(viewW/2 + (wr.X-st.camX)*st.zoom)))
-				sy := float32(math.Round(float64(viewH/2 + (wr.Y-st.camY)*st.zoom)))
-				sx1 := float32(math.Round(float64(viewW/2 + (wr.X+wr.W-st.camX)*st.zoom)))
-				sy1 := float32(math.Round(float64(viewH/2 + (wr.Y+wr.H-st.camY)*st.zoom)))
-				sw := max(sx1-sx, 1)
-				sh := max(sy1-sy, 1)
-				thumbEdge := galleryCanvasTileThumbEdge(sw, sh, s.gallery.dpiScale)
+			st.ensureInit()
+			quilt := st.ensureQuilt(assets, s.gallery.rowsRev)
+			if st.cameraRev != s.gallery.rowsRev {
+				st.recenter(quilt, viewW, viewH)
+				st.cameraRev = s.gallery.rowsRev
+			}
 
-				if sx+sw < -40 || sx > viewW+40 || sy+sh < -40 || sy > viewH+40 {
-					if sx+sw >= -320 && sx <= viewW+320 && sy+sh >= -240 && sy <= viewH+240 {
-						s.prefetchGalleryThumb(asset, thumbEdge)
+			tone := s.toneText()
+			// Visible row bucket window: tiles span at most 3 atomic rows, so scanning
+			// [rowStart-3 .. rowEnd] is strictly O(visible) even for 10,000+ works.
+			visMinY := st.camY - viewH/(2*st.zoom)
+			visMaxY := st.camY + viewH/(2*st.zoom)
+			rowStart := max(0, int(math.Floor(float64((visMinY-quilt.originY)/galleryCanvasUnitH)))-3)
+			rowEnd := min(quilt.rows-1, int(math.Ceil(float64((visMaxY-quilt.originY)/galleryCanvasUnitH)))+1)
+
+			// Prefetch margin in world coordinates so horizontal binary search
+			// visits only columns intersecting [prefetchMinX, prefetchMaxX].
+			prefMinX := st.camX - (viewW/2+320)/st.zoom
+			prefMaxX := st.camX + (viewW/2+320)/st.zoom
+			// Max tile span is 3 atomic columns.
+			minCol := int(math.Floor(float64((prefMinX-quilt.originX)/galleryCanvasUnitW))) - 3
+			maxCol := int(math.Ceil(float64((prefMaxX - quilt.originX) / galleryCanvasUnitW)))
+			warningColor := s.wishWarningColor()
+
+			for r := rowStart; r <= rowEnd; r++ {
+				bucket := quilt.rowBuckets[r]
+				startIdx := 0
+				if len(bucket) > 12 {
+					startIdx = sort.Search(len(bucket), func(i int) bool {
+						return quilt.tiles[bucket[i]].col >= minCol
+					})
+				}
+				for bi := startIdx; bi < len(bucket); bi++ {
+					qt := quilt.tiles[bucket[bi]]
+					if qt.col > maxCol {
+						break
 					}
-					continue
+					if qt.assetIdx < 0 || qt.assetIdx >= len(assets) {
+						continue
+					}
+					asset := assets[qt.assetIdx]
+					wr := quilt.tileWorldRect(qt)
+					// Snap both edges to integer DIPs so flush adjacent tiles never show subpixel cracks.
+					sx := float32(math.Round(float64(viewW/2 + (wr.X-st.camX)*st.zoom)))
+					sy := float32(math.Round(float64(viewH/2 + (wr.Y-st.camY)*st.zoom)))
+					sx1 := float32(math.Round(float64(viewW/2 + (wr.X+wr.W-st.camX)*st.zoom)))
+					sy1 := float32(math.Round(float64(viewH/2 + (wr.Y+wr.H-st.camY)*st.zoom)))
+					sw := max(sx1-sx, 1)
+					sh := max(sy1-sy, 1)
+					thumbEdge := galleryCanvasTileThumbEdge(sw, sh, s.gallery.dpiScale)
+
+					if sx+sw < -40 || sx > viewW+40 || sy+sh < -40 || sy > viewH+40 {
+						if sx+sw >= -320 && sx <= viewW+320 && sy+sh >= -240 && sy <= viewH+240 {
+							s.prefetchGalleryThumb(asset, thumbEdge)
+						}
+						continue
+					}
+					s.galleryCanvasTile(qt.assetIdx, asset, sx, sy, sw, sh, thumbEdge, opaque, tone, warningColor, draggingSig)
 				}
-				s.galleryCanvasTile(c, qt.assetIdx, asset, sx, sy, sw, sh, thumbEdge, opaque, tone, warningColor, handleCanvasInput)
 			}
-		}
+		})
 	})
 }
 
 func (s *Shell) galleryCanvasTile(
-	c *ui.Context,
 	assetIdx int,
 	asset GalleryAsset,
 	sx, sy, sw, sh float32,
 	thumbEdge int,
 	opaque bool,
-	tone ui.Color,
-	warningColor ui.Color,
-	handleInput func(ev ui.InputEvent, offsetX, offsetY float32, tileAsset *GalleryAsset, heartRect ui.Rect) bool,
+	tone style.Color,
+	warningColor style.Color,
+	draggingSig *ui.Signal[bool],
 ) {
 	selected := s.gallery.selected[asset.ID]
 	focused := s.Model.Gallery.FocusedID == asset.ID
@@ -789,52 +913,65 @@ func (s *Shell) galleryCanvasTile(
 
 	// Scale corner controls cleanly to match 1x1 compact vs 2x2/3x3 feature tiles.
 	compact := sw < 240
-	heartSize := float32(28)
-	heartInset := float32(8)
-	heartIconSize := float32(13)
-	if compact {
-		heartSize = 22
-		heartInset = 6
-		heartIconSize = 11
+	heartRect, heartInset, heartIconSize := galleryCanvasHeartRect(sw, sh)
+
+	bg := style.RGBA(12, 13, 18, 1)
+	if opaque {
+		bg = s.theme.Surface
 	}
-	heartRect := ui.Rect{X: sw - heartSize - heartInset, Y: heartInset, W: heartSize, H: heartSize}
+	bmp := s.galleryThumb(asset, thumbEdge)
+	assetID := asset.ID
+
+	hoveredSig := ui.NewSignal(false)
+	isHovered := func() bool {
+		return hoveredSig.Get() && !draggingSig.Get()
+	}
 
 	// Flush seamless photographic tile: sharp 90° corners, zero gap, zero shadow.
-	tile := ui.Box(c.Key(meta.tileKey)).
-		Absolute().Left(sx).Top(sy).Size(sw, sh).
-		Clip().
-		Role(ui.RoleButton).Label(label).Tooltip(label).
-		Background(ui.RGBA(12, 13, 18, 1))
-	if opaque {
-		tile.Background(s.theme.Surface)
-	}
+	tile := ui.Box().Key(meta.tileKey).
+		Style(
+			style.Position(style.Absolute),
+			style.Left(sx), style.Top(sy),
+			style.Width(sw), style.Height(sh),
+			style.Overflow(style.Clip),
+			style.Background(bg),
+			style.Cursor(func() style.CursorShape {
+				if draggingSig.Get() {
+					return style.CursorGrabbing
+				}
+				return style.CursorPointer
+			}),
+			style.BorderWidth(func() float32 {
+				switch {
+				case selected || focused || isHovered():
+					return 2
+				case bmp == nil:
+					return 1
+				default:
+					return 0
+				}
+			}),
+			style.BorderColor(func() style.Color {
+				switch {
+				case selected:
+					return tone
+				case focused || isHovered():
+					return tone.Alpha(.88)
+				case bmp == nil:
+					return style.RGBA(255, 255, 255, .06)
+				default:
+					return style.Transparent
+				}
+			}),
+		).Role(ui.RoleButton).Label(label).Tooltip(label)
 
-	hovered := tile.Hovered() && !s.gallery.canvas.dragging
-	if hovered {
-		s.gallery.canvas.hoveredID = asset.ID
-	}
-	if s.gallery.canvas.dragging {
-		tile.Cursor(ui.CursorGrabbing)
-	} else {
-		tile.Cursor(ui.CursorPointer)
-	}
-
-	bmp := s.galleryThumb(asset, thumbEdge)
-	switch {
-	case selected:
-		tile.Border(2, tone)
-	case hovered || focused:
-		tile.Border(2, tone.Alpha(.88))
-	case bmp == nil:
-		tile.Border(1, ui.RGBA(255, 255, 255, .06))
-	}
-
-	assetID := asset.ID
-	tile.HandleInput(func(ev ui.InputEvent) bool {
-		if a, ok := s.galleryAssetByID(assetID); ok {
-			return handleInput(ev, sx, sy, &a, heartRect)
+	tile.OnHover(func(in bool) {
+		hoveredSig.Set(in)
+		if in && !s.gallery.canvas.dragging {
+			s.gallery.canvas.hoveredID = assetID
+		} else if s.gallery.canvas.hoveredID == assetID {
+			s.gallery.canvas.hoveredID = 0
 		}
-		return handleInput(ev, sx, sy, nil, heartRect)
 	}).ContextMenu(func(m *ui.Menu) {
 		if a, ok := s.galleryAssetByID(assetID); ok {
 			s.galleryAssetContextMenu(m, a)
@@ -842,20 +979,21 @@ func (s *Shell) galleryCanvasTile(
 	}).Children(func() {
 		if bmp != nil {
 			// Full-bleed edge-to-edge cover on the seamless wall; clicking opens the uncropped viewer.
-			ui.Image(c.Key(meta.imgKey), bmp).
-				Absolute().Left(0).Right(0).Top(0).Bottom(0).Fit(ui.Cover).Label(asset.FileName).PassThrough()
+			ui.Image(bmp).
+				Fit(ui.Cover).Key(meta.imgKey).
+				Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(0), style.Bottom(0)).Label(asset.FileName).PassThrough(true)
 		} else if asset.IsVideo() && asset.Available && !asset.Invalid {
 			iconSz := float32(26)
 			if compact {
 				iconSz = 20
 			}
-			ui.Column(c).Fill().Justify(ui.Center).AlignItems(ui.Center).Gap(5).PassThrough().Children(func() {
-				ui.Box(c).TextColor(tone.Alpha(.85)).Children(func() { glyph(c, "\uE714", iconSz) })
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Justify(style.Center), style.Align(style.Center), style.Gap(5)).PassThrough(true).Children(func() {
+				ui.Box().Style(style.TextColor(tone.Alpha(.85))).Children(func() { glyph("\uE714", iconSz) })
 				sub := "MP4 录像"
 				if asset.VideoCodec != "" {
 					sub = asset.VideoCodec + " 录像"
 				}
-				ui.Text(c, sub).FontSize(11).TextColor(muted).SingleLine()
+				ui.Text(sub).Style(style.FontSize(11), style.TextColor(muted), style.SingleLine(true))
 			})
 		} else {
 			placeholder := "加载中…"
@@ -864,94 +1002,114 @@ func (s *Shell) galleryCanvasTile(
 			} else if !asset.Available {
 				placeholder = "源文件不存在"
 			}
-			ui.Row(c).Fill().Justify(ui.Center).AlignItems(ui.Center).PassThrough().Children(func() {
-				ui.Text(c, placeholder).FontSize(11).TextColor(muted).SingleLine()
+			ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Justify(style.Center), style.Align(style.Center)).PassThrough(true).Children(func() {
+				ui.Text(placeholder).Style(style.FontSize(11), style.TextColor(muted), style.SingleLine(true))
 			})
 		}
 
 		// Calm hover scrim with filename & resolution — absent at rest so the wall breathes.
-		if hovered && sw >= 140 {
-			scrimH := float32(52)
-			if compact {
-				scrimH = 40
-			}
-			ui.Box(c).Absolute().Left(0).Right(0).Bottom(0).Height(scrimH).PassThrough().LinearGradient(ui.LinearGradient{
-				Angle: 180,
-				Stops: []ui.GradientStop{
-					{Color: ui.Transparent, At: 0},
-					{Color: ui.RGBA(8, 9, 13, .84), At: 1},
-				},
-			})
-			ui.Row(c).Absolute().Left(8).Right(8).Bottom(7).AlignItems(ui.Center).Gap(6).PassThrough().Children(func() {
-				name := asset.FileName
-				if name == "" {
-					name = "未命名作品"
+		if sw >= 140 {
+			ui.Show(isHovered, func() {
+				scrimH := float32(52)
+				if compact {
+					scrimH = 40
 				}
-				ui.Text(c, name).FontSize(11).FontWeight(600).TextColor(paper).SingleLine().Grow(1).Shrink(1)
-				if !compact && !asset.IsVideo() && asset.Width > 0 && asset.Height > 0 {
-					mono(c, fmt.Sprintf("%dx%d", asset.Width, asset.Height), 10).TextColor(muted)
-				}
+				ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(0), style.Height(scrimH), ui.GradientFill(ui.LinearGradient{
+					Angle: 180,
+					Stops: []ui.GradientStop{
+						{Color: style.Transparent, At: 0},
+						{Color: style.RGBA(8, 9, 13, .84), At: 1},
+					},
+				})).PassThrough(true)
+
+				ui.Row().Style(style.Position(style.Absolute), style.Left(8), style.Right(8), style.Bottom(7), style.Align(style.Center), style.Gap(6)).PassThrough(true).Children(func() {
+					name := asset.FileName
+					if name == "" {
+						name = "未命名作品"
+					}
+					ui.Text(name).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(paper), style.SingleLine(true), style.Grow(1), style.Shrink(1))
+					if !compact && !asset.IsVideo() && asset.Width > 0 && asset.Height > 0 {
+						mono(fmt.Sprintf("%dx%d", asset.Width, asset.Height), 10).Style(style.TextColor(muted))
+					}
+				})
 			})
 		}
 
 		// Minimal corner indicators: error/missing always visible; archive/tags appear subtly on hover.
-		showStatus := asset.Invalid || !asset.Available || (hovered && sw >= 170)
-		if showStatus {
-			badgeText, badgeBg, badgeFg := galleryStatusBadge(asset, tone, opaque, warningColor)
-			if badgeText != "" {
-				ui.Row(c).Absolute().Left(8).Top(8).Height(20).Padding(0, 7).Radius(4).
-					AlignItems(ui.Center).Background(badgeBg).PassThrough().Children(func() {
-					ui.Text(c, badgeText).FontSize(10).FontWeight(600).TextColor(badgeFg).SingleLine()
-				})
+		ui.DynamicOn(func() bool {
+			return asset.Invalid || !asset.Available || (isHovered() && sw >= 170)
+		}, func(showStatus bool) {
+			if showStatus {
+				badgeText, badgeBg, badgeFg := galleryStatusBadge(asset, tone, opaque, warningColor)
+				if badgeText != "" {
+					ui.Row().Style(style.Position(style.Absolute), style.Left(8), style.Top(8), style.Height(20), style.Padding(0, 7), style.Radius(4), style.Align(style.Center), style.Background(badgeBg)).PassThrough(true).Children(func() {
+						ui.Text(badgeText).Style(style.FontSize(10), style.FontWeight(600), style.TextColor(badgeFg), style.SingleLine(true))
+					})
+				}
+			} else if asset.HasArchived && sw >= 120 {
+				ui.Box().Style(style.Position(style.Absolute), style.Left(8), style.Top(8), style.Width(5), style.Height(5), style.Radius(2.5), style.Background(tone)).PassThrough(true)
 			}
-		} else if asset.HasArchived && sw >= 120 {
-			ui.Box(c).Absolute().Left(8).Top(8).Size(5, 5).Radius(2.5).Background(tone).PassThrough()
-		}
+		})
 
 		// Video duration badge stays legible at rest so videos stand out from stills.
 		if asset.IsVideo() && sw >= 110 {
 			durText := meta.durationText
-			bottomPos := float32(8)
-			if hovered && sw >= 140 {
-				bottomPos = 28
-			}
 			pillH := float32(20)
 			if compact {
 				pillH = 18
 			}
-			ui.Row(c).Absolute().Right(8).Bottom(bottomPos).Height(pillH).Padding(0, 6).Radius(4).Gap(4).
-				AlignItems(ui.Center).Background(ui.RGBA(8, 9, 13, .80)).PassThrough().Children(func() {
-				ui.Box(c).TextColor(tone).Children(func() { glyph(c, "\uE768", 8) })
-				mono(c, durText, 10).TextColor(paper)
+			ui.Row().Style(
+				style.Position(style.Absolute),
+				style.Right(8),
+				style.Bottom(func() style.Length {
+					if isHovered() && sw >= 140 {
+						return style.Px(28)
+					}
+					return style.Px(8)
+				}),
+				style.Height(pillH), style.Padding(0, 6), style.Radius(4), style.Gap(4),
+				style.Align(style.Center), style.Background(style.RGBA(8, 9, 13, .80)),
+			).PassThrough(true).Children(func() {
+				ui.Box().Style(style.TextColor(tone)).Children(func() { glyph("\uE768", 8) })
+				mono(durText, 10).Style(style.TextColor(paper))
 			})
 		}
 
 		// Top-right selection badge or favorite heart.
 		if s.Model.Gallery.SelectMode {
-			checkBg := ui.RGBA(12, 13, 16, .74)
-			checkBorder := ui.RGBA(255, 255, 255, .48)
+			checkBg := style.RGBA(12, 13, 16, .74)
+			checkBorder := style.RGBA(255, 255, 255, .48)
 			if selected {
 				checkBg = tone
 				checkBorder = tone
 			}
-			ui.Row(c).Absolute().Right(heartInset).Top(heartInset).Size(22, 22).Radius(11).
-				Justify(ui.Center).AlignItems(ui.Center).Background(checkBg).Border(1.5, checkBorder).PassThrough().Children(func() {
+			ui.Row().Style(style.Position(style.Absolute), style.Right(heartInset), style.Top(heartInset), style.Width(22), style.Height(22), style.Radius(11), style.Justify(style.Center), style.Align(style.Center), style.Background(checkBg), style.BorderWidth(1.5), style.BorderColor(checkBorder)).PassThrough(true).Children(func() {
 				if selected {
-					ui.Box(c).TextColor(ink).Children(func() { glyph(c, "\uE73E", 12) })
+					ui.Box().Style(style.TextColor(ink)).Children(func() { glyph("\uE73E", 12) })
 				}
 			})
-		} else if !asset.Invalid && (asset.Favorited || hovered) && sw >= 110 {
-			iconKey := "\uEB51"
-			iconColor := paper.Alpha(.85)
-			btnBg := ui.RGBA(10, 12, 18, .66)
-			if asset.Favorited {
-				iconKey = "\uEB52"
-				iconColor = tone
-				btnBg = ui.RGBA(10, 12, 18, .78)
-			}
-			ui.Row(c).Absolute().Left(heartRect.X).Top(heartRect.Y).Size(heartRect.W, heartRect.H).Radius(heartRect.W / 2).
-				Justify(ui.Center).AlignItems(ui.Center).Background(btnBg).TextColor(iconColor).PassThrough().Children(func() {
-				glyph(c, iconKey, heartIconSize)
+		} else if !asset.Invalid && sw >= 110 {
+			ui.Show(func() bool {
+				return asset.Favorited || isHovered()
+			}, func() {
+				iconKey := "\uEB51"
+				iconColor := paper.Alpha(.85)
+				btnBg := style.RGBA(10, 12, 18, .66)
+				if asset.Favorited {
+					iconKey = "\uEB52"
+					iconColor = tone
+					btnBg = style.RGBA(10, 12, 18, .78)
+				}
+				ui.Row().Style(
+					style.Position(style.Absolute),
+					style.Left(heartRect.X), style.Top(heartRect.Y),
+					style.Width(heartRect.W), style.Height(heartRect.H),
+					style.Radius(heartRect.W/2),
+					style.Justify(style.Center), style.Align(style.Center),
+					style.Background(btnBg), style.TextColor(iconColor),
+				).PassThrough(true).Children(func() {
+					glyph(iconKey, heartIconSize)
+				})
 			})
 		}
 	})
@@ -962,53 +1120,53 @@ func (s *Shell) galleryAssetContextMenu(m *ui.Menu, asset GalleryAsset) {
 	if asset.IsVideo() {
 		viewLabel = "播放视频"
 	}
-	if m.Item(viewLabel).Chosen() {
+	m.Item(viewLabel).OnClick(func() {
 		s.gallery.viewer.reset(asset.ID)
 		s.Dispatch(state.Event{Kind: state.GalleryOpenViewer, Gallery: state.GalleryPayload{AssetID: asset.ID}})
-	}
+	})
 	favItem := "加入收藏"
 	if asset.Favorited {
 		favItem = "取消收藏"
 	}
-	if m.Item(favItem).Chosen() {
+	m.Item(favItem).OnClick(func() {
 		s.Dispatch(state.Event{Kind: state.GalleryToggleFavorite, Enabled: !asset.Favorited, Gallery: state.GalleryPayload{AssetID: asset.ID}})
-	}
-	if m.Item("添加到相册…").Chosen() {
+	})
+	m.Item("添加到相册…").OnClick(func() {
 		s.Dispatch(state.Event{Kind: state.GalleryOpenAlbumModal, Gallery: state.GalleryPayload{AssetID: asset.ID}})
-	}
-	if m.Item("管理标签…").Chosen() {
+	})
+	m.Item("管理标签…").OnClick(func() {
 		s.Dispatch(state.Event{Kind: state.GalleryOpenTagModal, Gallery: state.GalleryPayload{AssetID: asset.ID}})
-	}
+	})
 	if !asset.IsVideo() {
-		if m.Item("设为启动器背景").Disabled(!asset.Available || asset.Invalid).Chosen() {
+		m.Item("设为启动器背景").Disabled(!asset.Available || asset.Invalid).OnClick(func() {
 			s.Dispatch(state.Event{Kind: state.GallerySetAsBackground, Gallery: state.GalleryPayload{AssetID: asset.ID}})
-		}
+		})
 	}
 	m.Separator()
 	if !asset.IsVideo() {
-		if m.Item("复制图片").Disabled(!asset.Available || asset.Invalid).Chosen() {
+		m.Item("复制图片").Disabled(!asset.Available || asset.Invalid).OnClick(func() {
 			s.Dispatch(state.Event{Kind: state.GalleryCopyImage, Gallery: state.GalleryPayload{AssetID: asset.ID}})
-		}
+		})
 	}
 	expLabel := "导出图片…"
 	if asset.IsVideo() {
 		expLabel = "导出视频…"
 	}
-	if m.Item(expLabel).Disabled(!asset.Available || asset.Invalid).Chosen() {
+	m.Item(expLabel).Disabled(!asset.Available || asset.Invalid).OnClick(func() {
 		s.Dispatch(state.Event{Kind: state.GalleryExportSingle, Gallery: state.GalleryPayload{AssetID: asset.ID}})
-	}
-	if m.Item("打开文件位置").Disabled(!asset.Available).Chosen() {
+	})
+	m.Item("打开文件位置").Disabled(!asset.Available).OnClick(func() {
 		s.Dispatch(state.Event{Kind: state.GalleryRevealAsset, Gallery: state.GalleryPayload{AssetID: asset.ID}})
-	}
+	})
 	m.Separator()
 	if !asset.HasArchived && asset.Available && !asset.Invalid {
-		if m.Item("归档副本").Chosen() {
+		m.Item("归档副本").OnClick(func() {
 			s.Dispatch(state.Event{Kind: state.GalleryArchiveAsset, Gallery: state.GalleryPayload{AssetID: asset.ID}})
-		}
+		})
 	}
 	if asset.HasArchived {
-		if m.Item("删除 Oddward 归档副本…").Chosen() {
+		m.Item("删除 Oddward 归档副本…").OnClick(func() {
 			s.Dispatch(state.Event{Kind: state.GalleryRequestDeleteArchive, Gallery: state.GalleryPayload{AssetID: asset.ID}})
-		}
+		})
 	}
 }

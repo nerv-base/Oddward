@@ -10,25 +10,26 @@ import (
 	"os"
 	"path/filepath"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 // LoadPosterAndAccent decodes the explicitly supplied poster (or the video's
 // bg_0.png sibling) once and derives both its UI bitmap and accent color.
-func LoadPosterAndAccent(videoPath, posterPath string) (*ui.Bitmap, ui.Color, bool, error) {
+func LoadPosterAndAccent(videoPath, posterPath string) (*ui.Bitmap, s.Color, bool, error) {
 	if posterPath == "" && videoPath != "" {
 		posterPath = filepath.Join(filepath.Dir(videoPath), "bg_0.png")
 	}
 	if posterPath == "" {
-		return nil, ui.Color{}, false, nil
+		return nil, s.Color{}, false, nil
 	}
 	data, err := os.ReadFile(posterPath)
 	if err != nil {
-		return nil, ui.Color{}, false, err
+		return nil, s.Color{}, false, err
 	}
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
-		return nil, ui.Color{}, false, err
+		return nil, s.Color{}, false, err
 	}
 	tone, ok := ArtAccent(img)
 	return ui.NewBitmap(img), tone, ok, nil

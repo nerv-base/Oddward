@@ -36,14 +36,16 @@ func (s *Shell) applyWishLinkEffect(f state.Effect) bool {
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
 	s.wishLink.cancel = cancel
-	backend, out, wake := s.WishLinkBackend, s.wishLink.out, s.RequestFrame
+	backend, out, wake := s.WishLinkBackend, s.wishLink.out, s.wake
 	phone, code := s.wishLink.phone, s.wishLink.code
 	if f.Kind == state.TajiduoLogin {
 		s.wishLink.code = ""
+		s.syncFormSignals()
 	}
 	if f.Kind == state.TajiduoCancel {
 		s.wishLink.phone, s.wishLink.code = "", ""
 		s.wishLink.roles = nil
+		s.syncFormSignals()
 	}
 	s.wishLink.status = ""
 	go func() {
@@ -91,7 +93,7 @@ func (s *Shell) beginWishLinkStatus() {
 		return
 	}
 	s.wishLink.statusPending = true
-	backend, ctx, out, wake, token := s.WishLinkBackend, s.ctx, s.wishLink.out, s.RequestFrame, s.Model.Wish.Link.Token
+	backend, ctx, out, wake, token := s.WishLinkBackend, s.ctx, s.wishLink.out, s.wake, s.Model.Wish.Link.Token
 	go func() {
 		status, err := backend.Status(ctx)
 		if ctx.Err() != nil {
@@ -193,6 +195,7 @@ func (s *Shell) wishTajiduoProjection() wishTajiduo {
 				kind = state.WishLinkStart
 				s.wishLink.phone, s.wishLink.code = "", ""
 				s.wishLink.roles = nil
+				s.syncFormSignals()
 			}
 			s.Dispatch(state.Event{Kind: kind, Now: s.now})
 		},

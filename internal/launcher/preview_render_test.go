@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/nerv-base/Oddward/internal/launcher/state"
@@ -66,7 +67,7 @@ func TestRenderPreviewFrames(t *testing.T) {
 		{"home-hover", 1280, 720, func(s *Shell, tt *ui.Tester) {
 			loaded(s)
 			if r, ok := tt.Find("启动游戏"); ok {
-				tt.Move(r.X+r.W/2, r.Y+r.H/2)
+				tt.MoveTo(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 			}
 		}},
 		{"home-stamina", 1280, 720, func(s *Shell, tt *ui.Tester) {
@@ -104,6 +105,8 @@ func TestRenderPreviewFrames(t *testing.T) {
 			s.Model.NormalMode = true
 			s.Model.Managed = normalFixture(state.ManagedReady).Managed
 			loaded(s)
+			s.markDirty(dirtyAll)
+			tt.Frame()
 			if err := tt.Click("游戏设置"); err != nil {
 				t.Fatal(err)
 			}
@@ -135,7 +138,7 @@ func TestRenderPreviewFrames(t *testing.T) {
 			}
 		}},
 		{"no-art", 1280, 720, func(s *Shell, tt *ui.Tester) {
-			s.Poster, s.Logo, s.Slogan, s.News, s.Accent = nil, nil, nil, nil, ui.Color{}
+			s.Poster, s.Logo, s.Slogan, s.News, s.Accent = nil, nil, nil, nil, style.Color{}
 			loaded(s)
 		}},
 	}
@@ -144,9 +147,11 @@ func TestRenderPreviewFrames(t *testing.T) {
 		m.ReducedMotion = true
 		s := NewShell(m)
 		load(s)
-		tt := ui.NewTester(s.View, f.w, f.h)
+		tt := ui.NewTester(s.View, float32(f.w), float32(f.h))
 		if f.setup != nil {
 			f.setup(s, tt)
+			s.syncFormSignals()
+			s.markDirty(dirtyAll)
 		}
 		tt.Advance(400 * time.Millisecond)
 		tt.Frame()

@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/nerv-base/Oddward/internal/launcher/state"
@@ -36,7 +37,7 @@ type NetworkBackend interface {
 // startWork runs fn off the UI thread and hands its event back through out,
 // which only the UI thread drains.
 func (s *Shell) startWork(out chan state.Event, fn func(ctx context.Context) state.Event) {
-	ctx, wake := s.ctx, s.RequestFrame
+	ctx, wake := s.ctx, s.wake
 	go func() {
 		ev := fn(ctx)
 		select {
@@ -63,7 +64,7 @@ func (s *Shell) applyUpdateEffect(f state.Effect) bool {
 		}
 	case state.StageUpdate:
 		if b := s.UpdateBackend; b != nil {
-			progress, wake := s.updateProgress, s.RequestFrame
+			progress, wake := s.updateProgress, s.wake
 			s.startWork(s.workOut, func(ctx context.Context) state.Event {
 				err := b.Stage(ctx, func(done, total int64) {
 					ev := state.Event{Kind: state.UpdateProgress, Token: f.Token, Downloaded: done, Total: total}
@@ -156,7 +157,8 @@ func updatePercent(u state.UpdateState) int {
 }
 
 // updatePill sits left of the window controls pill while a release waits.
-func (s *Shell) updatePill(c *ui.Context) {
+func (s *Shell) updatePill() {
+	c := ui.Current()
 	u := s.Model.Update
 	if !state.UpdateOffered(u.Phase) {
 		return
@@ -168,88 +170,91 @@ func (s *Shell) updatePill(c *ui.Context) {
 	case state.SelfUpdateReady:
 		label, icon = "重启以更新", "\uE72C"
 	}
-	width, _ := c.Size()
-	display := label
-	if width > 0 && width < 1160 && u.Phase == state.SelfUpdateAvailable {
-		display = "v" + u.Version
+	display := func() string {
+		width := c.Size().Get().Width
+		if width > 0 && width < 1160 && u.Phase == state.SelfUpdateAvailable {
+			return "v" + u.Version
+		}
+		return label
 	}
 	tone := s.tone()
 	fg := s.onTone()
-	b := ui.ButtonBase(c.Key("update-pill")).Label(label).Tooltip("查看 Oddward 更新").
-		Height(captionPillHeight).Radius(captionPillHeight/2).Padding(0, 13).Gap(6).AlignItems(ui.Center).
-		Background(tone).TextColor(fg).Border(1, pureWhite.Alpha(.28)).Shadow(0, 6, 18, 0, tone.Alpha(.38))
-	if b.Hovered() || b.FocusVisible() {
-		b.Background(tone.Mix(pureWhite, .16)).Shadow(0, 6, 22, 0, tone.Alpha(.55))
-	}
-	if b.Pressed() {
-		b.Opacity(.86)
-	}
+	hoverStyle := style.Of(
+		style.Background(tone.Mix(pureWhite, .16)),
+		style.Shadow(style.BoxShadow{X: 0, Y: 6, Blur: 22, Spread: 0, Color: tone.Alpha(.55)}),
+	)
+	b := ui.ButtonBase().Key("update-pill").Label(label).Tooltip("查看 Oddward 更新").
+		Style(
+			style.Height(captionPillHeight), style.Radius(captionPillHeight/2), style.Padding(0, 13), style.Gap(6), style.Align(style.Center),
+			style.Background(tone), style.TextColor(fg), style.BorderWidth(1), style.BorderColor(pureWhite.Alpha(.28)),
+			style.Shadow(style.BoxShadow{X: 0, Y: 6, Blur: 18, Spread: 0, Color: tone.Alpha(.38)}),
+			style.Hover(hoverStyle), style.FocusVisible(hoverStyle),
+			style.Pressed(style.Opacity(.86)),
+		)
 	b.Children(func() {
-		glyph(c, icon, 12)
-		ui.Text(c, display).FontSize(12).FontWeight(600).SingleLine()
+		glyph(icon, 12)
+		ui.Text(display).Style(style.FontSize(12), style.FontWeight(600), style.SingleLine(true))
 	}).OnClick(func() { s.Dispatch(state.Event{Kind: state.OpenOverlay, Overlay: state.UpdateDetails}) })
 }
 
-func (s *Shell) updatePanel(c *ui.Context) {
+func (s *Shell) updatePanel() {
 	u := s.Model.Update
 	toneText := s.toneText()
-	ui.Column(c.Key("update-content")).Grow(1).MinHeight(0).FillWidth().Gap(14).Children(func() {
-		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "v"+u.Version).Font(monoFont).FontSize(30).FontWeight(700).TextColor(toneText)
-			ui.Row(c).Height(24).Padding(0, 10).Radius(12).AlignItems(ui.Center).
-				Background(ui.RGBA(255, 255, 255, .07)).Border(1, ui.RGBA(255, 255, 255, .10)).Children(func() {
-				ui.Text(c, "当前 v"+u.Current+" · "+megabytes(u.Size)).FontSize(11).TextColor(muted).SingleLine()
+	ui.Column().Key("update-content").Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Gap(14)).Children(func() {
+		ui.Row().Style(style.Gap(10), style.Align(style.Center)).Children(func() {
+			ui.Text("v"+u.Version).Style(style.Font(monoFont), style.FontSize(30), style.FontWeight(700), style.TextColor(toneText))
+			ui.Row().Style(style.Height(24), style.Padding(0, 10), style.Radius(12), style.Align(style.Center), style.Background(style.RGBA(255, 255, 255, .07)), style.BorderWidth(1), style.BorderColor(style.RGBA(255, 255, 255, .10))).Children(func() {
+				ui.Text("当前 v"+u.Current+" · "+megabytes(u.Size)).Style(style.FontSize(11), style.TextColor(muted), style.SingleLine(true))
 			})
 		})
-		ui.Text(c, "更新说明").FontSize(12).FontWeight(600).TextColor(muted)
+		ui.Text("更新说明").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(muted))
 		notes := u.Notes
 		if notes == "" {
 			notes = "这个版本没有附带说明。"
 		}
-		ui.Box(c).FillWidth().Grow(1).MinHeight(60).Radius(14).Padding(12, 14).
-			Background(ui.RGBA(255, 255, 255, .04)).Border(1, ui.RGBA(255, 255, 255, .08)).Children(func() {
-			ui.Scroll(c.Key("update-notes")).Fill().Scrollbars(true).Children(func() {
-				ui.Text(c, notes).FontSize(13).LineHeight(1.75)
+		ui.Box().Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(60), style.Radius(14), style.Padding(12, 14), style.Background(style.RGBA(255, 255, 255, .04)), style.BorderWidth(1), style.BorderColor(style.RGBA(255, 255, 255, .08))).Children(func() {
+			ui.ScrollView().Key("update-notes").Style(style.Width(style.Fill), style.Height(style.Fill)).Scrollbars(true).Children(func() {
+				ui.Text(notes).Style(style.FontSize(13), style.LineHeight(1.75))
 			})
 		})
 		switch u.Phase {
 		case state.SelfUpdateDownloading:
-			ui.Row(c).FillWidth().Children(func() {
-				ui.Text(c, "正在下载并校验").FontSize(13).Grow(1)
-				mono(c, fmt.Sprintf("%d%%", updatePercent(u)), 13).TextColor(toneText)
+			ui.Row().Style(style.Width(style.Fill)).Children(func() {
+				ui.Text("正在下载并校验").Style(style.FontSize(13), style.Grow(1))
+				mono(fmt.Sprintf("%d%%", updatePercent(u)), 13).Style(style.TextColor(toneText))
 			})
-			ui.Progress(c.Key("update-progress"), float64(updatePercent(u))/100).Label("更新下载进度").FillWidth().Height(4).MinHeight(4)
-			ui.Text(c, megabytes(u.Downloaded)+" / "+megabytes(u.Size)+" · 当前版本不受影响").FontSize(12).TextColor(muted)
+			ui.ProgressBar(float64(updatePercent(u))/100).Key("update-progress").Label("更新下载进度").Style(style.Width(style.Fill), style.Height(4), style.MinHeight(4))
+			ui.Text(megabytes(u.Downloaded)+" / "+megabytes(u.Size)+" · 当前版本不受影响").Style(style.FontSize(12), style.TextColor(muted))
 		case state.SelfUpdateReady:
-			ui.Text(c, "新版本已就绪，重启后生效。旧版本会保留一份，以便出错时回退。").FontSize(13).TextColor(muted).LineHeight(1.6)
+			ui.Text("新版本已就绪，重启后生效。旧版本会保留一份，以便出错时回退。").Style(style.FontSize(13), style.TextColor(muted), style.LineHeight(1.6))
 		}
 		if u.Error != "" {
-			ui.Text(c, u.Error).FontSize(12).TextColor(warning).LineHeight(1.5)
+			ui.Text(u.Error).Style(style.FontSize(12), style.TextColor(warning), style.LineHeight(1.5))
 		}
 		blocked := state.UpdateBlocked(s.Model)
 		if u.Phase == state.SelfUpdateReady && blocked {
-			ui.Text(c, "游戏或登录组件仍在运行，结束后再重启更新。").FontSize(12).TextColor(warning).LineHeight(1.5)
+			ui.Text("游戏或登录组件仍在运行，结束后再重启更新。").Style(style.FontSize(12), style.TextColor(warning), style.LineHeight(1.5))
 		}
 		switch u.Phase {
 		case state.SelfUpdateAvailable:
-			s.accentButton(c, "update-now", "立即更新").Height(44).Radius(22).FillWidth().AutoFocus().OnClick(func() {
+			s.accentButton("update-now", "立即更新").Style(style.Height(44), style.Radius(22), style.Width(style.Fill)).AutoFocus().OnClick(func() {
 				s.Dispatch(state.Event{Kind: state.UpdateDownload})
 			})
 		case state.SelfUpdateReady:
 			if blocked {
-				s.quietButton(c, "update-restart", "重启并更新", true).Height(44).Radius(22).FillWidth()
+				s.quietButton("update-restart", "重启并更新", true).Style(style.Height(44), style.Radius(22), style.Width(style.Fill))
 				break
 			}
-			s.accentButton(c, "update-restart", "重启并更新").Height(44).Radius(22).FillWidth().OnClick(func() {
+			s.accentButton("update-restart", "重启并更新").Style(style.Height(44), style.Radius(22), style.Width(style.Fill)).OnClick(func() {
 				s.Dispatch(state.Event{Kind: state.UpdateRestart})
 			})
 		}
-		ui.Row(c).FillWidth().Gap(8).Children(func() {
-			s.quietButton(c, "update-later", "稍后", false).Grow(1).Height(40).OnClick(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+			s.quietButton("update-later", "稍后", false).Style(style.Grow(1), style.Height(40)).OnClick(func() {
 				s.Dispatch(state.Event{Kind: state.Dismiss})
 			})
 			if u.Phase == state.SelfUpdateAvailable {
-				s.quietButton(c, "update-skip", "跳过此版本", false).Grow(1).Height(40).OnClick(func() {
+				s.quietButton("update-skip", "跳过此版本", false).Style(style.Grow(1), style.Height(40)).OnClick(func() {
 					s.Dispatch(state.Event{Kind: state.UpdateSkip})
 				})
 			}
@@ -258,7 +263,7 @@ func (s *Shell) updatePanel(c *ui.Context) {
 }
 
 // versionSetting is the settings row with the version and a manual check.
-func (s *Shell) versionSetting(c *ui.Context) {
+func (s *Shell) versionSetting() {
 	u := s.Model.Update
 	version, status := "开发版本", ""
 	if u.Current != "" {
@@ -276,26 +281,25 @@ func (s *Shell) versionSetting(c *ui.Context) {
 	case state.SelfUpdateAvailable, state.SelfUpdateDownloading, state.SelfUpdateReady:
 		status = "发现新版本 v" + u.Version
 	}
-	ui.Row(c.Key("version-setting")).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
-		ui.Column(c).Grow(1).Gap(4).Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "当前版本").FontSize(14).FontWeight(500)
-				ui.Row(c).Height(22).Padding(0, 8).Radius(11).AlignItems(ui.Center).
-					Background(ui.RGBA(255, 255, 255, .08)).Children(func() {
-					mono(c, version, 11).TextColor(paper)
+	ui.Row().Key("version-setting").Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center)).Children(func() {
+		ui.Column().Style(style.Grow(1), style.Gap(4)).Children(func() {
+			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Text("当前版本").Style(style.FontSize(14), style.FontWeight(500))
+				ui.Row().Style(style.Height(22), style.Padding(0, 8), style.Radius(11), style.Align(style.Center), style.Background(style.RGBA(255, 255, 255, .08))).Children(func() {
+					mono(version, 11).Style(style.TextColor(paper))
 				})
 			})
 			if status != "" {
-				ui.Text(c, status).FontSize(12).TextColor(muted).LineHeight(1.5)
+				ui.Text(status).Style(style.FontSize(12), style.TextColor(muted), style.LineHeight(1.5))
 			}
 		})
 		if state.UpdateOffered(u.Phase) {
-			s.accentButton(c, "open-update", "查看更新").Height(34).Radius(17).Padding(0, 14).OnClick(func() {
+			s.accentButton("open-update", "查看更新").Style(style.Height(34), style.Radius(17), style.Padding(0, 14)).OnClick(func() {
 				s.Dispatch(state.Event{Kind: state.OpenOverlay, Overlay: state.UpdateDetails})
 			})
 		} else {
 			busy := u.Phase == state.SelfUpdateUnsupported || u.Phase == state.SelfUpdateChecking
-			s.quietButton(c, "check-update", "检查更新", busy).Height(34).Radius(10).Padding(0, 14).OnClick(func() {
+			s.quietButton("check-update", "检查更新", busy).Style(style.Height(34), style.Radius(10), style.Padding(0, 14)).OnClick(func() {
 				s.Dispatch(state.Event{Kind: state.UpdateCheck, Enabled: true})
 			})
 		}

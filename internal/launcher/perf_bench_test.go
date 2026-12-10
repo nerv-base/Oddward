@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/nerv-base/Oddward/internal/gacha"
@@ -19,7 +20,7 @@ func BenchmarkHomeFrameRender(b *testing.B) {
 	s := NewShell(settled(state.Ready))
 	b.Cleanup(s.Dispose)
 	s.Poster = ui.NewBitmap(paintBands(64, 36, band{1, color.RGBA{190, 140, 110, 255}}))
-	s.Accent = ui.Hex("#FF8A66")
+	s.Accent = style.Hex("#FF8A66")
 	tt := ui.NewTester(s.View, 1280, 720)
 	tt.Frame()
 	b.ReportAllocs()
@@ -45,16 +46,17 @@ func BenchmarkWishPageFrame_500Records(b *testing.B) {
 	stats := gacha.Statistics(archive)
 	s := NewShell(settled(state.Ready))
 	b.Cleanup(s.Dispose)
-	s.Accent = ui.Hex("#FF8A66")
+	s.Accent = style.Hex("#FF8A66")
 	s.Model.Page = state.WishAnalysis
 	s.wish.archive = archive
 	s.wish.stats = stats
 	s.Model.Wish.Phase = state.WishReady
 	s.Model.Wish.RoleID = archive.RoleID
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(s.theme)
-		s.wishPage(c, wishPageData{Archive: archive, Stats: stats})
+		s.wishPage(wishPageData{Archive: archive, Stats: stats})
 	}, 1280, 720)
 	tt.Frame()
 	b.ReportAllocs()
@@ -114,7 +116,7 @@ func BenchmarkGalleryCanvasPan_5000(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		tt.Wheel(640, 400, 0, 120)
+		tt.Wheel(ui.Point{X: 640, Y: 400}, 0, 120, false, 0)
 		tt.Frame()
 	}
 }

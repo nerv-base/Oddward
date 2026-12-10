@@ -7,6 +7,7 @@ import (
 	"image"
 	"log"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/video"
 
@@ -37,7 +38,7 @@ type backgroundResult struct {
 	assets        BackgroundAssets
 	videoChanged  bool
 	posterChanged bool
-	tone          ui.Color
+	tone          style.Color
 	err           error
 	final         bool
 }
@@ -58,7 +59,7 @@ func (s *Shell) syncBackground() {
 		return
 	}
 	if s.BackgroundSource != nil {
-		source, ctx, wake := s.BackgroundSource, s.ctx, s.RequestFrame
+		source, ctx, wake := s.BackgroundSource, s.ctx, s.wake
 		s.BackgroundSource = nil
 		out := make(chan backgroundResult, 3)
 		s.backgroundOut = out
@@ -142,9 +143,11 @@ func (s *Shell) syncBackground() {
 				if result.tone.A != 0 {
 					s.Accent = result.tone
 				}
+				s.markDirty(dirtyAll)
 			}
 			if result.videoChanged && len(result.assets.Video) > 0 {
 				s.openBackgroundVideo(result.assets.Video)
+				s.markDirty(dirtyStage)
 			}
 		default:
 			return
@@ -152,14 +155,9 @@ func (s *Shell) syncBackground() {
 	}
 }
 
-// applyCustomStaticBackground switches the live launcher backdrop to a
+// applyCustomStaticBackgroundWithTone switches the live launcher backdrop to a
 // validated gallery photo and updates the derived accent color on the UI thread.
-func (s *Shell) applyCustomStaticBackground(img image.Image) {
-	tone, _ := ArtAccent(img)
-	s.applyCustomStaticBackgroundWithTone(img, tone)
-}
-
-func (s *Shell) applyCustomStaticBackgroundWithTone(img image.Image, tone ui.Color) {
+func (s *Shell) applyCustomStaticBackgroundWithTone(img image.Image, tone style.Color) {
 	if img == nil {
 		return
 	}
@@ -194,12 +192,13 @@ func (s *Shell) restoreOfficialBackground() {
 		return
 	}
 	s.Poster = nil
-	s.Accent = ui.Color{}
+	s.Accent = style.Color{}
+	s.markDirty(dirtyAll)
 }
 
-func artworkAccent(poster image.Image) ui.Color {
+func artworkAccent(poster image.Image) style.Color {
 	if poster == nil {
-		return ui.Color{}
+		return style.Color{}
 	}
 	tone, _ := ArtAccent(poster)
 	return tone
@@ -226,4 +225,5 @@ func (s *Shell) openBackgroundVideo(data []byte) {
 		s.nextPlayer.Close()
 	}
 	s.nextPlayer = player
+	s.rescheduleTimers()
 }

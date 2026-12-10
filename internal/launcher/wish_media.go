@@ -9,7 +9,7 @@ import (
 	"sort"
 	"time"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/style"
 
 	"github.com/nerv-base/Oddward/internal/gacha"
 	"github.com/nerv-base/Oddward/internal/launcher/state"
@@ -25,7 +25,7 @@ type wishPreparedRow struct {
 	label    string
 	featured bool
 	band     gacha.PityBand
-	barFill  ui.Color
+	barFill  style.Color
 	barPct   float32
 	isArc    bool
 	rowKey   string
@@ -42,7 +42,6 @@ type wishPoolCache struct {
 	catalogLen int
 	loc        *time.Location
 	pools      [3][]wishPreparedRow
-	lists      [3]ui.ListState
 }
 
 // wishArchives and all its contained slices/maps belong only to the UI thread.
@@ -86,7 +85,7 @@ func (s *Shell) applyWishEffect(f state.Effect) bool {
 	default:
 		return false
 	}
-	backend, ctx, out, wake := s.WishBackend, s.ctx, s.wish.out, s.RequestFrame
+	backend, ctx, out, wake := s.WishBackend, s.ctx, s.wish.out, s.wake
 	pickImport, pickExport := s.PickWishImport, s.PickWishExport
 	go func() {
 		result := wishArchiveResult{effect: f}

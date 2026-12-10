@@ -49,7 +49,7 @@ func TestTaskDeckGivesTheTransferItsOwnRoom(t *testing.T) {
 	for _, size := range [][2]int{{1024, 631}, {1280, 720}, {1600, 900}} {
 		m := transferring(state.Downloading, .42, state.Transfer{Downloaded: 6 << 30, Total: 14 << 30, Rate: 18 << 20})
 		s := NewShell(m)
-		tt := ui.NewTester(s.View, size[0], size[1])
+		tt := ui.NewTester(s.View, float32(size[0]), float32(size[1]))
 		cta, _ := tt.Find("暂停下载")
 		news, _ := tt.Find("官方公告")
 		bar, ok := tt.AccessByRole(ui.RoleProgress, "任务进度")

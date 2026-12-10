@@ -4,8 +4,8 @@ package launcher
 
 import (
 	"fmt"
-	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/nerv-base/Oddward/internal/launcher/state"
@@ -22,7 +22,7 @@ func (s *Shell) transfer() state.Transfer {
 
 // taskDeck floats a Liquid Glass card above the demo launch dock while a task
 // runs so progress, rate, time left and size get their own room.
-func (s *Shell) taskDeck(c *ui.Context, p state.Presentation) {
+func (s *Shell) taskDeck(p state.Presentation) {
 	if !p.Progress {
 		return
 	}
@@ -39,44 +39,38 @@ func (s *Shell) taskDeck(c *ui.Context, p state.Presentation) {
 	}
 	fill := toneText
 	if paused {
-		fill = toneText.Mix(ui.Hex("#8A8E97"), .55)
+		fill = toneText.Mix(style.Hex("#8A8E97"), .55)
 	}
 	height := actionHeight
 	if s.Model.NormalMode {
 		height = homeDockHeight
 	}
-	deck := ui.Column(c.Key("task-deck")).Absolute().Right(dockRight).Bottom(homeBottom+height+deckGap).Size(dockWidth, deckHeight).
-		Padding(14, 18, 14, 18).Gap(10).Radius(20).Clip().
-		Material(liquidGlass{Tint: homeTransferTint, OpaqueFill: ui.Hex("#161922")}).
-		Shadow(0, 14, 34, 0, ui.RGBA(0, 0, 0, .32))
-	if s.motion() {
-		value = deck.AnimateTo("deck-value", value, ui.Animation{Duration: 240 * time.Millisecond})
-	}
+	deck := ui.Column().Key("task-deck").Style(style.Position(style.Absolute), style.Right(dockRight), style.Bottom(homeBottom+height+deckGap), style.Width(dockWidth), style.Height(deckHeight), style.Padding(14, 18, 14, 18), style.Gap(10), style.Radius(20), style.Overflow(style.Clip), style.Shadow(style.BoxShadow{X: 0, Y: 14, Blur: 34, Spread: 0, Color: style.RGBA(0, 0, 0, .32)})).Material(liquidGlass{Tint: homeTransferTint, OpaqueFill: style.Hex("#161922")})
+
 	deck.Children(func() {
-		ui.Row(c).FillWidth().Height(26).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Box(c).Size(7, 7).Radius(3.5).Background(fill)
-			ui.Text(c, title).FontSize(12).FontWeight(600).TextColor(muted).Grow(1)
-			mono(c, fmt.Sprintf("%.0f%%", s.Model.Progress*100), 22).FontWeight(700).TextColor(paper)
+		ui.Row().Style(style.Width(style.Fill), style.Height(26), style.Gap(8), style.Align(style.Center)).Children(func() {
+			ui.Box().Style(style.Width(7), style.Height(7), style.Radius(3.5), style.Background(fill))
+			ui.Text(title).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(muted), style.Grow(1))
+			mono(fmt.Sprintf("%.0f%%", s.Model.Progress*100), 22).Style(style.FontWeight(700), style.TextColor(paper))
 		})
 		// A semantic sibling avoids ButtonBase flattening its accessibility.
-		ui.Progress(c.Key("task-progress"), s.Model.Progress).Label("任务进度").FillWidth().Height(4).MinHeight(4).
-			Background(ui.Transparent).PassThrough().Draw(func(pt *ui.Painter, r ui.Rect) {
-			pt.Fill(r, ui.RGBA(255, 255, 255, .12), 2)
+		ui.ProgressBar(s.Model.Progress).Key("task-progress").Label("任务进度").Style(style.Width(style.Fill), style.Height(4), style.MinHeight(4), style.Background(style.Transparent)).PassThrough(true).Draw(func(pt *ui.Painter, r ui.Rect) {
+			pt.Fill(r, style.RGBA(255, 255, 255, .12), 2)
 			if value > 0 {
 				pt.Fill(ui.Rect{X: r.X, Y: r.Y, W: max(r.W*value, r.H), H: r.H}, fill, 2)
 			}
 		})
-		ui.Row(c.Key("task-figures")).FillWidth().Height(16).Gap(12).Children(func() {
+		ui.Row().Key("task-figures").Style(style.Width(style.Fill), style.Height(16), style.Gap(12)).Children(func() {
 			figures := transferFigures(s.Model.Flow, x)
 			if len(figures) == 0 {
-				ui.Text(c, p.Detail).FontSize(11).TextColor(muted).SingleLine().Grow(1)
+				ui.Text(p.Detail).Style(style.FontSize(11), style.TextColor(muted), style.SingleLine(true), style.Grow(1))
 				return
 			}
 			for i, f := range figures {
 				if i > 0 {
-					ui.Box(c).Grow(1)
+					ui.Box().Style(style.Grow(1))
 				}
-				mono(c, f, 11).TextColor(muted)
+				mono(f, 11).Style(style.TextColor(muted))
 			}
 		})
 	})

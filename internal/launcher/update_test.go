@@ -84,7 +84,7 @@ func updatableShell(t *testing.T, f *fakeUpdates, w, h int) (*Shell, *ui.Tester)
 	s := NewShell(m)
 	t.Cleanup(s.Dispose)
 	s.UpdateBackend = f
-	tt := ui.NewTester(s.View, w, h)
+	tt := ui.NewTester(s.View, float32(w), float32(h))
 	tt.Frame()
 	return s, tt
 }
@@ -144,6 +144,7 @@ func TestUpdateRestartWaitsForTheGameAndReportsAFailedStub(t *testing.T) {
 		t.Fatal("restart must wait while the game runs")
 	}
 	s.Model.Flow = state.Ready
+	s.markDirty(dirtyOverlay)
 	tt.Frame()
 	if err := tt.Click("重启并更新"); err != nil {
 		t.Fatal(err)

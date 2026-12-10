@@ -262,6 +262,9 @@ func (s *Shell) requestGalleryThumb(asset GalleryAsset, edge int, pinned bool) *
 	}
 	img.queued[key] = true
 	img.wanted = append(img.wanted, galleryThumbReq{key: key, asset: asset})
+	if !img.active {
+		s.schedulePump()
+	}
 	if pinned {
 		if img.pinned == nil {
 			img.pinned = make(map[galleryThumbKey]bool)
@@ -276,6 +279,7 @@ func (s *Shell) syncGalleryImages() {
 	enabled := s.galleryImagesEnabled()
 
 	// Drain finished thumbnail decodes.
+	thumbDelivered := false
 	for img.out != nil {
 		select {
 		case r := <-img.out:
@@ -294,6 +298,7 @@ func (s *Shell) syncGalleryImages() {
 			if r.pixels != nil {
 				delete(img.failures, r.key)
 				img.remember(r.key, ui.NewBitmap(r.pixels))
+				thumbDelivered = true
 			}
 		default:
 			goto drainViewer
@@ -301,6 +306,7 @@ func (s *Shell) syncGalleryImages() {
 	}
 
 drainViewer:
+	viewerDelivered := false
 	for img.viewerOut != nil {
 		select {
 		case r := <-img.viewerOut:
@@ -310,6 +316,7 @@ drainViewer:
 			if r.err != nil {
 				img.viewerLoading = false
 				img.viewerErr = state.BriefError(r.err)
+				viewerDelivered = true
 				continue
 			}
 			if r.pixels != nil {
@@ -322,6 +329,7 @@ drainViewer:
 				if r.full {
 					img.viewerLoading = false
 				}
+				viewerDelivered = true
 			}
 		default:
 			goto afterDrain
@@ -329,6 +337,12 @@ drainViewer:
 	}
 
 afterDrain:
+	if thumbDelivered {
+		s.markDirty(dirtyGallery | dirtyGalleryCanvas)
+	}
+	if viewerDelivered {
+		s.markDirty(dirtyGalleryViewer)
+	}
 	if !enabled {
 		// Leaving the gallery page cancels pending prefetch work and releases
 		// GPU bitmaps so background standby holds zero gallery graphics memory.
@@ -340,17 +354,15 @@ afterDrain:
 	}
 
 	// Cancel offscreen in-flight thumbnail decodes so fast scrolling stays responsive.
-	if img.painted != nil {
+	if len(img.painted) > 0 {
 		for k, cancel := range img.inflight {
 			if !img.painted[k] && !img.pinned[k] && cancel != nil {
 				cancel()
 			}
 		}
-	}
-	if img.painted == nil {
-		img.painted = make(map[galleryThumbKey]bool)
-	} else {
 		clear(img.painted)
+	} else if img.painted == nil {
+		img.painted = make(map[galleryThumbKey]bool)
 	}
 	wanted := img.wanted
 	img.wanted = img.wanted[:0]
@@ -395,7 +407,7 @@ func (s *Shell) startGalleryThumb(req galleryThumbReq) {
 	ctx, cancel := context.WithCancel(s.ctx)
 	img.inflight[req.key] = cancel
 	img.active = true
-	backend, out, life, wake, gen := s.GalleryBackend, img.out, s.ctx, s.RequestFrame, img.generation
+	backend, out, life, wake, gen := s.GalleryBackend, img.out, s.ctx, s.wake, img.generation
 	go func() {
 		defer cancel()
 		pixels, _, err := backend.DecodeThumbnail(ctx, req.asset, req.key.edge)
@@ -439,7 +451,7 @@ func (s *Shell) startGalleryViewerLoad(asset GalleryAsset) {
 	img.viewerCancel = cancel
 	img.viewerLoading = true
 	gen := img.viewerGen
-	backend, out, life, wake := s.GalleryBackend, img.viewerOut, s.ctx, s.RequestFrame
+	backend, out, life, wake := s.GalleryBackend, img.viewerOut, s.ctx, s.wake
 
 	go func() {
 		defer cancel()

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	xdraw "golang.org/x/image/draw"
 
@@ -164,37 +165,38 @@ type Shell struct {
 	locateShown bool
 	// Accent is the launch tone derived from the poster (PosterAccent); the
 	// zero value keeps the default tone.
-	Accent      ui.Color
+	Accent      style.Color
 	accentCache struct {
 		valid     bool
-		accent    ui.Color
+		accent    style.Color
 		follow    bool
-		tone      ui.Color
-		onTone    ui.Color
-		toneText  ui.Color
-		companion ui.Color
-		warning   ui.Color
+		tone      style.Color
+		onTone    style.Color
+		toneText  style.Color
+		companion style.Color
+		warning   style.Color
 	}
 	auraCache struct {
 		canvas   *ui.Canvas
 		w, h     int
 		scale    float32
-		tone     ui.Color
-		toneText ui.Color
+		tone     style.Color
+		toneText style.Color
 	}
 	backdropCache struct {
 		canvas *ui.Canvas
 		w, h   int
 		scale  float32
 		poster *ui.Bitmap
-		tint   ui.Color
-		tone   ui.Color
+		tint   style.Color
+		tone   style.Color
 	}
 	bannerMedia     bannerMedia
 	bannerRotation  bannerRotation
 	bannerSlide     bannerSlide
-	mediaFocus      ui.Handle
-	navigationFocus ui.Handle
+	mediaFocus      ui.Element
+	navigationFocus ui.Element
+	rx              shellReactive
 	Minimize        func()
 	Maximize        func()
 	CloseWindow     func()
@@ -306,14 +308,36 @@ func NewShell(m state.Model) *Shell {
 }
 
 func (s *Shell) Dispatch(e state.Event) {
-	previousPage := s.Model.Page
+	if c := s.rx.uiCtx.Load(); c != nil {
+		s.now = c.Now()
+	}
+	previous := s.Model
 	var fx []state.Effect
 	s.Model, fx = state.Reduce(s.Model, e)
-	if s.Model.Page == state.LauncherSettings && previousPage != state.LauncherSettings {
+	if s.Model.Page == state.LauncherSettings && previous.Page != state.LauncherSettings {
 		s.NetworkForm = networkForm(s.Model.Network)
+	}
+	if s.Model.DemoPaused != previous.DemoPaused {
+		if s.Model.DemoPaused {
+			if s.rx.sig != nil {
+				s.rx.sig.demoPauseAt = s.now
+			}
+		} else if s.pending != nil && s.rx.sig != nil && !s.rx.sig.demoPauseAt.IsZero() {
+			now := s.now
+			if c := s.rx.uiCtx.Load(); c != nil {
+				now = c.Now()
+				s.now = now
+			}
+			if !s.pending.start.IsZero() && now.After(s.rx.sig.demoPauseAt) {
+				s.pending.start = s.pending.start.Add(now.Sub(s.rx.sig.demoPauseAt))
+			}
+			s.rx.sig.demoPauseAt = time.Time{}
+		}
+		s.clockPaused = s.Model.DemoPaused
 	}
 	s.apply(fx)
 	s.syncLoginWindow()
+	s.notifyModelChange(previous, s.Model)
 }
 
 func (s *Shell) apply(fx []state.Effect) {
@@ -323,7 +347,11 @@ func (s *Shell) apply(fx []state.Effect) {
 		}
 		switch f.Kind {
 		case state.FocusMediaConsole:
-			s.mediaFocus.Focus()
+			if s.mediaFocus.Valid() {
+				s.mediaFocus.Focus()
+			} else if s.rx.sig != nil {
+				s.rx.sig.pendingMediaFocus = true
+			}
 		case state.CancelOperation:
 			s.pending = nil
 		case state.Simulate:
@@ -356,6 +384,7 @@ func (s *Shell) apply(fx []state.Effect) {
 }
 
 func (s *Shell) Dispose() {
+	s.stopAllTimers()
 	s.cancel()
 	s.disposeGallery()
 	s.cancelManagedWork()
@@ -378,7 +407,7 @@ func (s *Shell) beginNews(token uint64) {
 	if s.Source == nil {
 		return
 	}
-	src, ctx, wake := s.Source, s.ctx, s.RequestFrame
+	src, ctx, wake := s.Source, s.ctx, s.wake
 	s.newsPending = true
 	go func() {
 		publish := func(feed news.Feed, err error, cached bool) {
@@ -417,7 +446,7 @@ func (s *Shell) beginDetail(token uint64) {
 		s.Dispatch(state.Event{Kind: state.DetailFailed, Token: token, Message: "公告地址缺失，无法读取正文"})
 		return
 	}
-	src, ctx, wake := s.Source, s.ctx, s.RequestFrame
+	src, ctx, wake := s.Source, s.ctx, s.wake
 	s.detailPending = true
 	go func() {
 		detail, err := src.Detail(ctx, url)
@@ -446,7 +475,7 @@ func (s *Shell) beginBranding() {
 		return
 	}
 	s.brandingStarted, s.brandingPending = true, true
-	ctx, wake, prior, priorVersion, cache := s.ctx, s.RequestFrame, s.BrandingSlogan, s.BrandingVersion, s.BrandingCache
+	ctx, wake, prior, priorVersion, cache := s.ctx, s.wake, s.BrandingSlogan, s.BrandingVersion, s.BrandingCache
 	needLogo := !s.LogoLocal && s.Logo == nil
 	haveCachedLogo := !s.LogoLocal && s.Logo != nil
 	haveSloganBitmap := s.Slogan != nil
@@ -585,9 +614,11 @@ func (s *Shell) syncBranding() {
 	case result := <-s.brandingOut:
 		if result.logoImg != nil {
 			s.Logo = ui.NewBitmap(result.logoImg)
+			s.markDirty(dirtyHomeHero)
 		} else if len(result.logo) > 0 {
 			if bitmap, err := ui.DecodeBitmap(result.logo); err == nil {
 				s.Logo = bitmap
+				s.markDirty(dirtyHomeHero)
 			}
 		}
 		if result.logoOnly {
@@ -597,6 +628,7 @@ func (s *Shell) syncBranding() {
 		if result.retry {
 			s.brandingStarted = false
 			s.brandingRetryAt = s.now.Add(brandingRetryDelay)
+			s.rescheduleTimers()
 		} else {
 			s.brandingRetryAt = time.Time{}
 		}
@@ -614,6 +646,7 @@ func (s *Shell) syncBranding() {
 				}
 			}
 		}
+		s.markDirty(dirtyHomeHero)
 	default:
 	}
 }
@@ -665,8 +698,24 @@ func (s *Shell) syncNews() {
 	}
 }
 
+func (s *Shell) stepDemo(now time.Time) bool {
+	op := s.pending
+	if op == nil || s.Model.DemoPaused {
+		return false
+	}
+	if op.start.IsZero() {
+		op.start = now
+	}
+	p := op.base + float64(now.Sub(op.start))/float64(op.duration)
+	if p >= 1 {
+		s.Dispatch(state.Event{Kind: state.Completed, Token: op.effect.Token})
+	} else {
+		s.Dispatch(state.Event{Kind: state.Progressed, Token: op.effect.Token, Progress: p})
+	}
+	return s.pending != nil && !s.Model.DemoPaused
+}
+
 func (s *Shell) tick(c *ui.Context) {
-	previous := s.now
 	s.now = c.Now()
 	if s.ctx.Err() != nil {
 		return
@@ -679,30 +728,7 @@ func (s *Shell) tick(c *ui.Context) {
 	if reduced := c.Preferences().ReduceMotion; reduced != s.Model.SystemReducedMotion {
 		s.Dispatch(state.Event{Kind: state.SystemMotionChanged, Enabled: reduced})
 	}
-	if op := s.pending; op != nil {
-		if op.start.IsZero() {
-			op.start = s.now
-		} else if (s.Model.DemoPaused || s.clockPaused) && !previous.IsZero() {
-			// Include the last frozen frame: an idle native window may have no
-			// scheduled frames until the resume input arrives much later.
-			op.start = op.start.Add(s.now.Sub(previous))
-		}
-		if !s.Model.DemoPaused {
-			p := op.base + float64(s.now.Sub(op.start))/float64(op.duration)
-			if p >= 1 {
-				s.Dispatch(state.Event{Kind: state.Completed, Token: op.effect.Token})
-			} else {
-				s.Dispatch(state.Event{Kind: state.Progressed, Token: op.effect.Token, Progress: p})
-			}
-			if s.pending != nil {
-				c.AnimationFrame()
-			}
-		}
-	}
 	s.clockPaused = s.Model.DemoPaused
-	if s.Model.Download.GameRunning {
-		c.After(time.Second)
-	}
 	if !s.Model.MediaPreview {
 		if s.Player == nil && s.backgroundOut == nil && s.Model.Media == state.MediaLoading {
 			s.Dispatch(state.Event{Kind: state.MediaFailed})
@@ -715,24 +741,13 @@ func (s *Shell) tick(c *ui.Context) {
 			}
 		}
 	}
-	if s.Player != nil && !s.Model.MediaPreview {
-		// Pause the background video when completely occluded (settings page,
-		// fullscreen gallery viewer, or the opaque infinite gallery wall) so
-		// Media Foundation stops forcing 30-60 FPS full-window redraws.
-		occluded := s.Model.Page == state.LauncherSettings ||
-			(s.Model.Page == state.Gallery && (s.Model.Gallery.ViewerOpen || (s.Model.Gallery.ViewMode == state.GalleryViewCanvas && len(s.gallery.assets) > 0)))
-		play := !occluded && s.Model.AnimateBackground()
-		if play && !s.Player.Playing() {
-			s.Player.Play()
-		} else if !play && s.Player.Playing() {
-			s.Player.Pause()
-		}
-	}
+	s.syncMediaPlayState()
 	if s.nextPlayer != nil {
 		if err := s.nextPlayer.Err(); err != nil {
 			log.Printf("official background video replacement: %v", err)
 			s.nextPlayer.Close()
 			s.nextPlayer = nil
+			s.markDirty(dirtyStage)
 		} else if s.nextPlayer.Ready() {
 			old := s.Player
 			s.Player = s.nextPlayer
@@ -740,6 +755,7 @@ func (s *Shell) tick(c *ui.Context) {
 			if old != nil {
 				old.Close()
 			}
+			s.markDirty(dirtyStage)
 			if !s.Model.MediaPreview && s.Model.Media == state.MediaUnavailable {
 				s.Dispatch(state.Event{Kind: state.MediaRetry})
 			}
@@ -758,77 +774,174 @@ func (s *Shell) tick(c *ui.Context) {
 	s.syncDownloadProcesses(c)
 	s.syncDownloadOffers(c)
 	s.syncUpdate()
-	s.syncCheckIn(c)
+	s.syncCheckIn()
 	s.syncGallery()
-	// The home stamina card shows a live "next point" countdown; without a
-	// scheduled frame it would freeze until another state change.
-	if s.Model.Page == state.Home && s.Model.Overlay == state.NoOverlay && s.Model.CheckIn.Linked && !s.Model.CheckIn.NeedsRelink {
-		if f, ok := state.ForecastStamina(s.Model.CheckIn.Role, s.now); ok && !f.Full {
-			c.After(time.Second)
-		}
-	}
+	s.rescheduleTimers()
 }
 
-func (s *Shell) View(c *ui.Context) {
-	s.viewportW, s.viewportH = c.Size()
-	s.locateShown = false
-	s.syncBackground()
-	tone := s.tone()
-	s.theme.Accent, s.theme.Focus, s.theme.InactiveAccent = tone, tone, tone
-	c.SetTheme(s.theme)
-	s.tick(c)
-	if c.Shortcut(0, ui.KeyF8) && !c.ShortcutRepeated() {
+func (s *Shell) View() {
+	c := ui.Current()
+	sig := s.ensureSignals()
+	s.rx.uiCtx.Store(c)
+	ui.OnCleanup(func() {
+		s.stopAllTimers()
+		s.rx.uiCtx.CompareAndSwap(c, nil)
+	})
+
+	winSize := c.Size()
+	if sz := ui.Untrack(winSize.Get); sz.Width > 0 && sz.Height > 0 {
+		s.viewportW, s.viewportH = sz.Width, sz.Height
+	}
+	ui.Watch(winSize.Get, func(sz, _ ui.Size) {
+		s.viewportW, s.viewportH = sz.Width, sz.Height
+	})
+
+	ui.Watch(sig.tone.Get, func(tone, _ style.Color) {
+		s.theme.Accent, s.theme.Focus, s.theme.InactiveAccent = tone, tone, tone
+		c.SetTheme(s.theme)
+	})
+
+	ui.Watch(func() ui.Preferences {
+		return c.Preferences()
+	}, func(prefs, _ ui.Preferences) {
+		if prefs.ReduceMotion != s.Model.SystemReducedMotion {
+			s.Dispatch(state.Event{Kind: state.SystemMotionChanged, Enabled: prefs.ReduceMotion})
+		}
+		s.markDirty(dirtyAll)
+	})
+
+	sig.demoLoop = ui.OnFrame(func(f ui.Frame) bool {
+		s.now = f.Now
+		return s.stepDemo(f.Now)
+	})
+	if s.pending == nil || s.Model.DemoPaused {
+		sig.demoLoop.Stop()
+	}
+
+	ui.Shortcut(0, ui.KeyF8, func() {
+		if c.ShortcutRepeated() {
+			return
+		}
 		if s.Model.Overlay == state.Scenarios {
 			s.Dispatch(state.Event{Kind: state.Dismiss})
 		} else if s.Model.Overlay == state.NoOverlay {
 			s.Dispatch(state.Event{Kind: state.OpenOverlay, Overlay: state.Scenarios})
 		}
-	}
-	root := ui.Box(c.Key("launcher")).Fill().Clip().Background(bezel).Font("Microsoft YaHei UI").TextColor(paper)
-	root.Children(func() {
-		s.stage(c)
-		if s.Model.Page != state.Home {
-			s.bannerRotation.deadline = time.Time{}
-			s.resetBannerSlide()
-			s.staminaOpen = false
-		}
-		switch s.Model.Page {
-		case state.Home:
-			p := state.Present(s.Model)
-			s.locateShown = p.LocateExisting
-			s.hero(c)
-			s.action(c, p)
-		case state.WishAnalysis:
-			s.wishPage(c, s.wishProjection())
-			s.footer(c)
-		case state.CheckIn:
-			s.checkInPage(c, s.checkInProjection())
-			s.footer(c)
-		case state.GameData:
-			s.gameDataPage(c, s.gameDataProjection())
-			s.footer(c)
-		case state.Gallery:
-			s.galleryPage(c)
-			s.footer(c)
-		case state.LauncherSettings:
-			s.launcherSettingsPage(c)
-		}
-		s.updateMediaBar(c, root)
-		s.topbar(c)
-		s.mediaBar(c)
-		// The first-run link hangs in the same bottom strip as the media lane.
-		// Paint it after the lane, like the side chrome, so the lane can never
-		// cover its pointer. Modal isolation is applied last by overlay below.
-		if s.locateShown {
-			s.locateExistingAction(c)
-		}
-		s.navigation(c)
 	})
-	s.overlay(c)
-	if !s.shownDone {
-		s.shownDone = true
-		if s.Shown != nil {
-			go s.Shown()
+	ui.Shortcut(0, ui.KeyF6, func() {
+		if s.Model.Page != state.LauncherSettings && s.Model.Overlay == state.NoOverlay {
+			s.Dispatch(state.Event{Kind: state.RevealMediaBar})
+			if s.mediaFocus.Valid() {
+				s.mediaFocus.Focus()
+			} else {
+				sig.pendingMediaFocus = true
+			}
 		}
-	}
+	})
+	ui.Shortcut(0, ui.KeyEscape, func() {
+		if s.Model.Overlay != state.NoOverlay {
+			return
+		}
+		if s.Model.Page == state.Gallery && !s.Model.Gallery.ModalOpen() && !s.gallery.searchFocused && s.Model.Gallery.SelectMode {
+			if !c.ShortcutRepeated() {
+				s.Dispatch(state.Event{Kind: state.Dismiss})
+			}
+			return
+		}
+		if s.Model.Page == state.LauncherSettings {
+			s.Dispatch(state.Event{Kind: state.Dismiss})
+			if s.Model.Bar != state.MediaBarVisible {
+				sig.pendingNavFocus = true
+				if s.navigationFocus.Valid() {
+					s.navigationFocus.Focus()
+				}
+			}
+			return
+		}
+		if s.Model.HomeAccounts.Open {
+			s.Dispatch(state.Event{Kind: state.HomeAccountsClose})
+			return
+		}
+		if s.mediaBarShown() {
+			s.dismissMediaBar()
+		}
+	})
+
+	s.now = c.Now()
+	s.syncBackground()
+	s.locateShown = s.Model.Page == state.Home && state.Present(s.Model).LocateExisting
+	root := ui.Box().Key("launcher").Style(
+		style.Width(style.Fill),
+		style.Height(style.Fill),
+		style.Overflow(style.Clip),
+		style.Background(bezel),
+		style.Font("Microsoft YaHei UI"),
+		style.TextColor(paper),
+	)
+	root.OnPointerMove(func(x, y float32) {
+		sig.rootPtrInside = true
+		sig.rootPtrX, sig.rootPtrY = x, y
+		sig.rootBounds = root.Bounds()
+		s.evaluateMediaBar(c)
+	}).OnHover(func(in bool) {
+		sig.rootPtrInside = in
+		if !in {
+			sig.rootBounds = root.Bounds()
+			s.evaluateMediaBar(c)
+		}
+	})
+	root.Children(func() {
+		s.stageMount()
+		ui.DynamicOn(sig.page.Get, func(page state.Page) {
+			switch page {
+			case state.Home:
+				s.homePageMount()
+			case state.WishAnalysis:
+				s.wishPageMount()
+			case state.CheckIn:
+				ui.Dynamic(func() {
+					_ = sig.checkin.Get()
+					_ = sig.tone.Get()
+					s.checkInPage(s.checkInProjection())
+					s.footer()
+				})
+			case state.GameData:
+				ui.Dynamic(func() {
+					_ = sig.gameData.Get()
+					_ = sig.tone.Get()
+					s.gameDataPage(s.gameDataProjection())
+					s.footer()
+				})
+			case state.Gallery:
+				s.galleryPageMount()
+			case state.LauncherSettings:
+				s.launcherSettingsPageMount()
+			}
+		})
+		s.topbarMount()
+		s.mediaBarMount()
+		ui.Show(sig.locateShown, func() {
+			ui.Dynamic(func() {
+				_ = sig.chrome.Get()
+				_ = sig.tone.Get()
+				s.locateExistingAction()
+			})
+		})
+		ui.Dynamic(func() {
+			_ = sig.chrome.Get()
+			_ = sig.page.Get()
+			_ = sig.tone.Get()
+			s.navigation()
+		})
+	})
+	s.overlayMount()
+	c.Post(func() {
+		s.pump()
+		if !s.shownDone {
+			s.shownDone = true
+			if s.Shown != nil {
+				go s.Shown()
+			}
+		}
+	})
 }

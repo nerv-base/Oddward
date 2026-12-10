@@ -91,7 +91,7 @@ func (s *Shell) beginManagedLoad(token uint64) {
 	s.cancelManagedWork()
 	ctx, cancel := context.WithCancel(s.ctx)
 	s.managedCancel = cancel
-	store, override, out, wake := s.ManagedStore, s.InitialManagedRoot, s.managedOut, s.RequestFrame
+	store, override, out, wake := s.ManagedStore, s.InitialManagedRoot, s.managedOut, s.wake
 	go func() {
 		defer cancel()
 		var value ManagedPreferences
@@ -118,7 +118,7 @@ func (s *Shell) beginManagedLocate(token uint64, path string, pick bool) {
 	s.cancelManagedWork()
 	ctx, cancel := context.WithCancel(s.ctx)
 	s.managedCancel = cancel
-	backend, picker, out, wake := s.ManagedBackend, s.PickGameDirectory, s.managedOut, s.RequestFrame
+	backend, picker, out, wake := s.ManagedBackend, s.PickGameDirectory, s.managedOut, s.wake
 	go func() {
 		defer cancel()
 		e := state.Event{Kind: state.ManagedLocated, Token: token}
@@ -174,7 +174,7 @@ func (s *Shell) beginManagedPrepareWithin(token uint64, timeout time.Duration) {
 	deliveryCtx, cancel := context.WithCancel(s.ctx)
 	workerCtx, stop := context.WithTimeout(deliveryCtx, timeout)
 	s.managedCancel = cancel
-	backend, root, out, wake, progress := s.ManagedBackend, s.Model.Managed.Root, s.managedOut, s.RequestFrame, s.managedProgress
+	backend, root, out, wake, progress := s.ManagedBackend, s.Model.Managed.Root, s.managedOut, s.wake, s.managedProgress
 	go func() {
 		defer cancel()
 		defer stop()
@@ -252,7 +252,7 @@ func (s *Shell) saveManagedSettings() {
 	}
 	if !s.managedSaveStarted {
 		s.managedSaveStarted = true
-		ctx, store, queue, out, wake := s.ctx, s.ManagedStore, s.managedSave, s.managedOut, s.RequestFrame
+		ctx, store, queue, out, wake := s.ctx, s.ManagedStore, s.managedSave, s.managedOut, s.wake
 		go func() {
 			for {
 				select {

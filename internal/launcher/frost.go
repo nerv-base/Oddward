@@ -6,6 +6,7 @@ import (
 	"math"
 
 	"github.com/egoist/mygo/plugins/glass"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -16,22 +17,22 @@ import (
 // surface in reduced-transparency and high-contrast modes.
 type liquidGlass struct {
 	Style       glass.Style
-	Tint        ui.Color
+	Tint        s.Color
 	Clarity     float32
 	Interactive bool
 	// OpaqueFill overrides the reduced-transparency fallback surface when non-zero.
-	OpaqueFill ui.Color
+	OpaqueFill s.Color
 	// RimTint optionally adds an explicit hairline accent stroke.
-	RimTint ui.Color
+	RimTint s.Color
 	// Accent optionally supplies the version-derived bounce-light color for the
 	// bottom-right caustic reflection.
-	Accent ui.Color
+	Accent s.Color
 	// NoPrism suppresses the chromatic corner dispersion when a quieter glass
 	// surface is desired.
 	NoPrism bool
 }
 
-func (g liquidGlass) BuildMaterial(e ui.Element) ui.Material {
+func (g liquidGlass) AttachMaterial(e ui.Element) ui.Material {
 	if !g.Interactive {
 		return g
 	}
@@ -43,7 +44,7 @@ func (g liquidGlass) BuildMaterial(e ui.Element) ui.Material {
 	}
 	return liquidGlassBuilt{
 		spec:  g,
-		inner: inner.BuildMaterial(e),
+		inner: inner.AttachMaterial(e),
 	}
 }
 
@@ -80,14 +81,14 @@ func paintLiquidGlass(p *ui.Painter, box ui.Rect, radii [4]float32, spec liquidG
 			fill = p.Theme().Surface
 		}
 		p.FillRadii(box, radii, fill)
-		border := ui.RGBA(255, 255, 255, .20)
+		border := s.RGBA(255, 255, 255, .20)
 		if prefs.HighContrast {
 			border = p.Theme().TextMuted
 		}
 		if spec.RimTint.A > 0 {
 			border = spec.RimTint
 		}
-		p.Stroke(box, border, rad, 1)
+		p.Border(box, border, 1, rad)
 		return
 	}
 	inner.PaintMaterial(p, box, radii)
@@ -103,7 +104,7 @@ func paintLiquidGlass(p *ui.Painter, box ui.Rect, radii [4]float32, spec liquidG
 		Stops: []ui.GradientStop{
 			{Color: pureWhite.Alpha(.13), At: 0},
 			{Color: pureWhite.Alpha(.03), At: .30},
-			{Color: ui.Transparent, At: .60},
+			{Color: s.Transparent, At: .60},
 			{Color: accent.Alpha(.09), At: 1},
 		},
 	}, rad)
@@ -111,20 +112,20 @@ func paintLiquidGlass(p *ui.Painter, box ui.Rect, radii [4]float32, spec liquidG
 		paintPrismaticRim(p, box, rad, accent, companion, 1.0)
 	}
 	if spec.RimTint.A > 0 {
-		p.Stroke(box, spec.RimTint, rad, 1)
+		p.Border(box, spec.RimTint, 1, rad)
 	}
 }
 
 // paintPrismaticRim traces physically inspired curved specular catchlights and
 // subtle chromatic prism dispersion fringes along a rounded glass perimeter.
-func paintPrismaticRim(p *ui.Painter, box ui.Rect, rad float32, accent, companion ui.Color, intensity float32) {
+func paintPrismaticRim(p *ui.Painter, box ui.Rect, rad float32, accent, companion s.Color, intensity float32) {
 	if box.W < 8 || box.H < 8 || intensity <= 0 {
 		return
 	}
 	const k = 0.55228475
 	r := min(rad, min(box.W, box.H)/2)
 	// Subtle continuous glass envelope.
-	p.Stroke(box, pureWhite.Alpha(.13*intensity), r, 1)
+	p.Border(box, pureWhite.Alpha(.13*intensity), 1, r)
 
 	x0, y0 := box.X+0.6, box.Y+0.6
 	x1, y1 := box.X+box.W-0.6, box.Y+box.H-0.6
@@ -146,7 +147,7 @@ func paintPrismaticRim(p *ui.Painter, box ui.Rect, rad float32, accent, companio
 	// hugging just inside the curved upper-left bezel.
 	ix0, iy0 := x0+1.1, y0+1.1
 	irc := max(rc-1.1, 0)
-	coolPrism := companion.Mix(ui.Hex("#78ECFF"), .42)
+	coolPrism := companion.Mix(s.Hex("#78ECFF"), .42)
 	var dispTL ui.Path
 	dispTL.MoveTo(ix0, iy0+irc+leftSpan*0.62).
 		LineTo(ix0, iy0+irc).
@@ -174,10 +175,10 @@ func paintPrismaticRim(p *ui.Painter, box ui.Rect, rad float32, accent, companio
 		p.FillGradient(ui.Rect{X: box.X + inset, Y: box.Y + 0.5, W: box.W - 2*inset, H: 1}, ui.LinearGradient{
 			Angle: 90,
 			Stops: []ui.GradientStop{
-				{Color: ui.Transparent, At: 0},
+				{Color: s.Transparent, At: 0},
 				{Color: pureWhite.Alpha(.44 * intensity), At: .24},
 				{Color: coolPrism.Alpha(.30 * intensity), At: .58},
-				{Color: ui.Transparent, At: 1},
+				{Color: s.Transparent, At: 1},
 			},
 		}, 0)
 	}
@@ -187,7 +188,7 @@ func paintPrismaticRim(p *ui.Painter, box ui.Rect, rad float32, accent, companio
 // veil over it. Used for full-bleed sub-pages so the version's key art breathes
 // behind optical foreground cards without edge distortion.
 type frostedSurface struct {
-	Tint   ui.Color
+	Tint   s.Color
 	Radius float32
 }
 
@@ -214,14 +215,14 @@ func (f frostedSurface) String() string { return "frosted-veil" }
 // blurred sub-page veil, with optional top-edge prismatic aura bloom and
 // corner specular catchlights while avoiding nested backdrop muddiness.
 type crystallineSurface struct {
-	Tint    ui.Color
-	Border  ui.Color
-	TopGlow ui.Color
+	Tint    s.Color
+	Border  s.Color
+	TopGlow s.Color
 	// Aura adds a soft radial prism flare along the top edge of the card (used
 	// for wish pool signatures, check-in passes, and hero character cards).
-	Aura ui.Color
+	Aura s.Color
 	// Accent optionally tints the lower-right optical bounce arc.
-	Accent ui.Color
+	Accent s.Color
 }
 
 func (cs crystallineSurface) PaintMaterial(p *ui.Painter, box ui.Rect, radii [4]float32) {
@@ -236,12 +237,12 @@ func (cs crystallineSurface) PaintMaterial(p *ui.Painter, box ui.Rect, radii [4]
 		if b.A == 0 || prefs.HighContrast {
 			b = p.Theme().TextMuted
 		}
-		p.Stroke(box, b, rad, 1)
+		p.Border(box, b, 1, rad)
 		return
 	}
 	base := cs.Tint
 	if base.A == 0 {
-		base = ui.RGBA(14, 18, 30, .54)
+		base = s.RGBA(14, 18, 30, .54)
 	}
 	p.FillRadii(box, radii, base)
 
@@ -253,7 +254,7 @@ func (cs crystallineSurface) PaintMaterial(p *ui.Painter, box ui.Rect, radii [4]
 			Stops: []ui.GradientStop{
 				{Color: cs.Aura.Alpha(.20), At: 0},
 				{Color: cs.Aura.Alpha(.06), At: .48},
-				{Color: ui.Transparent, At: 1},
+				{Color: s.Transparent, At: 1},
 			},
 		}, rad)
 	}
@@ -273,13 +274,13 @@ func (cs crystallineSurface) PaintMaterial(p *ui.Painter, box ui.Rect, radii [4]
 		Stops: []ui.GradientStop{
 			{Color: pureWhite.Alpha(.10), At: 0},
 			{Color: pureWhite.Alpha(.025), At: .32},
-			{Color: ui.Transparent, At: .66},
+			{Color: s.Transparent, At: .66},
 			{Color: accent.Alpha(.06), At: 1},
 		},
 	}, rad)
 
 	if cs.Border.A > 0 {
-		p.Stroke(box, cs.Border, rad, 1)
+		p.Border(box, cs.Border, 1, rad)
 	}
 	paintPrismaticRim(p, box, rad, accent, companion, .76)
 
@@ -294,11 +295,11 @@ func (cs crystallineSurface) PaintMaterial(p *ui.Painter, box ui.Rect, radii [4]
 			p.FillGradient(ui.Rect{X: box.X + inset, Y: box.Y + 0.5, W: box.W - 2*inset, H: 1.5}, ui.LinearGradient{
 				Angle: 90,
 				Stops: []ui.GradientStop{
-					{Color: ui.Transparent, At: 0},
+					{Color: s.Transparent, At: 0},
 					{Color: glow, At: .26},
 					{Color: glow.Mix(pureWhite, .35), At: .52},
 					{Color: glow, At: .76},
-					{Color: ui.Transparent, At: 1},
+					{Color: s.Transparent, At: 1},
 				},
 			}, 0)
 		}
@@ -310,7 +311,7 @@ func (cs crystallineSurface) String() string { return "crystalline" }
 var jewelDomeStops = []ui.GradientStop{
 	{Color: pureWhite.Alpha(.34), At: 0},
 	{Color: pureWhite.Alpha(.08), At: .62},
-	{Color: ui.Transparent, At: 1},
+	{Color: s.Transparent, At: 1},
 }
 
 // appendCircularArc appends an exact cubic Bézier approximation of a circular
@@ -345,7 +346,7 @@ func appendCircularArc(p *ui.Path, cx, cy, rad float32, startRad, endRad float64
 
 // paintJewelCapsule renders a luminous blown-glass liquid crystal pill used for
 // Oddward's signature Launch CTA and prominent safe actions.
-func paintJewelCapsule(p *ui.Painter, box ui.Rect, rad float32, fill, companion ui.Color, glow float32) {
+func paintJewelCapsule(p *ui.Painter, box ui.Rect, rad float32, fill, companion s.Color, glow float32) {
 	if box.W <= 0 || box.H <= 0 {
 		return
 	}
@@ -356,7 +357,7 @@ func paintJewelCapsule(p *ui.Painter, box ui.Rect, rad float32, fill, companion 
 		if prefs.HighContrast {
 			border = p.Theme().Text
 		}
-		p.Stroke(box, border, rad, 1)
+		p.Border(box, border, 1, rad)
 		return
 	}
 	// 1. Multi-stop jewel body: luminous upper-left crown to rich vibrant base.
@@ -378,7 +379,7 @@ func paintJewelCapsule(p *ui.Painter, box ui.Rect, rad float32, fill, companion 
 		Stops: []ui.GradientStop{
 			{Color: pureWhite.Alpha(.24 + .10*glow), At: 0},
 			{Color: pureWhite.Alpha(.06), At: .46},
-			{Color: ui.Transparent, At: 1},
+			{Color: s.Transparent, At: 1},
 		},
 	}, rad)
 
@@ -395,7 +396,7 @@ func paintJewelCapsule(p *ui.Painter, box ui.Rect, rad float32, fill, companion 
 	p.FillGradient(box, ui.LinearGradient{
 		Angle: 180,
 		Stops: []ui.GradientStop{
-			{Color: ui.Transparent, At: .66},
+			{Color: s.Transparent, At: .66},
 			{Color: fill.Mix(pureWhite, .55).Alpha(.26), At: 1},
 		},
 	}, rad)
@@ -406,7 +407,7 @@ func paintJewelCapsule(p *ui.Painter, box ui.Rect, rad float32, fill, companion 
 
 // paintOrbitalGauge draws a precision circular optical ring gauge starting at
 // 12 o'clock with a subtle colored glow halo and an optional bright tip bead.
-func paintOrbitalGauge(pt *ui.Painter, r ui.Rect, fraction, strokeWidth float32, trackColor, fillColor ui.Color, glowHead bool) {
+func paintOrbitalGauge(pt *ui.Painter, r ui.Rect, fraction, strokeWidth float32, trackColor, fillColor s.Color, glowHead bool) {
 	cx, cy := r.X+r.W/2, r.Y+r.H/2
 	rad := min(r.W, r.H)/2 - strokeWidth - 1
 	if rad <= 1 {
@@ -414,7 +415,7 @@ func paintOrbitalGauge(pt *ui.Painter, r ui.Rect, fraction, strokeWidth float32,
 	}
 	// Native analytic SDF circular stroke for the full ring track (zero trig/path).
 	outer := rad + strokeWidth/2
-	pt.Stroke(ui.Rect{X: cx - outer, Y: cy - outer, W: outer * 2, H: outer * 2}, trackColor, outer, strokeWidth)
+	pt.Border(ui.Rect{X: cx - outer, Y: cy - outer, W: outer * 2, H: outer * 2}, trackColor, strokeWidth, outer)
 
 	f := min(max(fraction, 0), 1)
 	if f <= 0.005 {
@@ -438,7 +439,7 @@ func paintOrbitalGauge(pt *ui.Painter, r ui.Rect, fraction, strokeWidth float32,
 
 // paintAnomalyRingAccent draws Oddward × 《异环》's signature broken twin-arc
 // orbital ring framing key focal medallions (brand crest & launch core).
-func paintAnomalyRingAccent(pt *ui.Painter, r ui.Rect, ringColor, nodeColor ui.Color) {
+func paintAnomalyRingAccent(pt *ui.Painter, r ui.Rect, ringColor, nodeColor s.Color) {
 	cx, cy := r.X+r.W/2, r.Y+r.H/2
 	rad := min(r.W, r.H)/2 - 1.5
 	if rad <= 4 {
@@ -457,7 +458,7 @@ func paintAnomalyRingAccent(pt *ui.Painter, r ui.Rect, ringColor, nodeColor ui.C
 
 // paintAnomalyOrbitWatermark paints the whisper-subtle Hethereau orbital
 // geometric architecture in the upper-right negative space of sub-pages.
-func paintAnomalyOrbitWatermark(pt *ui.Painter, r ui.Rect, accent ui.Color) {
+func paintAnomalyOrbitWatermark(pt *ui.Painter, r ui.Rect, accent s.Color) {
 	if r.W < 300 || r.H < 240 {
 		return
 	}
@@ -477,6 +478,6 @@ func paintAnomalyOrbitWatermark(pt *ui.Painter, r ui.Rect, accent ui.Color) {
 	// Orbital intersection node (152 deg).
 	const sin152, cos152 = 0.46947156, -0.88294759
 	nx, ny := cx+218*cos152, cy+218*sin152
-	pt.Stroke(ui.Rect{X: nx - 6, Y: ny - 6, W: 12, H: 12}, accent.Alpha(.26), 6, 1)
+	pt.Border(ui.Rect{X: nx - 6, Y: ny - 6, W: 12, H: 12}, accent.Alpha(.26), 1, 6)
 	pt.Fill(ui.Rect{X: nx - 2.2, Y: ny - 2.2, W: 4.4, H: 4.4}, accent.Alpha(.48), 2.2)
 }

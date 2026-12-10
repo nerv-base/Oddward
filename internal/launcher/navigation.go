@@ -5,6 +5,7 @@ package launcher
 import (
 	"sync"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/nerv-base/Oddward/internal/branding"
@@ -20,10 +21,12 @@ const (
 	brandMarkSize float32 = 20
 )
 
+type navActiveLensMatch struct{}
+
 // navigation renders Oddward's Spatial Top Sky Bar: the Oddward orbital crest
 // pill anchored top-left and a centered floating Prismatic Liquid Glass island
 // displaying clear icon + label tabs for every destination.
-func (s *Shell) navigation(c *ui.Context) {
+func (s *Shell) navigation() {
 	items := []struct {
 		key, label, short, icon string
 		page                    state.Page
@@ -38,74 +41,83 @@ func (s *Shell) navigation(c *ui.Context) {
 	toneText := s.toneText()
 
 	// Top-left floating Oddward orbital brand capsule (also drags the window).
-	s.railMark(c)
+	s.railMark()
 
 	// Top-center floating Prismatic Liquid Glass navigation island.
-	ui.Row(c.Key("sky-nav-wrap")).Absolute().Left(0).Right(0).Top(skyBarTop).Height(skyBarHeight).
-		Justify(ui.Center).AlignItems(ui.Center).PassThrough().Children(func() {
-		ui.Row(c.Key("rail")).Height(skyBarHeight).Padding(4, 5).Gap(3).AlignItems(ui.Center).
-			Radius(skyBarHeight/2).
-			Material(liquidGlass{Tint: ui.RGBA(12, 16, 28, .26), Clarity: .34, Accent: toneText, OpaqueFill: ui.Hex("#161922")}).
-			Shadow(0, 12, 32, -2, ui.RGBA(0, 0, 0, .34)).Children(func() {
-			for _, item := range items {
-				item := item
-				selected := s.Model.Page == item.page
-				b := ui.ButtonBase(c.Key(item.key)).Label(item.label).Tooltip(item.label).
-					Height(skyNavTabH).Padding(0, 12).Gap(6).Radius(skyNavTabH / 2).
-					Justify(ui.Center).AlignItems(ui.Center).TextColor(muted)
-				fill := ui.Transparent
-				color := ui.RGBA(232, 238, 248, .72)
-				if selected {
-					color = paper
-					b.TextColor(paper).Current(ui.CurrentPage).Bind(&s.navigationFocus)
-				}
-				if b.Hovered() || b.FocusVisible() {
-					if !selected {
-						fill = ui.RGBA(255, 255, 255, .10)
-					}
-					color = paper
-					b.TextColor(paper)
-				}
-				if b.Pressed() {
-					fill = ui.RGBA(255, 255, 255, .18)
-				}
-				s.controlFill(b, fill)
-				b.Children(func() {
+	ui.Row().Key("sky-nav-wrap").Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(skyBarTop), style.Height(skyBarHeight), style.Justify(style.Center), style.Align(style.Center)).PassThrough(true).Children(func() {
+		ui.Row().Key("rail").Style(style.Height(skyBarHeight), style.Padding(4, 5), style.Gap(3), style.Align(style.Center), style.Radius(skyBarHeight/2), style.Shadow(style.BoxShadow{X: 0, Y: 12, Blur: 32, Spread: -2, Color: style.RGBA(0, 0, 0, .34)})).Material(liquidGlass{Tint: style.RGBA(12, 16, 28, .26), Clarity: .34, Accent: toneText, OpaqueFill: style.Hex("#161922")}).
+			Children(func() {
+				for _, item := range items {
+					item := item
+					selected := s.Model.Page == item.page
+					color := style.RGBA(232, 238, 248, .72)
 					if selected {
-						// Luminous gliding crystal lens anchored quietly behind icon & label.
-						lens := ui.Box(c.Key("nav-active-lens")).Absolute().Fill().Radius(skyNavTabH/2).PassThrough().
-							RadialGradient(ui.RadialGradient{
-								Center: ui.Point{X: .5, Y: .65},
-								Radius: 48,
-								Stops: []ui.GradientStop{
-									{Color: tone.Alpha(.34), At: 0},
-									{Color: pureWhite.Alpha(.13), At: .62},
-									{Color: pureWhite.Alpha(.05), At: 1},
-								},
-							}).Border(1, pureWhite.Alpha(.24))
-						if s.motion() {
-							anim := ui.Snappy
-							lens.Transition(ui.ElementTransition{
-								Match:     "nav-active-lens",
-								Animation: &anim,
-							})
+						color = paper
+					}
+					hoverFill := style.RGBA(255, 255, 255, .10)
+					if selected {
+						hoverFill = style.Transparent
+					}
+					hoverAttr := style.Of(style.Background(hoverFill), style.TextColor(paper))
+					attrs := []style.Attr{
+						style.Height(skyNavTabH), style.Padding(0, 12), style.Gap(6), style.Radius(skyNavTabH / 2),
+						style.Justify(style.Center), style.Align(style.Center),
+						style.Background(style.Transparent), style.TextColor(color),
+						style.Hover(hoverAttr), style.FocusVisible(hoverAttr),
+						style.Pressed(style.Background(style.RGBA(255, 255, 255, .18))),
+					}
+					if tr := s.colorTransition(); tr != (style.Attr{}) {
+						attrs = append(attrs, tr)
+					}
+					b := ui.ButtonBase().Key(item.key).Label(item.label).Tooltip(item.label).Style(attrs...)
+					if selected {
+						b.Current(ui.CurrentPage).Ref(&s.navigationFocus)
+						if sig := s.rx.sig; sig != nil && sig.pendingNavFocus {
+							sig.pendingNavFocus = false
+							b.Focus()
 						}
-						ui.Box(c).Absolute().Left(18).Right(18).Bottom(2).Height(2).Radius(1).
-							Background(toneText).Shadow(0, 0, 8, 0, toneText.Alpha(.85)).PassThrough()
 					}
-					if icon := lookupLauncherIcon(item.icon); icon != nil {
-						ui.Icon(c, icon).FontSize(15).TextColor(color)
-					}
-					weight := 500
-					if selected {
-						weight = 600
-					}
-					ui.Text(c, item.short).FontSize(12.5).FontWeight(weight).TextColor(color).SingleLine().PassThrough()
-				}).OnClick(func() {
-					s.Dispatch(state.Event{Kind: state.Navigate, Page: item.page})
-				})
-			}
-		})
+					b.Children(func() {
+						if selected {
+							// Luminous gliding crystal lens anchored quietly behind icon & label.
+							lensAttrs := []style.Attr{
+								style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill), style.Radius(skyNavTabH / 2),
+								ui.GradientFill(ui.RadialGradient{
+									Center: ui.Point{X: .5, Y: .65},
+									Radius: 48,
+									Stops: []ui.GradientStop{
+										{Color: tone.Alpha(.34), At: 0},
+										{Color: pureWhite.Alpha(.13), At: .62},
+										{Color: pureWhite.Alpha(.05), At: 1},
+									},
+								}),
+								style.BorderWidth(1), style.BorderColor(pureWhite.Alpha(.24)),
+							}
+							if s.motion() {
+								lensAttrs = append(lensAttrs, ui.Animate(&ui.Transition{
+									Match:     navActiveLensMatch{},
+									Position:  true,
+									Size:      true,
+									Colors:    true,
+									Animation: ui.Snappy,
+								}))
+							}
+							ui.Box().Key("nav-active-lens").Style(lensAttrs...).PassThrough(true)
+							ui.Box().Style(style.Position(style.Absolute), style.Left(18), style.Right(18), style.Bottom(2), style.Height(2), style.Radius(1), style.Background(toneText), style.Shadow(style.BoxShadow{X: 0, Y: 0, Blur: 8, Spread: 0, Color: toneText.Alpha(.85)})).PassThrough(true)
+						}
+						if icon := lookupLauncherIcon(item.icon); icon != nil {
+							ui.Icon(icon).Style(style.FontSize(15))
+						}
+						weight := 500
+						if selected {
+							weight = 600
+						}
+						ui.Text(item.short).Style(style.FontSize(12.5), style.FontWeight(style.Weight(weight)), style.SingleLine(true)).PassThrough(true)
+					}).OnClick(func() {
+						s.Dispatch(state.Event{Kind: state.Navigate, Page: item.page})
+					})
+				}
+			})
 	})
 }
 
@@ -115,63 +127,90 @@ var brandSymbol = sync.OnceValue(func() *ui.SVG {
 
 // railMark floats Oddward's Anomaly Eye + wordmark inside a top-left Prismatic
 // Liquid Glass capsule that doubles as a window drag handle.
-func (s *Shell) railMark(c *ui.Context) {
+func (s *Shell) railMark() {
 	toneText := s.toneText()
-	ui.Row(c.Key("rail-mark-row")).Absolute().Left(skyBarLeft).Top(skyBarTop).Height(skyBarHeight).
-		Gap(8).AlignItems(ui.Center).Children(func() {
-		pill := ui.Row(c.Key("rail-mark")).Height(skyBarHeight).Padding(0, 14, 0, 6).Gap(8).
-			Radius(skyBarHeight/2).AlignItems(ui.Center).
-			Material(liquidGlass{Tint: ui.RGBA(12, 16, 28, .24), Accent: toneText, OpaqueFill: ui.Hex("#161922")}).
-			Shadow(0, 10, 28, -2, ui.RGBA(0, 0, 0, .30)).DragWindow()
+	ui.Row().Key("rail-mark-row").Style(style.Position(style.Absolute), style.Left(skyBarLeft), style.Top(skyBarTop), style.Height(skyBarHeight), style.Gap(8), style.Align(style.Center)).Children(func() {
+		pill := ui.Row().Key("rail-mark").Style(style.Height(skyBarHeight), style.Padding(0, 14, 0, 6), style.Gap(8), style.Radius(skyBarHeight/2), style.Align(style.Center), style.Shadow(style.BoxShadow{X: 0, Y: 10, Blur: 28, Spread: -2, Color: style.RGBA(0, 0, 0, .30)})).Material(liquidGlass{Tint: style.RGBA(12, 16, 28, .24), Accent: toneText, OpaqueFill: style.Hex("#161922")}).
+			DragWindow()
 		pill.Children(func() {
-			crest := ui.Box(c).Size(30, 30).Justify(ui.Center).AlignItems(ui.Center).PassThrough()
+			crest := ui.Box().Style(style.Width(30), style.Height(30), style.Justify(style.Center), style.Align(style.Center)).PassThrough(true)
 			crest.DrawOver(func(pt *ui.Painter, r ui.Rect) {
 				if !pt.Preferences().HighContrast {
 					paintAnomalyRingAccent(pt, r, pureWhite.Alpha(.38), toneText)
 				}
 			})
 			crest.Children(func() {
-				ui.Icon(c, brandSymbol()).Size(brandMarkSize, brandMarkSize).TextColor(paper).Label("Oddward 标志").PassThrough()
+				ui.Icon(brandSymbol()).Style(style.Width(brandMarkSize), style.Height(brandMarkSize), style.TextColor(paper)).Label("Oddward 标志").PassThrough(true)
 			})
-			mono(c, "ODDWARD", 11.5).FontWeight(700).LetterSpacing(2.0).TextColor(paper.Alpha(.92)).PassThrough()
+			mono("ODDWARD", 11.5).Style(style.FontWeight(700), style.LetterSpacing(2.0), style.TextColor(paper.Alpha(.92))).PassThrough(true)
 		})
 	})
 }
 
 // settingsSkyButton renders the launcher settings orb inside the unified
 // top-right utility & window controls capsule.
-func (s *Shell) settingsSkyButton(c *ui.Context) {
-	tone := s.tone()
-	toneText := s.toneText()
-	settingsSelected := s.Model.Page == state.LauncherSettings
-	settings := ui.ButtonBase(c.Key("settings")).Label("启动器设置").Tooltip("启动器设置").
-		Size(captionSize, captionSize).Radius(captionSize / 2).Justify(ui.Center).AlignItems(ui.Center).
-		TextColor(ui.RGBA(235, 240, 250, .82))
-	fill := ui.Transparent
-	if settingsSelected {
-		settings.TextColor(paper).Current(ui.CurrentPage).Bind(&s.navigationFocus)
+func (s *Shell) settingsSkyButtonMount() {
+	sig := s.ensureSignals()
+	isSelected := func() bool {
+		return sig.page.Get() == state.LauncherSettings
 	}
-	if settings.Hovered() || settings.FocusVisible() {
-		if !settingsSelected {
-			fill = ui.RGBA(255, 255, 255, .13)
+	attrs := []style.Attr{
+		style.Width(captionSize), style.Height(captionSize), style.Radius(captionSize / 2),
+		style.Justify(style.Center), style.Align(style.Center),
+		style.Background(style.Transparent),
+		style.TextColor(func() style.Color {
+			if isSelected() {
+				return paper
+			}
+			return style.RGBA(235, 240, 250, .82)
+		}),
+		style.Dynamic(func() style.Attr {
+			hoverFill := style.RGBA(255, 255, 255, .13)
+			if isSelected() {
+				hoverFill = style.Transparent
+			}
+			hoverAttr := style.Of(style.Background(hoverFill), style.TextColor(paper))
+			return style.Of(style.Hover(hoverAttr), style.FocusVisible(hoverAttr))
+		}),
+		style.Pressed(style.Background(style.RGBA(255, 255, 255, .20))),
+	}
+	if tr := s.colorTransition(); tr != (style.Attr{}) {
+		attrs = append(attrs, tr)
+	}
+	settings := ui.ButtonBase().Key("settings").Label("启动器设置").Tooltip("启动器设置").Style(attrs...)
+	syncCurrent := func(page state.Page) {
+		if page == state.LauncherSettings {
+			settings.Current(ui.CurrentPage)
+		} else {
+			settings.Current(0)
 		}
-		settings.TextColor(paper)
 	}
-	if settings.Pressed() {
-		fill = ui.RGBA(255, 255, 255, .20)
-	}
-	s.controlFill(settings, fill)
+	syncCurrent(s.Model.Page)
+	ui.Watch(sig.page.Get, func(page, _ state.Page) {
+		syncCurrent(page)
+	})
 	settings.Children(func() {
-		if settingsSelected {
-			ui.Box(c).Absolute().Fill().Radius(captionSize/2).PassThrough().RadialGradient(ui.RadialGradient{
-				Radius: captionSize * .56,
-				Stops: []ui.GradientStop{
-					{Color: tone.Alpha(.42), At: 0},
-					{Color: pureWhite.Alpha(.12), At: 1},
-				},
-			}).Border(1, toneText.Alpha(.55))
-		}
-		glyph(c, "\uE713", 15)
+		ui.Show(isSelected, func() {
+			ui.Box().Style(
+				style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill), style.Radius(captionSize/2),
+				style.Dynamic(func() style.Attr {
+					tone := sig.tone.Get()
+					return ui.GradientFill(ui.RadialGradient{
+						Radius: captionSize * .56,
+						Stops: []ui.GradientStop{
+							{Color: tone.Alpha(.42), At: 0},
+							{Color: pureWhite.Alpha(.12), At: 1},
+						},
+					})
+				}),
+				style.BorderWidth(1),
+				style.BorderColor(func() style.Color {
+					_ = sig.tone.Get()
+					return s.toneText().Alpha(.55)
+				}),
+			).PassThrough(true)
+		})
+		glyph("\uE713", 15)
 	}).OnClick(func() {
 		s.Dispatch(state.Event{Kind: state.Navigate, Page: state.LauncherSettings})
 	})

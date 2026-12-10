@@ -3,37 +3,40 @@
 package launcher
 
 import (
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nerv-base/Oddward/internal/launcher/state"
 )
 
 // homeAccountRow floats above the launch console as a compact Liquid Glass pill.
 // It only lists accounts the login window already saved.
-func (s *Shell) homeAccountRow(c *ui.Context, current state.SavedAccount) ui.Element {
+func (s *Shell) homeAccountRow(current state.SavedAccount) ui.Element {
 	toneText := s.toneText()
-	b := ui.ButtonBase(c.Key("home-account-row")).Label("当前账号 "+current.Label).
-		Tooltip("切换下次使用的账号").Height(homeStaminaPillHeight).Padding(0, 12, 0, 8).Radius(homeStaminaPillHeight/2).
-		Material(liquidGlass{Tint: ui.RGBA(12, 16, 28, .28), Interactive: s.motion(), Accent: toneText, OpaqueFill: ui.Hex("#161922")}).
-		Shadow(0, 10, 26, -2, ui.RGBA(0, 0, 0, .30)).TextColor(paper).Children(func() {
-		ui.Row(c).Gap(7).AlignItems(ui.Center).PassThrough().Children(func() {
-			ui.Row(c).Size(20, 20).Radius(10).Background(ui.RGBA(255, 255, 255, .12)).
-				Justify(ui.Center).AlignItems(ui.Center).TextColor(toneText).Children(func() {
-				glyph(c, "\uE77B", 11)
+	b := ui.ButtonBase().Key("home-account-row").Label("当前账号 "+current.Label).
+		Tooltip("切换下次使用的账号").
+		Style(
+			style.Height(homeStaminaPillHeight), style.Padding(0, 12, 0, 8), style.Radius(homeStaminaPillHeight/2),
+			style.Shadow(style.BoxShadow{X: 0, Y: 10, Blur: 26, Spread: -2, Color: style.RGBA(0, 0, 0, .30)}),
+			style.TextColor(paper),
+			style.FocusVisible(style.Of(style.BorderWidth(1), style.BorderColor(toneText))),
+		).
+		Material(liquidGlass{Tint: style.RGBA(12, 16, 28, .28), Interactive: s.motion(), Accent: toneText, OpaqueFill: style.Hex("#161922")}).
+		Children(func() {
+			ui.Row().Style(style.Gap(7), style.Align(style.Center)).PassThrough(true).Children(func() {
+				ui.Row().Style(style.Width(20), style.Height(20), style.Radius(10), style.Background(style.RGBA(255, 255, 255, .12)), style.Justify(style.Center), style.Align(style.Center), style.TextColor(toneText)).Children(func() {
+					glyph("\uE77B", 11)
+				})
+				ui.Text(current.Label).Style(style.FontSize(downloadCaptionSize), style.FontWeight(600), style.SingleLine(true))
+				ui.Box().Style(style.TextColor(muted)).Children(func() { glyph("\uE70D", 10) })
 			})
-			ui.Text(c, current.Label).FontSize(downloadCaptionSize).FontWeight(600).SingleLine()
-			ui.Box(c).TextColor(muted).Children(func() { glyph(c, "\uE70D", 10) })
-		})
-	}).OnClick(func() {
+		}).OnClick(func() {
 		s.Dispatch(state.Event{Kind: state.HomeAccountsToggle})
 	})
-	if b.FocusVisible() {
-		b.Border(1, toneText)
-	}
 	return b
 }
 
 // homeAccountsPopup lists every remembered account inside a Liquid Glass card.
-func (s *Shell) homeAccountsPopup(c *ui.Context) ui.Element {
+func (s *Shell) homeAccountsPopup() ui.Element {
 	m := s.Model
 	toneText := s.toneText()
 	rows := int(m.HomeAccounts.Count)
@@ -41,33 +44,31 @@ func (s *Shell) homeAccountsPopup(c *ui.Context) ui.Element {
 	if visible > 6 {
 		visible = 6
 	}
-	box := ui.Column(c.Key("home-account-popup")).Width(homeDockWidth).Padding(10).Gap(4).
-		Radius(homeDockPopupRadius).
-		Material(liquidGlass{Tint: ui.RGBA(12, 15, 26, .54), Clarity: .26, Accent: toneText, OpaqueFill: ui.Hex("#161922")}).
-		Shadow(0, 18, 42, -2, ui.RGBA(0, 0, 0, .40)).
+	box := ui.Column().Key("home-account-popup").Style(style.Width(homeDockWidth), style.Padding(10), style.Gap(4), style.Radius(homeDockPopupRadius), style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 42, Spread: -2, Color: style.RGBA(0, 0, 0, .40)})).Material(liquidGlass{Tint: style.RGBA(12, 15, 26, .54), Clarity: .26, Accent: toneText, OpaqueFill: style.Hex("#161922")}).
 		Role(ui.RoleGroup).Label("已保存的账号")
 	box.Children(func() {
-		ui.Text(c, "下次使用的账号").FontSize(11).FontWeight(600).TextColor(muted).
-			Padding(2, 8).SingleLine()
-		ui.Scroll(c.Key("home-account-list")).Height(float32(visible * 34)).Width(homeDockWidth - 20).
+		ui.Text("下次使用的账号").Style(style.FontSize(11), style.FontWeight(600), style.TextColor(muted), style.Padding(2, 8), style.SingleLine(true))
+		ui.ScrollView().Key("home-account-list").Style(style.Height(float32(visible*34)), style.Width(homeDockWidth-20)).
 			Scrollbars(rows > 6).Children(func() {
 			for i := 0; i < rows; i++ {
 				index, account := i, m.HomeAccounts.Accounts[i]
 				selected := account.ID == m.HomeAccounts.Current
 				rowKey := "home-account-" + account.ID
-				row := ui.ButtonBase(c.Key(rowKey)).Label(account.Label).FillWidth().Height(32).
-					Padding(0, 8).Radius(10).AlignItems(ui.Center).TextColor(paper)
+				bg := style.Transparent
 				if selected {
-					row.Background(ui.RGBA(255, 255, 255, .10))
+					bg = style.RGBA(255, 255, 255, .10)
 				}
-				if row.Hovered() || row.FocusVisible() {
-					row.Background(ui.RGBA(255, 255, 255, .15))
-				}
+				hoverAttr := style.Background(style.RGBA(255, 255, 255, .15))
+				row := ui.ButtonBase().Key(rowKey).Label(account.Label).Style(
+					style.Width(style.Fill), style.Height(32), style.Padding(0, 8), style.Radius(10),
+					style.Align(style.Center), style.TextColor(paper), style.Background(bg),
+					style.Hover(hoverAttr), style.FocusVisible(hoverAttr),
+				)
 				row.Children(func() {
-					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).PassThrough().Children(func() {
-						ui.Text(c, account.Label).FontSize(13).FontWeight(500).SingleLine().Grow(1).TextAlign(ui.Start)
+					ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).PassThrough(true).Children(func() {
+						ui.Text(account.Label).Style(style.FontSize(13), style.FontWeight(500), style.SingleLine(true), style.Grow(1), style.TextAlign(style.Start))
 						if selected {
-							ui.Box(c).TextColor(toneText).Children(func() { glyph(c, "\uE73E", 13) })
+							ui.Box().Style(style.TextColor(toneText)).Children(func() { glyph("\uE73E", 13) })
 						}
 					})
 				}).OnClick(func() {
@@ -76,12 +77,10 @@ func (s *Shell) homeAccountsPopup(c *ui.Context) ui.Element {
 			}
 		})
 		if m.HomeAccounts.Error != "" {
-			ui.Text(c, m.HomeAccounts.Error).FontSize(11).TextColor(warning).
-				Padding(2, 8).Wrap()
+			ui.Text(m.HomeAccounts.Error).Style(style.FontSize(11), style.TextColor(warning), style.Padding(2, 8))
 		}
-		ui.Box(c).FillWidth().Height(1).Background(ui.RGBA(255, 255, 255, .08)).Margin(2, 4, 2, 4)
-		ui.Text(c, "添加账号请在登录窗口中完成").FontSize(11).TextColor(muted).
-			Padding(2, 8).SingleLine()
+		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(style.RGBA(255, 255, 255, .08)), style.Margin(2, 4, 2, 4))
+		ui.Text("添加账号请在登录窗口中完成").Style(style.FontSize(11), style.TextColor(muted), style.Padding(2, 8), style.SingleLine(true))
 	})
 	return box
 }

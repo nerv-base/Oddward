@@ -43,6 +43,7 @@ func (s *Shell) syncDownloadProcesses(c *ui.Context) {
 		select {
 		case result := <-work.out:
 			work.pending = false
+			work.next = s.now.Add(downloadProcessInterval)
 			if result.err == nil && result.root == s.Model.Managed.Root && result.token == s.Model.Download.Request && result.token != 0 {
 				if !work.observed || work.lastRoot != result.root || work.lastToken != result.token || work.lastOfficial != result.official || work.lastGame != result.game {
 					work.observed = true
@@ -56,14 +57,27 @@ func (s *Shell) syncDownloadProcesses(c *ui.Context) {
 	}
 	observer, ok := s.GameDownloads.(DownloadProcessObserver)
 	if !ok || !s.Model.NormalMode || s.Model.Managed.Root == "" || s.Model.Download.Request == 0 || s.ctx.Err() != nil {
+		if s.rx.sig != nil {
+			cancelTimer(&s.rx.sig.downloadProcCancel)
+		}
 		return
 	}
+	schedule := func(d time.Duration) {
+		if c == nil || s.rx.sig == nil {
+			return
+		}
+		cancelTimer(&s.rx.sig.downloadProcCancel)
+		s.rx.sig.downloadProcCancel = c.After(max(d, time.Millisecond), func() {
+			s.rx.sig.downloadProcCancel = nil
+			s.pump()
+		})
+	}
 	if work.pending {
-		c.After(downloadProcessInterval)
+		schedule(downloadProcessInterval)
 		return
 	}
 	if !work.next.IsZero() && s.now.Before(work.next) {
-		c.After(work.next.Sub(s.now))
+		schedule(work.next.Sub(s.now))
 		return
 	}
 	if work.out == nil {
@@ -71,8 +85,8 @@ func (s *Shell) syncDownloadProcesses(c *ui.Context) {
 	}
 	work.pending = true
 	work.next = s.now.Add(downloadProcessInterval)
-	c.After(downloadProcessInterval)
-	root, token, out, lifetime, wake := s.Model.Managed.Root, s.Model.Download.Request, work.out, s.ctx, s.RequestFrame
+	schedule(downloadProcessInterval)
+	root, token, out, lifetime, wake := s.Model.Managed.Root, s.Model.Download.Request, work.out, s.ctx, s.wake
 	go func() {
 		ctx, cancel := context.WithTimeout(lifetime, downloadProcessInterval)
 		defer cancel()

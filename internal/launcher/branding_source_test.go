@@ -252,6 +252,7 @@ func TestFetchedLogoPreservesItsOriginalColorsAndAlpha(t *testing.T) {
 	tt := ui.NewTester(s.View, 1280, 720)
 	before := tt.Image()
 	s.Source = &brandingStub{logo: data.Bytes()}
+	s.schedulePump()
 	frameUntil(t, tt, func() bool { return s.Logo != nil })
 	r, ok := tt.Find("异环官方标志")
 	if !ok {

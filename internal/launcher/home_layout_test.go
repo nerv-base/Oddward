@@ -19,7 +19,7 @@ func TestNativeLaunchBlockAcrossAllFlows(t *testing.T) {
 	for _, size := range [][2]int{{1024, 631}, {1280, 720}, {1600, 900}} {
 		for flow := state.Checking; flow <= state.Failed; flow++ {
 			s := NewShell(settled(flow))
-			tt := ui.NewTester(s.View, size[0], size[1])
+			tt := ui.NewTester(s.View, float32(size[0]), float32(size[1]))
 			cta, ok := tt.AccessByRole(ui.RoleButton, state.Present(s.Model).Primary)
 			if !ok || cta.Bounds.W != actionWidth || cta.Bounds.H != actionHeight {
 				t.Fatalf("launch block must keep one native footprint: size=%v flow=%v bounds=%+v", size, flow, cta.Bounds)
@@ -50,7 +50,7 @@ func TestNativeUnlocatedHomeHasSeparateDownloadAndLocateActions(t *testing.T) {
 		locate.Bounds.X < prompt.X+prompt.W || locate.Bounds.X+locate.Bounds.W > download.Bounds.X+download.Bounds.W {
 		t.Fatalf("locate link must follow the prompt, below download: download=%+v prompt=%+v locate=%+v", download, prompt, locate)
 	}
-	tt.ClickAt(prompt.X+prompt.W/2, prompt.Y+prompt.H/2)
+	tt.ClickAt(ui.Point{X: prompt.X + prompt.W/2, Y: prompt.Y + prompt.H/2})
 	if s.Model.Overlay != state.NoOverlay {
 		t.Fatal("clicking the prompt opened a panel")
 	}
@@ -94,22 +94,22 @@ func TestUnlocatedLocateActionOutranksMediaLane(t *testing.T) {
 	if y < 631-consoleHeight {
 		t.Fatalf("locate action no longer reaches into the media lane: %+v", locate.Bounds)
 	}
-	tt.Move(x, y)
+	tt.MoveTo(ui.Point{X: x, Y: y})
 	tt.Frame()
 	if s.mediaBarShown() {
 		t.Fatalf("pointer on the locate action revealed the media lane: bar=%v", s.Model.Bar)
 	}
-	tt.Move(600, 629)
+	tt.MoveTo(ui.Point{X: 600, Y: 629})
 	tt.Frame()
 	if !s.mediaBarShown() {
 		t.Fatal("pointer in the bottom strip did not reveal the media lane")
 	}
-	tt.Move(x, y)
+	tt.MoveTo(ui.Point{X: x, Y: y})
 	tt.Frame()
 	if !s.mediaBarShown() {
 		t.Fatalf("the lane must keep its leave grace under the approaching pointer: bar=%v", s.Model.Bar)
 	}
-	tt.ClickAt(x, y)
+	tt.ClickAt(ui.Point{X: x, Y: y})
 	if s.Model.Overlay != state.LocateGame {
 		t.Fatalf("the media lane swallowed the lower half of the locate action: overlay=%v", s.Model.Overlay)
 	}
@@ -127,7 +127,7 @@ func TestUnlocatedLocateActionDoesNotBlockF6Reveal(t *testing.T) {
 	if !ok {
 		t.Fatal("unlocated home lost its locate action")
 	}
-	tt.Move(locate.Bounds.X+locate.Bounds.W/2, locate.Bounds.Y+locate.Bounds.H-2)
+	tt.MoveTo(ui.Point{X: locate.Bounds.X + locate.Bounds.W/2, Y: locate.Bounds.Y + locate.Bounds.H - 2})
 	tt.Frame()
 	tt.Key(0, ui.KeyF6)
 	// Outlast the pointer-leave grace: focus, not the pointer, must hold it.

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/nerv-base/Oddward/internal/launcher/state"
@@ -58,7 +59,7 @@ func TestNativeFeatureNavigationKeepsPagesHonest(t *testing.T) {
 	for _, size := range [][2]int{{1024, 631}, {1280, 720}, {1600, 900}} {
 		s := NewShell(settled(state.Ready))
 		t.Cleanup(s.Dispose)
-		tt := ui.NewTester(s.View, size[0], size[1])
+		tt := ui.NewTester(s.View, float32(size[0]), float32(size[1]))
 		for _, item := range []struct {
 			label string
 			page  state.Page
@@ -122,7 +123,7 @@ func TestNativeSpineCellsKeepAccessibleTargets(t *testing.T) {
 	for _, size := range [][2]int{{1024, 631}, {1280, 720}, {1600, 900}} {
 		s := NewShell(settled(state.Ready))
 		t.Cleanup(s.Dispose)
-		tt := ui.NewTester(s.View, size[0], size[1])
+		tt := ui.NewTester(s.View, float32(size[0]), float32(size[1]))
 
 		for _, label := range []string{"游戏主页", "抽卡分析", "每日签到", "游戏数据", "相册"} {
 			a, ok := tt.AccessByRole(ui.RoleButton, label)
@@ -155,9 +156,16 @@ func TestNativeSpineCellsKeepAccessibleTargets(t *testing.T) {
 func TestNativeSpineIsFullHeightAndMarksSelectionWithQuietFill(t *testing.T) {
 	s := NewShell(settled(state.Ready))
 	t.Cleanup(s.Dispose)
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		sig := s.ensureSignals()
 		c.SetTheme(s.theme)
-		ui.Box(c).Fill().Background(ui.Hex("#404040")).Children(func() { s.navigation(c) })
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#404040"))).Children(func() {
+			ui.Dynamic(func() {
+				_ = sig.chrome.Get()
+				s.navigation()
+			})
+		})
 	}, 1024, 160)
 	// The sky bar floats cleanly off the window edges so full-bleed art shines around it.
 	for _, pt := range [][2]int{{2, 2}, {2, 120}, {1020, 120}} {
@@ -171,6 +179,7 @@ func TestNativeSpineIsFullHeightAndMarksSelectionWithQuietFill(t *testing.T) {
 		page  state.Page
 	}{{"游戏主页", state.Home}, {"抽卡分析", state.WishAnalysis}, {"每日签到", state.CheckIn}} {
 		s.Model.Page = tc.page
+		s.markDirty(dirtyChrome)
 		tt.Frame()
 		tt.Advance(time.Second)
 		tt.Frame()

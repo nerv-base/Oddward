@@ -6,6 +6,7 @@ import (
 	_ "embed"
 
 	"github.com/egoist/mygo/ui"
+	_ "golang.org/x/image/webp"
 )
 
 // Official in-game resource icons, embedded so the home card renders the same

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/nerv-base/Oddward/internal/launcher/state"
@@ -18,7 +19,7 @@ func TestStarwardBarUsesCompactBottomCenteredIcons(t *testing.T) {
 	for _, size := range [][2]int{{1024, 631}, {1280, 720}, {1600, 900}} {
 		s := NewShell(send(settled(state.Ready), state.MediaReady))
 		s.Model.ReducedMotion = true
-		tt := ui.NewTester(s.View, size[0], size[1])
+		tt := ui.NewTester(s.View, float32(size[0]), float32(size[1]))
 		tt.Key(0, ui.KeyF6)
 		labels := []string{"播放动态背景", "背景设置", "收起控制台"}
 		var first, last ui.Rect
@@ -62,10 +63,11 @@ func TestStarwardBarFeathersIntoUnblurredArtwork(t *testing.T) {
 	t.Cleanup(s.Dispose)
 	s.Model.Bar, s.Model.ReducedMotion = state.MediaBarVisible, true
 	bitmap := ui.NewBitmap(stripes)
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(launcherTheme())
-		ui.Box(c).Fill().Children(func() {
-			ui.Image(c, bitmap).Fill()
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			ui.Image(bitmap).Style(style.Width(style.Fill), style.Height(style.Fill))
 			s.mediaBar(c)
 		})
 	}, width, height)

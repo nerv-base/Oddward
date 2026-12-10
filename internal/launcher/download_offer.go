@@ -46,7 +46,7 @@ func (s *Shell) startDownloadOfferWork(f state.Effect) {
 	}
 	work.pending = true
 	work.next = time.Time{}
-	root, task, backend, out, lifetime, wake := f.Path, s.Model.Download.Request, s.GameDownloads, work.out, s.ctx, s.RequestFrame
+	root, task, backend, out, lifetime, wake := f.Path, s.Model.Download.Request, s.GameDownloads, work.out, s.ctx, s.wake
 	if root == "" {
 		root = s.Model.Managed.Root
 	}
@@ -91,6 +91,9 @@ func (s *Shell) syncDownloadOffers(c *ui.Context) {
 		}
 	}
 	if s.GameDownloads == nil || s.ctx.Err() != nil || !state.CanPollDownloadOffer(s.Model) || work.pending {
+		if s.rx.sig != nil {
+			cancelTimer(&s.rx.sig.downloadOfferCancel)
+		}
 		return
 	}
 	root := s.Model.Managed.Root
@@ -107,7 +110,13 @@ func (s *Shell) syncDownloadOffers(c *ui.Context) {
 		work.next = s.now.Add(downloadOfferDelay())
 	}
 	if s.now.Before(work.next) {
-		c.After(work.next.Sub(s.now))
+		if c != nil && s.rx.sig != nil {
+			cancelTimer(&s.rx.sig.downloadOfferCancel)
+			s.rx.sig.downloadOfferCancel = c.After(max(work.next.Sub(s.now), time.Millisecond), func() {
+				s.rx.sig.downloadOfferCancel = nil
+				s.pump()
+			})
+		}
 		return
 	}
 	s.Dispatch(state.Event{Kind: state.DownloadOfferPollRequest})

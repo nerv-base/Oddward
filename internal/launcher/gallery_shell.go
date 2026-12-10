@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/nerv-base/Oddward/internal/launcher/state"
@@ -107,7 +108,7 @@ type galleryResult struct {
 	export   GalleryExportSummary
 	album    GalleryAlbum
 	bgImage  image.Image
-	bgTone   ui.Color
+	bgTone   style.Color
 	count    int
 	dedup    bool
 	path     string
@@ -123,7 +124,7 @@ type galleryPreparedMeta struct {
 }
 
 // galleryRuntime holds all non-comparable UI-thread gallery projections,
-// virtual list state, selection set, bitmap cache and bounded async channels.
+// selection set, bitmap cache and bounded async channels.
 type galleryRuntime struct {
 	assets        []GalleryAsset
 	assetIndex    map[int64]int
@@ -136,7 +137,6 @@ type galleryRuntime struct {
 	albums        []GalleryAlbum
 	tags          []GalleryTag
 	selected      map[int64]bool
-	listState     ui.ListState
 	rows          []galleryRow
 	rowsCols      int
 	rowsRev       uint64
@@ -391,6 +391,7 @@ func (s *Shell) applyGalleryEffect(f state.Effect) bool {
 		for _, a := range s.gallery.assets {
 			s.gallery.selected[a.ID] = true
 		}
+		s.markDirty(dirtyGallery | dirtyGalleryCanvas)
 		return true
 
 	case state.EffectGalleryViewerStep:
@@ -435,7 +436,7 @@ func (s *Shell) applyGalleryEffect(f state.Effect) bool {
 	}
 
 	// Async effects run off the UI thread and report through s.gallery.out.
-	backend, ctx, out, wake := s.GalleryBackend, s.ctx, s.gallery.out, s.RequestFrame
+	backend, ctx, out, wake := s.GalleryBackend, s.ctx, s.gallery.out, s.wake
 	if f.Kind == state.EffectGalleryLoad {
 		if s.gallery.loadCancel != nil {
 			s.gallery.loadCancel()
@@ -639,7 +640,7 @@ func (s *Shell) syncGalleryWatcher(wantActive bool, gameRoot string) {
 		return
 	}
 	notifyCh := s.gallery.watchNotify
-	wake := s.RequestFrame
+	wake := s.wake
 	ctx := s.ctx
 	err := s.GalleryBackend.StartWatching(ctx, gameRoot, func(diskFull bool) {
 		select {
@@ -698,6 +699,7 @@ syncImages:
 	}
 	if s.gallery.searchInput != s.Model.Gallery.Search && s.Model.Gallery.Search == "" {
 		s.gallery.searchInput = ""
+		s.syncFormSignals()
 	}
 	s.syncGalleryImages()
 }

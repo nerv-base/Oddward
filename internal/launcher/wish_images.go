@@ -210,7 +210,10 @@ func (s *Shell) syncWishImages() {
 		b.queued = nil
 		b.pinned = nil
 	}
-	b.drain(enabled)
+	delivered := b.drain(enabled)
+	if delivered {
+		s.markDirty(dirtyWish)
+	}
 	if !enabled {
 		b.cancelAll()
 		b.wanted = nil
@@ -219,7 +222,7 @@ func (s *Shell) syncWishImages() {
 		b.pinned = nil
 		return
 	}
-	if b.painted != nil {
+	if len(b.painted) > 0 {
 		// The previous paint did not ask for this icon and no prefetch pinned
 		// it: it left the viewport.
 		for id, load := range b.inflight {
@@ -230,11 +233,9 @@ func (s *Shell) syncWishImages() {
 		if b.tail != nil {
 			b.tail.prune(b.painted, b.pinned)
 		}
-	}
-	if b.painted == nil {
-		b.painted = make(map[string]bool)
-	} else {
 		clear(b.painted)
+	} else if b.painted == nil {
+		b.painted = make(map[string]bool)
 	}
 	wanted := b.wanted
 	b.wanted = b.wanted[:0]
@@ -294,7 +295,8 @@ func (s *Shell) syncWishImages() {
 
 // drain hands every finished result to the UI state. A stale, cancelled or
 // failed load frees its slot without touching the bitmap cache.
-func (b *wishIconMedia) drain(enabled bool) {
+func (b *wishIconMedia) drain(enabled bool) bool {
+	delivered := false
 	for b.out != nil {
 		select {
 		case r := <-b.out:
@@ -316,13 +318,15 @@ func (b *wishIconMedia) drain(enabled bool) {
 			}
 			delete(b.failures, r.id)
 			b.remember(r.id, ui.NewBitmap(r.pixels))
+			delivered = true
 			if b.trace != nil {
 				b.trace(wishIconTrace{ID: r.id, ThumbHit: r.thumbHit, QueuedAt: r.queuedAt, StartedAt: r.startedAt, LoadedAt: r.loadedAt, DecodedAt: r.decodedAt, DeliveredAt: time.Now()})
 			}
 		default:
-			return
+			return delivered
 		}
 	}
+	return delivered
 }
 
 // fail schedules the next attempt. Attempts grow the backoff so a source that
@@ -363,7 +367,7 @@ func (s *Shell) startWishIconWorker(head wishIconJob, tail *wishIconTailQueue) {
 	b.inflight[head.id] = &wishIconLoad{cancel: headCancel}
 	b.activeWorkers++
 	b.active = true
-	source, thumbs, out, life, wake, generation := s.WishImages, s.wishThumbCache(), b.out, s.ctx, s.RequestFrame, b.generation
+	source, thumbs, out, life, wake, generation := s.WishImages, s.wishThumbCache(), b.out, s.ctx, s.wake, b.generation
 	go func() {
 		job, ctx := head, headCtx
 		fromTail := false
@@ -492,6 +496,9 @@ func (s *Shell) requestWishIcon(id string, pinned bool) *ui.Bitmap {
 	}
 	b.queued[id] = true
 	b.wanted = append(b.wanted, id)
+	if !b.active {
+		s.schedulePump()
+	}
 	if pinned {
 		b.pin(id)
 	}

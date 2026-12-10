@@ -245,7 +245,7 @@ func TestRenderDownloadHomeFrames(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := NewShell(tc.m)
 			defer s.Dispose()
-			tt := ui.NewTester(s.View, 1280, tc.h)
+			tt := ui.NewTester(s.View, 1280, float32(tc.h))
 			tt.Frame()
 			file, err := os.Create(filepath.Join(out, tc.name+".png"))
 			if err != nil {

@@ -59,10 +59,10 @@ func (s *Shell) resetBannerSlide() {
 	s.bannerSlide.valid = false
 }
 
-// bannerSlideFrame returns the two bitmaps to draw and the eased progress. A
-// missing bitmap or reduced motion falls back to the current cover, never to a
-// fabricated frame.
-func (s *Shell) bannerSlideFrame(c *ui.Context) (previous, current *ui.Bitmap, progress float32, sliding bool) {
+// bannerSlideFrameAt returns the two bitmaps to draw and the eased progress at
+// time now. A missing bitmap or reduced motion falls back to the current cover,
+// never to a fabricated frame.
+func (s *Shell) bannerSlideFrameAt(now time.Time) (previous, current *ui.Bitmap, progress float32, sliding bool) {
 	sl := &s.bannerSlide
 	index := s.Model.NewsIndex
 	count := min(s.Model.NewsBanners.Count, uint8(8))
@@ -108,7 +108,7 @@ func (s *Shell) bannerSlideFrame(c *ui.Context) (previous, current *ui.Bitmap, p
 			return nil, sl.toBitmap, 0, false
 		}
 		sl.pending, sl.active = false, true
-		sl.start = c.Now()
+		sl.start = now
 	}
 	if !sl.active {
 		return nil, s.bannerBitmap(index), 0, false
@@ -118,7 +118,7 @@ func (s *Shell) bannerSlideFrame(c *ui.Context) (previous, current *ui.Bitmap, p
 		sl.active = false
 		return nil, current, 0, false
 	}
-	elapsed := c.Now().Sub(sl.start)
+	elapsed := now.Sub(sl.start)
 	if elapsed < 0 {
 		elapsed = 0
 	}
@@ -127,7 +127,6 @@ func (s *Shell) bannerSlideFrame(c *ui.Context) (previous, current *ui.Bitmap, p
 		sl.active = false
 		return nil, current, 0, false
 	}
-	c.After(bannerSlideFrame)
 	return previous, current, easeBannerSlide(p), true
 }
 
@@ -142,10 +141,15 @@ func (s *Shell) stepNewsBanner(dy float32) bool {
 	if count < 2 {
 		return false
 	}
-	if !s.bannerSlide.wheelAt.IsZero() && s.now.Sub(s.bannerSlide.wheelAt) < bannerWheelInterval {
+	now := s.now
+	if c := s.rx.uiCtx.Load(); c != nil {
+		now = c.Now()
+		s.now = now
+	}
+	if !s.bannerSlide.wheelAt.IsZero() && now.Sub(s.bannerSlide.wheelAt) < bannerWheelInterval {
 		return true
 	}
-	s.bannerSlide.wheelAt = s.now
+	s.bannerSlide.wheelAt = now
 	delta := 1
 	if dy < 0 {
 		delta = -1

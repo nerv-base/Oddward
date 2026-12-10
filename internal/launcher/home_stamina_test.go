@@ -68,7 +68,7 @@ func TestHomeStaminaCardOnlyWithLinkedRole(t *testing.T) {
 	if s.Model.CheckIn.StatusPhase == state.CheckStatusIdle {
 		t.Fatal("home stamina refresh did not request a new status read")
 	}
-	tt.ClickAt(300, 200)
+	tt.ClickAt(ui.Point{X: 300, Y: 200})
 	tt.Advance(200 * time.Millisecond)
 	if tt.HasText("体力和活跃度") {
 		t.Fatal("clicking away did not close the stamina card")

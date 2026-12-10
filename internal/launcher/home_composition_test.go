@@ -37,7 +37,7 @@ func TestNativeOfficialLogoUsesSuppliedArtwork(t *testing.T) {
 		t.Cleanup(s.Dispose)
 		s.Logo = ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 277, 195)))
 		s.Slogan = ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1097, 500)))
-		tt := ui.NewTester(s.View, size[0], size[1])
+		tt := ui.NewTester(s.View, float32(size[0]), float32(size[1]))
 		logo, ok := tt.Find("异环官方标志")
 		if !ok || logo.X != homeLeft || logo.Y < 68 || logo.Y > 84 || logo.W < 108 || logo.W > 124 {
 			t.Fatalf("official bitmap must anchor the upper-left below the sky bar: %+v", logo)
@@ -75,7 +75,7 @@ func TestNativeProgressIsAccessibleAbovePrimary(t *testing.T) {
 		m.Progress = .42
 		s := NewShell(m)
 		t.Cleanup(s.Dispose)
-		tt := ui.NewTester(s.View, size[0], size[1])
+		tt := ui.NewTester(s.View, float32(size[0]), float32(size[1]))
 		progress, ok := tt.AccessByRole(ui.RoleProgress, "任务进度")
 		if !ok {
 			t.Fatal("progress must use a native accessible progress indicator")

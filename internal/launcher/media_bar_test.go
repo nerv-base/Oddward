@@ -73,7 +73,7 @@ func TestNativeMediaBarHoverFocusAndPlayback(t *testing.T) {
 	if _, ok := tt.AccessByRole(ui.RoleButton, "暂停动态背景"); ok {
 		t.Fatal("background control must not stay on the campaign")
 	}
-	tt.Move(600, 629)
+	tt.MoveTo(ui.Point{X: 600, Y: 629})
 	if _, ok := tt.AccessByRole(ui.RoleButton, "暂停动态背景"); !ok {
 		t.Fatal("bottom hover did not reveal playback")
 	}
@@ -85,7 +85,7 @@ func TestNativeMediaBarHoverFocusAndPlayback(t *testing.T) {
 	if clickFailed(tt, "暂停动态背景") || s.Model.Media != state.MediaPaused {
 		t.Fatal("bar must pause through reducer")
 	}
-	tt.Move(500, 300)
+	tt.MoveTo(ui.Point{X: 500, Y: 300})
 	tt.Advance(2 * time.Second)
 	// A clicked control owns focus: do not hide it from keyboard users.
 	if s.Model.Bar != state.MediaBarVisible {
@@ -111,13 +111,13 @@ func TestNativeMediaBarHidesAfterMouseLeavesAndYieldsToModal(t *testing.T) {
 	s := NewShell(send(settled(state.Ready), state.MediaReady))
 	t.Cleanup(s.Dispose)
 	tt := ui.NewTester(s.View, 1280, 720)
-	tt.Move(600, 719)
-	tt.Move(600, 400)
+	tt.MoveTo(ui.Point{X: 600, Y: 719})
+	tt.MoveTo(ui.Point{X: 600, Y: 400})
 	tt.Advance(2 * time.Second)
 	if _, ok := tt.AccessByRole(ui.RoleButton, "暂停动态背景"); ok {
 		t.Fatal("idle bar still exposed")
 	}
-	tt.Move(600, 719)
+	tt.MoveTo(ui.Point{X: 600, Y: 719})
 	tt.Key(0, ui.KeyF6)
 	if clickFailed(tt, "启动器设置") {
 		t.Fatal("bar intercepts unrelated navigation")
@@ -176,7 +176,7 @@ func TestNativeLoadingKeepsVideoMountedUnderPoster(t *testing.T) {
 	}
 	s.Player = p
 	// Build the stage before tick has projected the decoder's readiness.
-	tt := ui.NewTester(s.stage, 1280, 720)
+	tt := ui.NewTester(s.stageMount, 1280, 720)
 	if _, ok := tt.Find("背景视频"); !ok {
 		t.Fatal("loading must keep the native video mounted so its decoder can advance")
 	}

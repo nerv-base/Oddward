@@ -24,12 +24,17 @@ func TestColdStartChecksInspectedGameAfterRecoveryScan(t *testing.T) {
 	calls := make(chan DownloadRequest, 4)
 	wake := make(chan struct{}, 4)
 	s.RequestFrame = func() { wake <- struct{}{} }
-	s.GameDownloads = downloadBackendFunc(func(_ context.Context, r DownloadRequest, _ func(state.Event)) state.Event {
+	releaseOffer := make(chan struct{})
+	s.GameDownloads = downloadBackendFunc(func(ctx context.Context, r DownloadRequest, _ func(state.Event)) state.Event {
 		calls <- r
 		switch r.Effect.Kind {
 		case state.EffectRecoverScan:
 			return state.Event{Kind: state.DownloadRecoveryCleared}
 		case state.EffectDownloadOfferPoll:
+			select {
+			case <-releaseOffer:
+			case <-ctx.Done():
+			}
 			return state.Event{Kind: state.DownloadOfferPolled, Message: "1.5.8", CurrentVersion: "1.5.6", NeedsAdoption: true}
 		case state.EffectInstallAdopt:
 			return state.Event{Kind: state.InstallAdopted, Message: "1.5.6"}
@@ -46,7 +51,7 @@ func TestColdStartChecksInspectedGameAfterRecoveryScan(t *testing.T) {
 	receiveDownload(t, wake)
 	tt.Frame()
 	if !s.Model.Download.OfferPending {
-		t.Fatal("startup postponed first offer check for an existing game")
+		t.Fatalf("startup postponed first offer check for an existing game: %+v", s.Model.Download)
 	}
 	if _, ok := tt.AccessByRole(ui.RoleButton, "启动游戏"); !ok {
 		t.Fatal("waiting for an offer blocked launch")
@@ -54,6 +59,7 @@ func TestColdStartChecksInspectedGameAfterRecoveryScan(t *testing.T) {
 	if r := receiveDownload(t, calls); r.Effect.Kind != state.EffectDownloadOfferPoll || r.Root != m.Managed.Root {
 		t.Fatalf("startup should only check the selected root: %+v", r)
 	}
+	close(releaseOffer)
 	receiveDownload(t, wake)
 	tt.Frame()
 	if _, ok := tt.AccessByRole(ui.RoleButton, "更新游戏"); !ok {
@@ -83,6 +89,7 @@ func TestDownloadOfferPollWaitsMinimumIntervalAndPreservesTask(t *testing.T) {
 	s := NewShell(m)
 	defer s.Dispose()
 	calls := make(chan DownloadRequest, 2)
+	release := make(chan struct{})
 	wake := make(chan struct{}, 2)
 	s.RequestFrame = func() {
 		select {
@@ -90,10 +97,14 @@ func TestDownloadOfferPollWaitsMinimumIntervalAndPreservesTask(t *testing.T) {
 		default:
 		}
 	}
-	s.GameDownloads = downloadBackendFunc(func(_ context.Context, r DownloadRequest, report func(state.Event)) state.Event {
+	s.GameDownloads = downloadBackendFunc(func(ctx context.Context, r DownloadRequest, report func(state.Event)) state.Event {
 		report(state.Event{Kind: state.DownloadSettingsLoaded, DownloadSettings: state.DownloadPreferences{RateLimitKiB: 512}})
 		report(state.Event{Kind: state.DownloadPlanned, Path: r.Root, Message: "unexpected-task"})
 		calls <- r
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
 		return state.Event{Kind: state.DownloadOfferPolled, Path: r.Root, Message: "2.0.0", Body: "3.0.0", Enabled: true}
 	})
 	tt := ui.NewTester(s.View, 1280, 720)
@@ -108,6 +119,7 @@ func TestDownloadOfferPollWaitsMinimumIntervalAndPreservesTask(t *testing.T) {
 	if r.Effect.Kind != state.EffectDownloadOfferPoll || r.Root != m.Managed.Root {
 		t.Fatalf("idle polling performed a task operation: %+v", r)
 	}
+	close(release)
 	receiveDownload(t, wake)
 	tt.Frame()
 	d := s.Model.Download

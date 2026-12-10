@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/nerv-base/Oddward/internal/launcher/state"
@@ -128,17 +129,27 @@ func newBannerMediaTest(t *testing.T, count uint8, ignoreCancel bool) (*Shell, *
 	s.Source = source
 	wake := make(chan struct{}, 32)
 	s.RequestFrame = func() { wake <- struct{}{} }
-	tester := ui.NewTester(func(c *ui.Context) {
+	tester := ui.NewTester(func() {
+		c := ui.Current()
+		sig := s.ensureSignals()
 		c.SetTheme(launcherTheme())
-		s.syncBannerMedia()
-		ui.Box(c.Key("test-module")).Fill().Background(ui.Hex("#11151A")).Children(func() {
-			ui.ButtonBase(c.Key("test-cover")).Label("封面容器").Absolute().Left(0).Top(0).Size(newsWidth, coverHeight).Clip().Children(func() {
-				s.bannerArtwork(c)
+		ui.Box().Key("test-module").Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#11151A"))).Children(func() {
+			ui.Dynamic(func() {
+				_ = sig.homeHero.Get()
+				s.syncBannerMedia()
+				ui.ButtonBase().Key("test-cover").Label("封面容器").Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(newsWidth), style.Height(coverHeight), style.Overflow(style.Clip)).Children(func() {
+					s.bannerArtwork()
+				})
+				s.bannerSelector()
 			})
-			s.bannerSelector(c)
 		})
-	}, int(newsWidth), 180)
+	}, newsWidth, 180)
 	return s, source, tester, wake
+}
+
+func bannerFrame(s *Shell, tt *ui.Tester) {
+	s.markDirty(dirtyHomeHero)
+	tt.Frame()
 }
 
 func awaitBannerCall(t *testing.T, source *bannerTestSource) bannerTestCall {
@@ -193,12 +204,12 @@ func TestBannerMediaLoadsOnlySelectionAndCachesIt(t *testing.T) {
 	if len(s.bannerMedia.cache) != 0 {
 		t.Fatal("worker mutated the UI-owned cache before a frame drained its result")
 	}
-	tt.Frame()
+	bannerFrame(s, tt)
 	assertBannerPixel(t, tt, red)
 	if err := tt.Click("官方轮播封面 2"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Frame()
+	bannerFrame(s, tt)
 	second := awaitBannerCall(t, src)
 	if s.Model.NewsIndex != 1 || second.url != s.Model.NewsBanners.Images[1] {
 		t.Fatalf("selector did not select its real image: index=%d url=%s", s.Model.NewsIndex, second.url)
@@ -206,7 +217,7 @@ func TestBannerMediaLoadsOnlySelectionAndCachesIt(t *testing.T) {
 	blue := color.RGBA{25, 80, 200, 255}
 	second.reply <- bannerTestReply{data: bannerTestImage(t, 24, 12, false, blue)}
 	awaitBannerWake(t, wake)
-	tt.Frame()
+	bannerFrame(s, tt)
 	if !s.bannerSlide.active {
 		t.Fatalf("slide did not start: %+v", s.bannerSlide)
 	}
@@ -225,7 +236,7 @@ func TestBannerMediaLoadsOnlySelectionAndCachesIt(t *testing.T) {
 	if err := tt.Click("官方轮播封面 1"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Frame()
+	bannerFrame(s, tt)
 	tt.Advance(bannerSlideDuration + time.Millisecond)
 	assertBannerPixel(t, tt, red)
 	select {
@@ -270,7 +281,7 @@ func TestBannerMediaRejectsOldGenerationAndURL(t *testing.T) {
 	s.Model.NewsRequest++
 	s.Model.NewsIndex = 1
 	s.Model.NewsBanners.Images[1] += "?new-generation"
-	tt.Frame()
+	bannerFrame(s, tt)
 	select {
 	case <-old.ctx.Done():
 	default:
@@ -279,7 +290,7 @@ func TestBannerMediaRejectsOldGenerationAndURL(t *testing.T) {
 	before := s.Model
 	old.reply <- bannerTestReply{data: bannerTestImage(t, 16, 8, false, color.RGBA{200, 0, 0, 255})}
 	awaitBannerWake(t, wake)
-	tt.Frame()
+	bannerFrame(s, tt)
 	if s.Model != before || len(s.bannerMedia.cache) != 0 {
 		t.Fatal("late old-generation image mutated the Model or cache")
 	}
@@ -290,7 +301,7 @@ func TestBannerMediaRejectsOldGenerationAndURL(t *testing.T) {
 	green := color.RGBA{30, 160, 70, 255}
 	current.reply <- bannerTestReply{data: bannerTestImage(t, 16, 8, false, green)}
 	awaitBannerWake(t, wake)
-	tt.Frame()
+	bannerFrame(s, tt)
 	assertBannerPixel(t, tt, green)
 }
 
@@ -307,7 +318,7 @@ func TestBannerMediaRejectsQueuedResultsAfterIndependentFences(t *testing.T) {
 				s.Model.NewsBanners.Images[0] += "?replacement"
 			}
 			before := s.Model
-			tt.Frame()
+			bannerFrame(s, tt)
 			if s.Model != before || len(s.bannerMedia.cache) != 0 {
 				t.Fatalf("queued stale %s result was accepted", fence)
 			}
@@ -318,7 +329,7 @@ func TestBannerMediaRejectsQueuedResultsAfterIndependentFences(t *testing.T) {
 			green := color.RGBA{30, 160, 70, 255}
 			current.reply <- bannerTestReply{data: bannerTestImage(t, 12, 6, false, green)}
 			awaitBannerWake(t, wake)
-			tt.Frame()
+			bannerFrame(s, tt)
 			assertBannerPixel(t, tt, green)
 		})
 	}
@@ -330,9 +341,9 @@ func TestBannerMediaKeepsArtworkButHidesActionsUnderModal(t *testing.T) {
 	shade := color.RGBA{80, 120, 170, 255}
 	call.reply <- bannerTestReply{data: bannerTestImage(t, 12, 6, false, shade)}
 	awaitBannerWake(t, wake)
-	tt.Frame()
+	bannerFrame(s, tt)
 	s.Model.Overlay = state.LaunchNotice
-	tt.Frame()
+	bannerFrame(s, tt)
 	assertBannerPixel(t, tt, shade)
 	for _, node := range tt.AccessAll() {
 		if node.Role == ui.RoleTab {
@@ -360,7 +371,7 @@ func TestBannerMediaNoImageSourceAndHiddenStatesAreQuiet(t *testing.T) {
 				s.Model.Closed = true
 			}
 			before := s.Model
-			tt.Frame()
+			bannerFrame(s, tt)
 			if s.Model != before || s.bannerMedia.activeID != 0 {
 				t.Fatal("hidden/missing-image source started work or mutated Model")
 			}
@@ -385,7 +396,7 @@ func TestBannerMediaSelectorTracksShrinkingFeedWithinOneView(t *testing.T) {
 	s.Source = nil
 	for _, count := range []uint8{5, 2, 0, 1, 8} {
 		s.Model.NewsBanners.Count = count
-		tt.Frame()
+		bannerFrame(s, tt)
 		tabs := 0
 		for _, node := range tt.AccessAll() {
 			if node.Role == ui.RoleTab {
@@ -403,9 +414,9 @@ func TestBannerMediaRefreshDoesNotReusePriorGenerationBitmap(t *testing.T) {
 	first := awaitBannerCall(t, src)
 	first.reply <- bannerTestReply{data: bannerTestImage(t, 12, 6, false, color.RGBA{200, 30, 20, 255})}
 	awaitBannerWake(t, wake)
-	tt.Frame()
+	bannerFrame(s, tt)
 	s.Model.NewsRequest++ // Same URL, a different feed-generation contract.
-	tt.Frame()
+	bannerFrame(s, tt)
 	if len(s.bannerMedia.cache) != 0 {
 		t.Fatal("refresh retained a bitmap authenticated only by an old feed generation")
 	}
@@ -417,7 +428,7 @@ func TestBannerMediaRefreshDoesNotReusePriorGenerationBitmap(t *testing.T) {
 	green := color.RGBA{30, 160, 70, 255}
 	second.reply <- bannerTestReply{data: bannerTestImage(t, 12, 6, false, green)}
 	awaitBannerWake(t, wake)
-	tt.Frame()
+	bannerFrame(s, tt)
 	assertBannerPixel(t, tt, green)
 }
 
@@ -425,7 +436,7 @@ func TestBannerMediaSelectorSupportsKeyboardActivation(t *testing.T) {
 	s, _, tt, _ := newBannerMediaTest(t, 0, false)
 	s.Source = nil
 	s.Model.NewsBanners.Count = 2
-	tt.Frame()
+	bannerFrame(s, tt)
 	for i := 0; i < 4 && !tt.Focused("官方轮播封面 2"); i++ {
 		tt.Key(0, ui.KeyTab)
 	}
@@ -453,7 +464,7 @@ func TestBannerMediaFailureStaysSeparateFromNewsAndUsesFallback(t *testing.T) {
 	call.reply <- bannerTestReply{err: errors.New("synthetic artwork failure")}
 	awaitBannerWake(t, wake)
 	for i := 0; i < 4; i++ {
-		tt.Frame()
+		bannerFrame(s, tt)
 	}
 	if s.Model != before {
 		t.Fatal("artwork failure was projected as a news/model failure")
@@ -476,7 +487,7 @@ func TestBannerMediaCancelsWithoutPostDisposeProjection(t *testing.T) {
 		t.Fatal("Dispose did not cancel in-flight artwork")
 	}
 	before := s.Model
-	tt.Frame()
+	bannerFrame(s, tt)
 	if s.Model != before || len(s.bannerMedia.cache) != 0 {
 		t.Fatal("disposed artwork modified model/cache")
 	}
@@ -496,12 +507,12 @@ func TestBannerMediaCacheBoundAndResidentDimensions(t *testing.T) {
 	for i := 0; i < 10; i++ {
 		if i > 0 {
 			s.Model.NewsBanners.Images[0] = fmt.Sprintf("https://example.invalid/image/replacement-%d.png", i)
-			tt.Frame()
+			bannerFrame(s, tt)
 		}
 		call := awaitBannerCall(t, src)
 		call.reply <- bannerTestReply{data: large}
 		awaitBannerWake(t, wake)
-		tt.Frame()
+		bannerFrame(s, tt)
 		if len(s.bannerMedia.cache) > 8 {
 			t.Fatalf("resident cache grew to %d", len(s.bannerMedia.cache))
 		}

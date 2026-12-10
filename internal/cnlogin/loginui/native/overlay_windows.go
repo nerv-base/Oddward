@@ -145,11 +145,10 @@ func (c *controller) applyBannerStyles() {
 	_, _ = overlaywin.MakeBannerStyle(c.hwnd)
 	if !c.shell.BannerAlphaSet {
 		if !overlaywin.AnimationsEnabled() {
-			c.shell.BannerAlpha = 1
+			c.shell.SetBannerAlpha(1)
 		} else {
-			c.shell.BannerAlpha = 0
+			c.shell.SetBannerAlpha(0)
 		}
-		c.shell.BannerAlphaSet = true
 	}
 }
 
@@ -665,8 +664,7 @@ func (c *controller) beginBannerAnimation() {
 	doneCh := c.bannerDone
 
 	if reduceMotion {
-		c.shell.BannerAlpha = 1
-		c.shell.BannerAlphaSet = true
+		c.shell.SetBannerAlpha(1)
 		if c.win != nil {
 			c.win.Invalidate()
 		}
@@ -685,8 +683,7 @@ func (c *controller) beginBannerAnimation() {
 	}
 
 	start := time.Now()
-	c.shell.BannerAlpha = 0
-	c.shell.BannerAlphaSet = true
+	c.shell.SetBannerAlpha(0)
 	if c.win != nil {
 		c.win.Invalidate()
 	}
@@ -709,8 +706,7 @@ func (c *controller) beginBannerAnimation() {
 						if c.stopped {
 							return
 						}
-						c.shell.BannerAlpha = alpha
-						c.shell.BannerAlphaSet = true
+						c.shell.SetBannerAlpha(alpha)
 						if c.win != nil {
 							c.win.Invalidate()
 						}
@@ -728,8 +724,7 @@ func (c *controller) beginBannerAnimation() {
 			if c.stopped {
 				return
 			}
-			c.shell.BannerAlpha = 1
-			c.shell.BannerAlphaSet = true
+			c.shell.SetBannerAlpha(1)
 			if c.win != nil {
 				c.win.Invalidate()
 			}

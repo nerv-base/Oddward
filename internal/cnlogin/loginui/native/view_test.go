@@ -178,7 +178,7 @@ func TestOverlayCardCenteredProportionalAndRespectsPreferences(t *testing.T) {
 		v.HighContrastOverride = boolPtr(false)
 		v.TransparencyOverride = boolPtr(true)
 		v.ApplyModel(fixturePhone())
-		tt := ui.NewTester(v.View, sz[0], sz[1])
+		tt := ui.NewTester(v.View, float32(sz[0]), float32(sz[1]))
 		tt.Frame() // second frame settles zoom
 		dialog, ok := tt.AccessByRole(ui.RoleDialog, "社区/非官方登录窗口")
 		if !ok {
@@ -263,7 +263,7 @@ func TestWelcomeBannerGeometryTrimmingPreferencesAndTiming(t *testing.T) {
 		v.HighContrastOverride = boolPtr(false)
 		v.TransparencyOverride = boolPtr(true)
 		v.ApplyModel(fixtureWelcome())
-		tt := ui.NewTester(v.View, sz[0], sz[1])
+		tt := ui.NewTester(v.View, float32(sz[0]), float32(sz[1]))
 		card, ok := tt.Find("欢迎登录横幅")
 		if !ok {
 			t.Fatalf("%dx%d: banner card not found", sz[0], sz[1])
@@ -341,7 +341,7 @@ func TestRenderLoginUIPreviewFrames(t *testing.T) {
 		v.HighContrastOverride = boolPtr(false)
 		v.TransparencyOverride = boolPtr(true)
 		v.ApplyModel(m)
-		tt := ui.NewTester(v.View, w, h)
+		tt := ui.NewTester(v.View, float32(w), float32(h))
 		tt.Frame()
 		if setup != nil {
 			setup(v, tt)

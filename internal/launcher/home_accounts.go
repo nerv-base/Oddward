@@ -17,7 +17,7 @@ func (s *Shell) beginHomeAccounts(f state.Effect) {
 	if s.HomeAccounts == nil {
 		return
 	}
-	token, out, wake, parent := f.Token, s.accountOut, s.RequestFrame, s.ctx
+	token, out, wake, parent := f.Token, s.accountOut, s.wake, s.ctx
 	if out == nil {
 		return
 	}
@@ -49,7 +49,7 @@ func (s *Shell) rememberHomeAccount(f state.Effect) {
 	if s.HomeAccountUse == nil || f.Path == "" {
 		return
 	}
-	parent, out, wake := s.ctx, s.accountOut, s.RequestFrame
+	parent, out, wake := s.ctx, s.accountOut, s.wake
 	go func() {
 		ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 		defer cancel()

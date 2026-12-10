@@ -51,6 +51,7 @@ func TestLauncherSettingsFrostFollowsPosterWithOpaqueFallback(t *testing.T) {
 	}
 	pixel := func(poster color.RGBA) color.RGBA {
 		s.Poster = ui.NewBitmap(paintBands(32, 18, band{1, poster}))
+		s.markDirty(dirtyStage | dirtySettings)
 		tt.Frame()
 		return tt.Image().RGBAAt(850, 540)
 	}

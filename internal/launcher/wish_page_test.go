@@ -10,18 +10,20 @@ import (
 
 	"github.com/nerv-base/Oddward/internal/gacha"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/nerv-base/Oddward/internal/launcher/state"
 )
 
 func TestWishWarningBarsRemainDistinctFromArbitraryTone(t *testing.T) {
-	for _, tone := range []ui.Color{defaultAccent, ui.Hex("#FFC857"), ui.Hex("#FF9967"), ui.Hex("#66DDFE")} {
+	for _, tone := range []style.Color{defaultAccent, style.Hex("#FFC857"), style.Hex("#FF9967"), style.Hex("#66DDFE")} {
 		s := NewShell(settled(state.Ready))
 		s.Accent = tone
 		a := wishArchiveFixture()
-		tt := ui.NewTester(func(c *ui.Context) {
+		tt := ui.NewTester(func() {
+			c := ui.Current()
 			c.SetTheme(s.theme)
-			s.wishPage(c, wishPageData{Archive: a, Stats: gacha.Statistics(a)})
+			s.wishPage(wishPageData{Archive: a, Stats: gacha.Statistics(a)})
 		}, 1280, 720)
 		boosted, ok := tt.AccessByRole(ui.RoleButton, "11001，75 抽，2026-11-15 04:00")
 		if !ok {
@@ -55,9 +57,10 @@ func TestWishRecordHasNoRedundantRarityBadge(t *testing.T) {
 	}}
 	s := NewShell(settled(state.Ready))
 	defer s.Dispose()
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(s.theme)
-		s.wishPage(c, wishPageData{Archive: archive, Catalog: catalog, Stats: gacha.Statistics(archive)})
+		s.wishPage(wishPageData{Archive: archive, Catalog: catalog, Stats: gacha.Statistics(archive)})
 	}, 1280, 720)
 	if !tt.HasText("焰魂狂飙") {
 		t.Fatal("wiki name missing from the record row")
@@ -84,9 +87,10 @@ func TestWishRecordBarsFollowStarwardPityColors(t *testing.T) {
 	}}
 	s := NewShell(settled(state.Ready))
 	defer s.Dispose()
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(s.theme)
-		s.wishPage(c, wishPageData{Archive: archive, Stats: gacha.Statistics(archive)})
+		s.wishPage(wishPageData{Archive: archive, Stats: gacha.Statistics(archive)})
 	}, 1280, 720)
 	img := tt.Image()
 	for _, tc := range []struct {
@@ -116,9 +120,10 @@ func TestWishRecordBarsFollowStarwardPityColors(t *testing.T) {
 	standard := gacha.Archive{RoleID: "100012345", Records: []gacha.Record{{Pool: gacha.Weapon, ItemID: "fork_butterfly", At: at, Pity: 50}}}
 	s2 := NewShell(settled(state.Ready))
 	defer s2.Dispose()
-	tt2 := ui.NewTester(func(c *ui.Context) {
+	tt2 := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(s2.theme)
-		s2.wishPage(c, wishPageData{Archive: standard, Stats: gacha.Statistics(standard)})
+		s2.wishPage(wishPageData{Archive: standard, Stats: gacha.Statistics(standard)})
 	}, 1280, 720)
 	if tt2.HasText("up!") {
 		t.Fatal("a standard-pool arc must not be marked as featured")
@@ -129,9 +134,10 @@ func TestWishUnknownIconUsesNeutralGlyph(t *testing.T) {
 	s := NewShell(settled(state.Ready))
 	defer s.Dispose()
 	a := wishArchiveFixture()
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(s.theme)
-		s.wishPage(c, wishPageData{Archive: a, Stats: gacha.Statistics(a)})
+		s.wishPage(wishPageData{Archive: a, Stats: gacha.Statistics(a)})
 	}, 1280, 720)
 	if !tt.HasText("?") {
 		t.Fatal("unknown IDs must use a neutral placeholder glyph")
@@ -166,7 +172,7 @@ func TestWishThreePoolsGeometryAndHonestArchiveLabels(t *testing.T) {
 	defer s.Dispose()
 	archive := wishArchiveFixture()
 	data := wishPageData{Archive: archive, RoleID: archive.RoleID, Roles: []string{archive.RoleID}, Stats: gacha.Statistics(archive), Location: time.FixedZone("fixture", 8*60*60), Now: time.Date(2026, 11, 15, 0, 0, 0, 0, time.UTC), NewCount: 6, ImportReported: true}
-	tt := ui.NewTester(func(c *ui.Context) { c.SetTheme(s.theme); s.wishPage(c, data) }, 1280, 720)
+	tt := ui.NewTester(func() { c := ui.Current(); c.SetTheme(s.theme); s.wishPage(data) }, 1280, 720)
 	var prev ui.Rect
 	for i, name := range []string{"限定卡池", "常驻卡池", "弧盘池"} {
 		card, ok := tt.AccessByRole(ui.RoleGroup, name)
@@ -206,9 +212,10 @@ func TestWishPoolCardsUseCompactStarwardRows(t *testing.T) {
 	s := NewShell(settled(state.Ready))
 	defer s.Dispose()
 	a := wishArchiveFixture()
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(s.theme)
-		s.wishPage(c, wishPageData{Archive: a, Stats: gacha.Statistics(a)})
+		s.wishPage(wishPageData{Archive: a, Stats: gacha.Statistics(a)})
 	}, 1280, 720)
 	record, ok := tt.AccessByRole(ui.RoleButton, "11001，75 抽，2026-11-15 04:00")
 	if !ok {
@@ -227,11 +234,12 @@ func TestWishPoolCardsUseCompactStarwardRows(t *testing.T) {
 func TestWishPoolsStateRuleAndSnapshotSummary(t *testing.T) {
 	s := NewShell(settled(state.Ready))
 	defer s.Dispose()
-	s.Accent = ui.Hex("#65C9C2")
+	s.Accent = style.Hex("#65C9C2")
 	a := wishArchiveFixture()
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(s.theme)
-		s.wishPage(c, wishPageData{Archive: a, Stats: gacha.Statistics(a)})
+		s.wishPage(wishPageData{Archive: a, Stats: gacha.Statistics(a)})
 	}, 1280, 720)
 	tt.SetPreferences(ui.Preferences{HighContrast: true})
 	for _, text := range []string{
@@ -249,11 +257,12 @@ func TestWishPoolsStateRuleAndSnapshotSummary(t *testing.T) {
 func TestWishKeyboardFocusHighlightsMatchingRecords(t *testing.T) {
 	s := NewShell(settled(state.Ready))
 	defer s.Dispose()
-	s.Accent = ui.Hex("#65C9C2")
+	s.Accent = style.Hex("#65C9C2")
 	a := wishArchiveFixture()
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(s.theme)
-		s.wishPage(c, wishPageData{Archive: a, Stats: gacha.Statistics(a)})
+		s.wishPage(wishPageData{Archive: a, Stats: gacha.Statistics(a)})
 	}, 1280, 720)
 	tt.SetPreferences(ui.Preferences{HighContrast: true})
 	firstLabel := "11001，75 抽，2026-11-15 04:00"
@@ -291,9 +300,10 @@ func TestWishNarrowPageUsesOneColumn(t *testing.T) {
 	s := NewShell(settled(state.Ready))
 	defer s.Dispose()
 	a := wishArchiveFixture()
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(s.theme)
-		s.wishPage(c, wishPageData{Archive: a, Stats: gacha.Statistics(a)})
+		s.wishPage(wishPageData{Archive: a, Stats: gacha.Statistics(a)})
 	}, 900, 800)
 	var prev ui.Rect
 	for i, name := range []string{"限定卡池", "常驻卡池", "弧盘池"} {
@@ -314,11 +324,12 @@ func TestWishNarrowPageUsesOneColumn(t *testing.T) {
 func TestWishToneAndOpaqueAccessibilityFallback(t *testing.T) {
 	for _, prefs := range []ui.Preferences{{HighContrast: true}, {ReduceTransparency: true}} {
 		s := NewShell(settled(state.Ready))
-		s.Accent = ui.Hex("#65C9C2")
+		s.Accent = style.Hex("#65C9C2")
 		a := wishArchiveFixture()
-		tt := ui.NewTester(func(c *ui.Context) {
+		tt := ui.NewTester(func() {
+			c := ui.Current()
 			c.SetTheme(s.theme)
-			s.wishPage(c, wishPageData{Archive: a, Stats: gacha.Statistics(a)})
+			s.wishPage(wishPageData{Archive: a, Stats: gacha.Statistics(a)})
 		}, 1280, 720)
 		tt.SetPreferences(prefs)
 		card, _ := tt.AccessByRole(ui.RoleGroup, "常驻卡池")
@@ -357,7 +368,7 @@ func TestWishConfirmationDefaultsToCancelAndIsKeyboardEquivalent(t *testing.T) {
 	defer s.Dispose()
 	accepted, cancelled := 0, 0
 	data := wishPageData{Confirm: &wishPageConfirmation{Title: "删除本地记录", Body: "将删除角色 100012345 的 6 条本地记录。", Accept: "删除记录", OnAccept: func() { accepted++ }, OnCancel: func() { cancelled++ }}}
-	tt := ui.NewTester(func(c *ui.Context) { c.SetTheme(s.theme); s.wishPage(c, data) }, 1280, 720)
+	tt := ui.NewTester(func() { c := ui.Current(); c.SetTheme(s.theme); s.wishPage(data) }, 1280, 720)
 	if _, ok := tt.AccessByRole(ui.RoleDialog, "删除本地记录"); !ok {
 		t.Fatal("delete confirmation lacks dialog role")
 	}
@@ -378,7 +389,7 @@ func TestWishFailureAndCorruptArchiveStayDistinct(t *testing.T) {
 		data wishPageData
 		text string
 	}{{wishPageData{Failed: true}, "无法读取本地档案"}, {wishPageData{Corrupt: true}, "本地档案已损坏"}} {
-		tt := ui.NewTester(func(c *ui.Context) { c.SetTheme(s.theme); s.wishPage(c, tc.data) }, 1280, 720)
+		tt := ui.NewTester(func() { c := ui.Current(); c.SetTheme(s.theme); s.wishPage(tc.data) }, 1280, 720)
 		if !tt.HasText(tc.text) {
 			t.Fatalf("missing archive failure state %s", tc.text)
 		}
@@ -392,7 +403,7 @@ func TestWishUpdateControlFollowsTheLinkState(t *testing.T) {
 		name  string
 		data  wishTajiduo
 		label string
-		role  ui.Role
+		role  ui.AccessRole
 		menu  bool
 		hint  string
 	}{
@@ -408,7 +419,7 @@ func TestWishUpdateControlFollowsTheLinkState(t *testing.T) {
 		{name: "cooldown", data: wishTajiduo{Linkable: true, Linked: true, Cooldown: 42}, label: "42 秒后可更新", role: ui.RoleButton},
 		{name: "another role", data: wishTajiduo{Linkable: true, Linked: true, RoleID: "999", RoleMismatch: true, Status: "当前档案不是塔吉多绑定的角色，请先选择绑定角色", StatusWarn: true}, label: "更新记录", role: ui.RoleButton, menu: true, hint: "当前档案不是塔吉多绑定的角色"},
 	} {
-		tt := ui.NewTester(func(c *ui.Context) { c.SetTheme(s.theme); s.wishPage(c, wishPageData{Tajiduo: tc.data}) }, 1280, 720)
+		tt := ui.NewTester(func() { c := ui.Current(); c.SetTheme(s.theme); s.wishPage(wishPageData{Tajiduo: tc.data}) }, 1280, 720)
 		if tc.label == "" {
 			for _, name := range []string{"关联塔吉多", "更新记录", "重新关联"} {
 				if _, ok := tt.AccessByRole(ui.RoleButton, name); ok {
@@ -445,7 +456,7 @@ func TestWishUpdateControlSendsOneRequestPerEnabledClick(t *testing.T) {
 	} {
 		calls := 0
 		tc.data.OnUpdate = func() { calls++ }
-		tt := ui.NewTester(func(c *ui.Context) { c.SetTheme(s.theme); s.wishPage(c, wishPageData{Tajiduo: tc.data}) }, 1280, 720)
+		tt := ui.NewTester(func() { c := ui.Current(); c.SetTheme(s.theme); s.wishPage(wishPageData{Tajiduo: tc.data}) }, 1280, 720)
 		if err := tt.Click(tc.text); err != nil {
 			t.Fatalf("%s: cannot click %q: %v", tc.name, tc.text, err)
 		}
@@ -459,7 +470,7 @@ func TestWishUpdateSplitControlReadsAsOneKey(t *testing.T) {
 	s := NewShell(settled(state.Ready))
 	defer s.Dispose()
 	data := wishPageData{Tajiduo: wishTajiduo{Linkable: true, Linked: true}}
-	tt := ui.NewTester(func(c *ui.Context) { c.SetTheme(s.theme); s.wishPage(c, data) }, 1280, 720)
+	tt := ui.NewTester(func() { c := ui.Current(); c.SetTheme(s.theme); s.wishPage(data) }, 1280, 720)
 	update, ok := tt.AccessByRole(ui.RoleButton, "更新记录")
 	if !ok {
 		t.Fatal("missing update button")

@@ -5,6 +5,7 @@ package launcher
 import (
 	"sync"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -88,8 +89,8 @@ func lookupLauncherIcon(key string) *ui.SVG {
 	return parsed
 }
 
-func glyph(c *ui.Context, key string, size float32) {
+func glyph(key string, size float32) {
 	if icon := lookupLauncherIcon(key); icon != nil {
-		ui.Icon(c, icon).FontSize(size)
+		ui.Icon(icon).Style(s.FontSize(size))
 	}
 }

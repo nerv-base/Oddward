@@ -49,7 +49,7 @@ cmd/launcher
 
 ## 主界面数据流
 
-输入经 `Shell.Dispatch` 进入 reducer，产生新模型和副作用。后台工作携带 context 与任务 token，将结果写入有界 channel；下一帧在 UI 线程再次分派事件。过期结果由 reducer 丢弃，后台不直接修改界面。
+输入经 `Shell.Dispatch` 进入 reducer，产生新模型和副作用，并按脏域驱动 `internal/launcher/reactive.go` 中的 MyGo 1.0 保留式信号实现局部细粒度更新（空闲帧零视图重建）。后台工作携带 context 与任务 token，将结果写入有界 channel 并通过 `Context.Post` 合并唤醒 UI 线程再次分派事件。过期结果由 reducer 丢弃，后台不直接修改界面。
 
 颜色和尺寸集中在 `internal/launcher/view.go`，光学材质分层集中在 `internal/launcher/frost.go`（MyGo 原生 `glass.Glass` 棱镜液态玻璃浮岛与弹窗、弯月面光带与色散高光边、吹制宝石质感启动主按钮、`glass.Blur` 全出血大气模糊幕层、带顶部光学辉光的晶体卡片，以及环形轨道与分段计量表；减少透明度与高对比度下统一回退不透明表面）。窗口采用无左侧竖栏的全出血宽屏影院架构：顶部为天际三联悬浮岛（左上 Oddward 轨道徽标、居中图标+文字导航浮岛、右上「设置+窗口控制」胶囊），主页右下将实时体力胶囊、账号切换与启动核心聚合为一座启动控制台，左下为可折叠轻盈公告浮卡；子页采用全宽 Bento 布局（抽卡页含三池总览带、签到页为左通行证+右任务卡零滚动双栏、数据页为非对称双栏、相册为 100% 边到边无限画布、设置页居中双栏）。强调色使用 `s.tone()`，自动派生前景字 `s.onTone()`、深色玻璃高可读强调字 `s.toneText()` 及色散伴色 `accentCompanion()`。共享控件放在 `controls.go`。素材以 contain 方式呈现，不假设宽高比；无障碍标签、高对比度及减少动态效果应覆盖每个可交互页面。主页体力胶囊与便签内嵌官方「本性像素」「都市活力」图标，版权与来源见 `THIRD_PARTY_NOTICES.md`。
 
@@ -69,7 +69,7 @@ cmd/launcher
 
 主 UI、登录 UI 助手（`--cnlogin-ui`）、账号库和 HTTP 登录均为普通权限。`--cnlogin-ui` 在 `cmd/launcher` 最早阶段分流，拒绝多余参数及非管道标准流，不打开数据库、账号库或主界面。受限宿主只持有游戏与 SDK 会话，不接受任意命令、账号文件或任意进程操作。窗口嵌入仅作用于本次会话的登录窗口和欢迎横幅，核对进程身份、窗口、隐藏状态与 DPI 后才完成绑定，并将 MyGo 无边框顶层装饰位（`WS_CAPTION|WS_SYSMENU|...`）随 `WS_POPUP` 一并清除；助手等待精确 `window_bound` 确认及原生关系检查后才显示。
 
-登录层优先使用原生子窗口（固定包含 PR #2248 上游 uncloak 修复的 MyGo 版本，无需应用侧 uncloak workaround），移动由 Windows 随父窗口处理，缩放由 WinEvent 钩子与低频兜底同步。DPI 不匹配时由受限宿主自动回退为从属窗口。游戏主 HWND 销毁或切换时，助手记录已销毁父窗口避免竞态回绑，仅在内存中保留未提交表单、光标选区与滚动位置并在新游戏窗口出现后重建。
+登录层优先使用原生子窗口（MyGo `v1.0.0-beta.10` 已包含 PR #2248 上游 uncloak 修复，无需应用侧 uncloak workaround），移动由 Windows 随父窗口处理，缩放由 WinEvent 钩子与低频兜底同步。DPI 不匹配时由受限宿主自动回退为从属窗口。游戏主 HWND 销毁或切换时，助手记录已销毁父窗口避免竞态回绑，仅在内存中保留未提交表单、光标选区与滚动位置并在新游戏窗口出现后重建。
 
 短信冷却以客户端为唯一状态源：有效请求开始即消费 60 秒，错误不返还，切页或重开不重置。界面刷新保留输入和选择状态。
 
@@ -156,7 +156,7 @@ HTTP 使用统一网络设置。媒体下载限制来源、重定向、大小及
 
 ## 依赖与许可
 
-Go 模块固定在 `go.mod` / `go.sum`（其中 MyGo 固定到包含 PR #2248 native child uncloak 修复的不可变伪版本 `v0.10.1-0.20261124041827-c16fc5b6d8ed`）。当前主要依赖为 MyGo、purego、go-text/typesetting、golang.org/x 系列包，以及纯 Go 的 `modernc.org/sqlite`（静态链接 SQLite，不需要额外的 DLL 或运行库）。
+Go 模块固定在 `go.mod` / `go.sum`（其中 MyGo 固定到 `v1.0.0-beta.10`，包含保留式信号架构与 PR #2248 native child uncloak 修复）。当前主要依赖为 MyGo、purego、go-text/typesetting、golang.org/x 系列包，以及纯 Go 的 `modernc.org/sqlite`（静态链接 SQLite，不需要额外的 DLL 或运行库）。
 
 版本、来源和完整声明统一维护在 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) 与 `licenses/`。新增依赖前需核对许可证；发行构建会携带这些声明。官方游戏 SDK 与媒体不纳入源码或发行包。
 

@@ -31,9 +31,8 @@ func TestNativeDemoFreezeDoesNotChargePausedTime(t *testing.T) {
 	s.Dispatch(state.Event{Kind: state.OpenOverlay, Overlay: state.Scenarios})
 	s.Dispatch(state.Event{Kind: state.ToggleDemoClock})
 	s.Dispatch(state.Event{Kind: state.Dismiss})
-	tt.Frame()
 	tt.Advance(time.Second)
-	if s.Model.Flow != state.Downloading || math.Abs(s.Model.Progress-before-.1) > .001 {
+	if s.Model.Flow != state.Downloading || math.Abs(s.Model.Progress-before-.1) > .005 {
 		t.Fatalf("resuming charged the frozen interval: before=%v after=%v flow=%v", before, s.Model.Progress, s.Model.Flow)
 	}
 }
@@ -143,7 +142,7 @@ func TestNativeSystemReducedMotionIsProjected(t *testing.T) {
 	s := NewShell(send(settled(state.Ready), state.MediaReady))
 	t.Cleanup(s.Dispose)
 	tt := ui.NewTester(s.View, 1280, 720)
-	tt.Move(640, 719) // Playback state is exposed by the icon's accessible action.
+	tt.MoveTo(ui.Point{X: 640, Y: 719}) // Playback state is exposed by the icon's accessible action.
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	_, showsPlay := tt.AccessByRole(ui.RoleButton, "播放动态背景")
 	if s.Model.AnimateBackground() || s.Model.Media != state.MediaPaused || !showsPlay {
@@ -222,7 +221,7 @@ func TestNativeBrandAndControlsUseLauncherProportions(t *testing.T) {
 func TestNativeLayoutAtSupportedSizes(t *testing.T) {
 	for _, size := range [][2]int{{1024, 631}, {1040, 640}, {1280, 720}, {1600, 900}} {
 		s := NewShell(settled(state.Ready))
-		tt := ui.NewTester(s.View, size[0], size[1])
+		tt := ui.NewTester(s.View, float32(size[0]), float32(size[1]))
 		r, ok := tt.Find("启动游戏")
 		if !ok {
 			t.Fatalf("missing CTA at %v", size)

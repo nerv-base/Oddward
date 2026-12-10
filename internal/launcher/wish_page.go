@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/nerv-base/Oddward/internal/gacha"
@@ -68,9 +69,21 @@ func wishInvoke(fn func()) {
 	}
 }
 
-func (s *Shell) wishPage(c *ui.Context, data wishPageData) {
+func (s *Shell) wishPageMount() {
+	c := ui.Current()
+	sig := s.ensureSignals()
+	ui.Dynamic(func() {
+		_ = sig.wish.Get()
+		_ = c.Size().Get()
+		s.wishPage(s.wishProjection())
+	})
+}
+
+func (s *Shell) wishPage(data wishPageData) {
+	c := ui.Current()
 	toneText := s.toneText()
-	width, height := c.Size()
+	sz := c.Size().Get()
+	width, height := sz.Width, sz.Height
 	available := width - contentLeft - wishInset
 	narrow := available < 3*wishCardMinWidth+2*wishCardGap
 	cardsTop := wishCardsTop
@@ -83,14 +96,14 @@ func (s *Shell) wishPage(c *ui.Context, data wishPageData) {
 	if narrow {
 		cardsTop += wishNarrowHeaderExtra
 	}
-	surface := s.pageSurface(c, "feature-surface", ui.RGBA(8, 11, 20, .54))
+	surface := s.pageSurface("feature-surface", style.RGBA(8, 11, 20, .54))
 	surface.Children(func() {
-		s.pageAura(c)
-		ui.Column(c.Key("wish-header")).Absolute().Left(contentLeft).Right(wishInset).Top(wishHeaderTop).Gap(6).Children(func() {
-			s.pageKicker(c, "WISH ARCHIVE")
-			ui.Row(c).Height(wishHeaderHeight).Gap(wishSpaceXL).AlignItems(ui.Center).Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(12).Grow(1).MinWidth(0).Children(func() {
-					ui.Text(c, "抽卡分析").FontSize(wishTextTitle).FontWeight(700).SingleLine()
+		s.pageAura()
+		ui.Column().Key("wish-header").Style(style.Position(style.Absolute), style.Left(contentLeft), style.Right(wishInset), style.Top(wishHeaderTop), style.Gap(6)).Children(func() {
+			s.pageKicker("WISH ARCHIVE")
+			ui.Row().Style(style.Height(wishHeaderHeight), style.Gap(wishSpaceXL), style.Align(style.Center)).Children(func() {
+				ui.Row().Style(style.Align(style.Center), style.Gap(12), style.Grow(1), style.MinWidth(0)).Children(func() {
+					ui.Text("抽卡分析").Style(style.FontSize(wishTextTitle), style.FontWeight(700), style.SingleLine(true))
 					if !data.Loading && !data.Failed && !data.Corrupt && data.Archive.RoleID != "" {
 						var totalDraws int64
 						totalS := 0
@@ -102,24 +115,23 @@ func (s *Shell) wishPage(c *ui.Context, data wishPageData) {
 							totalS += ps.SCount
 						}
 						if totalDraws > 0 || totalS > 0 {
-							ui.Row(c).Height(26).Padding(0, 10).Radius(13).AlignItems(ui.Center).Gap(8).
-								Background(ui.RGBA(255, 255, 255, .06)).Border(1, ui.RGBA(255, 255, 255, .10)).Children(func() {
-								mono(c, fmt.Sprintf("总计 %d 抽", totalDraws), 11.5).FontWeight(600).TextColor(paper.Alpha(.90))
-								ui.Box(c).Size(1, 10).Background(ui.RGBA(255, 255, 255, .14))
-								mono(c, fmt.Sprintf("S 级 %d 条", totalS), 11.5).FontWeight(700).TextColor(ui.Hex("#F5C451"))
+							ui.Row().Style(style.Height(26), style.Padding(0, 10), style.Radius(13), style.Align(style.Center), style.Gap(8), style.Background(style.RGBA(255, 255, 255, .06)), style.BorderWidth(1), style.BorderColor(style.RGBA(255, 255, 255, .10))).Children(func() {
+								mono(fmt.Sprintf("总计 %d 抽", totalDraws), 11.5).Style(style.FontWeight(600), style.TextColor(paper.Alpha(.90)))
+								ui.Box().Style(style.Width(1), style.Height(10), style.Background(style.RGBA(255, 255, 255, .14)))
+								mono(fmt.Sprintf("S 级 %d 条", totalS), 11.5).Style(style.FontWeight(700), style.TextColor(style.Hex("#F5C451")))
 							})
 						}
 					}
 				})
 				if !narrow {
-					s.wishActions(c, data)
+					s.wishActions(data)
 				}
 			})
 			if narrow {
-				ui.Row(c).Height(wishActionsHeight).Gap(wishSpaceMD).Children(func() { s.wishActions(c, data) })
+				ui.Row().Style(style.Height(wishActionsHeight), style.Gap(wishSpaceMD)).Children(func() { s.wishActions(data) })
 			}
-			ui.Row(c.Key("wish-source")).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Box(c).Size(wishSourceDotSize, wishSourceDotSize).Radius(wishSourceDotSize / 2).Background(toneText)
+			ui.Row().Key("wish-source").Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Box().Style(style.Width(wishSourceDotSize), style.Height(wishSourceDotSize), style.Radius(wishSourceDotSize/2), style.Background(toneText))
 				source := "本地档案 · 尚无角色档案 · 尚无快照"
 				role := data.RoleID
 				if role == "" {
@@ -136,31 +148,30 @@ func (s *Shell) wishPage(c *ui.Context, data wishPageData) {
 						source += fmt.Sprintf(" · 新增 %d 条", data.NewCount)
 					}
 				}
-				ui.Text(c, source).FontSize(wishTextBody).TextColor(muted).SingleLine().Shrink(1).Tooltip(source)
+				ui.Text(source).Style(style.FontSize(wishTextBody), style.TextColor(muted), style.SingleLine(true), style.Shrink(1)).Tooltip(source)
 			})
 			if data.ImportReported && (data.Outside > 0 || data.Conflicts > 0) {
-				ui.Text(c, fmt.Sprintf("上次导入：新增 %d 条 · 窗口外保留 %d 条 · 冲突保留本地 %d 条", data.NewCount, data.Outside, data.Conflicts)).FontSize(wishTextCaption).TextColor(muted)
+				ui.Textf("上次导入：新增 %d 条 · 窗口外保留 %d 条 · 冲突保留本地 %d 条", data.NewCount, data.Outside, data.Conflicts).Style(style.FontSize(wishTextCaption), style.TextColor(muted))
 			}
 			if note := wishLinkNote(data.Tajiduo); note != "" {
 				color := muted
 				if data.Tajiduo.StatusWarn {
 					color = s.wishWarningColor()
 				}
-				ui.Text(c, note).FontSize(wishTextCaption).TextColor(color).SingleLine().Shrink(1).Tooltip(note)
+				ui.Text(note).Style(style.FontSize(wishTextCaption), style.TextColor(color), style.SingleLine(true), style.Shrink(1)).Tooltip(note)
 			}
 		})
 		if data.Loading || data.Failed || data.Corrupt || data.Archive.RoleID == "" {
-			s.wishEmpty(c, data, cardsTop)
+			s.wishEmpty(data, cardsTop)
 			return
 		}
-		highlighted := ui.Local(surface, "wish-highlight", func() string { return "" })
-		nextHighlight := ""
-		ui.Scroll(c.Key("wish-pools-scroll")).Absolute().Left(contentLeft).Right(wishInset).Top(cardsTop).Bottom(wishBottomInset).Scrollbars(true).Children(func() {
+		highlighted := ui.NewSignal("")
+		ui.ScrollView().Key("wish-pools-scroll").Style(style.Position(style.Absolute), style.Left(contentLeft), style.Right(wishInset), style.Top(cardsTop), style.Bottom(wishBottomInset)).Scrollbars(true).Children(func() {
 			var container ui.Element
 			if narrow {
-				container = ui.Column(c.Key("wish-pools")).FillWidth().Gap(wishCardGap)
+				container = ui.Column().Key("wish-pools").Style(style.Width(style.Fill), style.Gap(wishCardGap))
 			} else {
-				container = ui.Row(c.Key("wish-pools")).FillWidth().Gap(wishCardGap).AlignItems(ui.Stretch)
+				container = ui.Row().Key("wish-pools").Style(style.Width(style.Fill), style.Gap(wishCardGap), style.Align(style.Stretch))
 			}
 			container.Children(func() {
 				cardW := (available - 2*wishCardGap) / 3
@@ -170,76 +181,86 @@ func (s *Shell) wishPage(c *ui.Context, data wishPageData) {
 					if narrow {
 						w, h = available, wishNarrowCardH
 					}
-					s.wishPool(c, data, pool, w, h, *highlighted, &nextHighlight)
+					s.wishPool(data, pool, w, h, highlighted)
 				}
 			})
 		})
-		if nextHighlight != *highlighted {
-			*highlighted = nextHighlight
-			c.Invalidate()
-		}
 	})
-	if s.wishIconsEnabled() && !s.wishIcons.active && len(s.wishIcons.wanted) > 0 {
-		c.Invalidate()
-	}
 	if data.Confirm != nil {
-		s.wishConfirmation(c, *data.Confirm)
+		s.wishConfirmation(*data.Confirm)
 	}
 }
 
-func (s *Shell) wishQuietButton(c *ui.Context, key, label string, disabled bool) ui.Element {
-	return s.quietButton(c, key, label, disabled).Height(wishActionsHeight).Radius(19).Padding(0, 14)
+func (s *Shell) wishQuietButton(key, label string, disabled bool) ui.Element {
+	return s.quietButton(key, label, disabled).Style(style.Height(wishActionsHeight), style.Radius(19), style.Padding(0, 14))
 }
 
 // wishSplitHalf is one half of the split key: the outer capsule owns the glass
 // fill, border and rounding so the two halves read as one unified pill.
-func (s *Shell) wishSplitHalf(c *ui.Context, key, label string, disabled bool) ui.Element {
-	b := ui.ButtonBase(c.Key(key)).Label(label).Height(wishActionsHeight).Padding(0, 14).Justify(ui.Center).AlignItems(ui.Center).TextColor(paper).Disabled(disabled).DimDisabled(false)
-	fill := ui.Transparent
+func (s *Shell) wishSplitHalf(key, label string, disabled bool) ui.Element {
+	textColor := paper
 	if disabled {
-		b.TextColor(ui.Hex("#6E7482"))
-	} else if b.Pressed() {
-		fill = ui.RGBA(255, 255, 255, .18)
-	} else if b.Hovered() || b.FocusVisible() {
-		fill = ui.RGBA(255, 255, 255, .11)
+		textColor = style.Hex("#6E7482")
 	}
-	s.controlFill(b, fill)
-	b.Children(func() { ui.Text(c, label).FontSize(13).FontWeight(500).SingleLine() })
+	attrs := []style.Attr{
+		style.Height(wishActionsHeight), style.Padding(0, 14),
+		style.Justify(style.Center), style.Align(style.Center),
+		style.Background(style.Transparent), style.TextColor(textColor),
+	}
+	if !disabled {
+		hoverAttr := style.Background(style.RGBA(255, 255, 255, .11))
+		attrs = append(attrs,
+			style.Hover(hoverAttr), style.FocusVisible(hoverAttr),
+			style.Pressed(style.Background(style.RGBA(255, 255, 255, .18))),
+		)
+		if tr := s.colorTransition(); tr != (style.Attr{}) {
+			attrs = append(attrs, tr)
+		}
+	}
+	b := ui.ButtonBase().Key(key).Label(label).Style(attrs...).Disabled(disabled).DimDisabled(false)
+	b.Children(func() { ui.Text(label).Style(style.FontSize(13), style.FontWeight(500), style.SingleLine(true)) })
 	return b
 }
 
-func (s *Shell) wishActions(c *ui.Context, data wishPageData) {
-	s.wishQuietButton(c, "wish-role", "角色档案 ▾", data.Loading || data.Busy).Label("角色档案").Menu(func(m *ui.Menu) {
+func (s *Shell) wishActions(data wishPageData) {
+	s.wishQuietButton("wish-role", "角色档案 ▾", data.Loading || data.Busy).Label("角色档案").Menu(func(m *ui.Menu) {
 		if len(data.Roles) == 0 {
 			m.Item("尚无角色档案").Disabled(true)
 		}
 		for _, role := range data.Roles {
-			if m.Item("角色 "+role).Radio(role == data.RoleID || role == data.Archive.RoleID).Chosen() && data.OnRole != nil {
-				data.OnRole(role)
-			}
+			role := role
+			m.Item("角色 " + role).Radio(role == data.RoleID || role == data.Archive.RoleID).OnClick(func() {
+				if data.OnRole != nil {
+					data.OnRole(role)
+				}
+			})
 		}
 		if data.RoleID != "" || data.Archive.RoleID != "" {
 			m.Separator()
-			if m.Item("删除本地记录").Chosen() {
+			m.Item("删除本地记录").OnClick(func() {
 				wishInvoke(data.OnDelete)
-			}
+			})
 		}
 	})
-	s.wishUpdateControl(c, data)
+	s.wishUpdateControl(data)
 	if data.Archive.RoleID != "" || len(data.Roles) > 0 {
-		s.wishQuietButton(c, "wish-import", "导入", data.Loading || data.Busy).OnClick(func() { wishInvoke(data.OnImport) })
-		s.wishQuietButton(c, "wish-export", "导出 ▾", data.Loading || data.Busy || data.Failed || data.Corrupt || data.Archive.RoleID == "").Label("导出").Menu(func(m *ui.Menu) {
-			if m.Item("Oddward 完整格式").Chosen() && data.OnExport != nil {
-				data.OnExport(false)
-			}
-			if m.Item("NTEUID 互通格式（不含 luck）").Chosen() && data.OnExport != nil {
-				data.OnExport(true)
-			}
+		s.wishQuietButton("wish-import", "导入", data.Loading || data.Busy).OnClick(func() { wishInvoke(data.OnImport) })
+		s.wishQuietButton("wish-export", "导出 ▾", data.Loading || data.Busy || data.Failed || data.Corrupt || data.Archive.RoleID == "").Label("导出").Menu(func(m *ui.Menu) {
+			m.Item("Oddward 完整格式").OnClick(func() {
+				if data.OnExport != nil {
+					data.OnExport(false)
+				}
+			})
+			m.Item("NTEUID 互通格式（不含 luck）").OnClick(func() {
+				if data.OnExport != nil {
+					data.OnExport(true)
+				}
+			})
 		})
 	}
 }
 
-func (s *Shell) wishUpdateControl(c *ui.Context, data wishPageData) {
+func (s *Shell) wishUpdateControl(data wishPageData) {
 	t := data.Tajiduo
 	if !t.Linkable {
 		return
@@ -255,34 +276,36 @@ func (s *Shell) wishUpdateControl(c *ui.Context, data wishPageData) {
 		case t.Cooldown > 0:
 			label = fmt.Sprintf("%d 秒后可更新", t.Cooldown)
 		}
-		var main, more ui.Element
-		outerBg := ui.RGBA(255, 255, 255, .07)
-		outerBorder := ui.RGBA(255, 255, 255, .13)
+		outerBg := style.RGBA(255, 255, 255, .07)
+		outerBorder := style.RGBA(255, 255, 255, .13)
 		if !disabled {
 			outerBg = s.tone().Alpha(.16)
 			outerBorder = s.toneText().Alpha(.42)
 		}
-		outer := ui.Row(c).Height(wishActionsHeight).Radius(19).Clip().Border(wishHairlineWidth, outerBorder).Background(outerBg).AlignItems(ui.Stretch)
+		hoverBorder := style.BorderColor(s.toneText().Alpha(.72))
+		outer := ui.Row().Style(
+			style.Height(wishActionsHeight), style.Radius(19), style.Overflow(style.Clip),
+			style.BorderWidth(wishHairlineWidth), style.BorderColor(outerBorder), style.Background(outerBg),
+			style.Align(style.Stretch),
+			style.Hover(hoverBorder),
+		)
 		outer.Children(func() {
 			text := label
 			if !t.NeedsRelink {
 				text = "↻ " + label
 			}
-			main = s.wishSplitHalf(c, "wish-update", text, disabled).Label(label)
+			main := s.wishSplitHalf("wish-update", text, disabled).Label(label)
 			main.OnClick(func() { wishInvoke(t.OnUpdate) })
-			ui.Box(c).Width(wishHairlineWidth).Height(wishActionsHeight).Background(ui.RGBA(255, 255, 255, .12))
-			more = s.wishSplitHalf(c, "wish-update-more", "▾", data.Loading).Label("塔吉多关联").Padding(0, 11)
+			ui.Box().Style(style.Width(wishHairlineWidth), style.Height(wishActionsHeight), style.Background(style.RGBA(255, 255, 255, .12)))
+			more := s.wishSplitHalf("wish-update-more", "▾", data.Loading).Label("塔吉多关联").Style(style.Padding(0, 11))
 			more.Menu(func(m *ui.Menu) {
-				if m.Item("解除关联").Chosen() {
+				m.Item("解除关联").OnClick(func() {
 					wishInvoke(t.OnUnlink)
-				}
+				})
 			})
 		})
-		if main.Hovered() || main.FocusVisible() || more.Hovered() || more.FocusVisible() {
-			outer.Border(wishHairlineWidth, s.toneText().Alpha(.72))
-		}
 	case t.Linkable:
-		s.wishQuietButton(c, "wish-update", "关联塔吉多", data.Loading || t.Fetching).OnClick(func() { wishInvoke(t.OnUpdate) })
+		s.wishQuietButton("wish-update", "关联塔吉多", data.Loading || t.Fetching).OnClick(func() { wishInvoke(t.OnUpdate) })
 	}
 }
 
@@ -306,10 +329,8 @@ func wishLinkNote(t wishTajiduo) string {
 	return wishLinkHint(t)
 }
 
-func (s *Shell) wishEmpty(c *ui.Context, data wishPageData, top float32) {
-	ui.Column(c.Key("wish-empty")).Absolute().Left(contentLeft).Right(wishInset).Top(top).
-		Padding(wishEmptyPadding).Gap(wishSpaceXXL).Radius(wishCardRadius).Clip().
-		Material(crystallineSurface{}).Shadow(0, 12, 32, 0, ui.RGBA(0, 0, 0, .24)).Children(func() {
+func (s *Shell) wishEmpty(data wishPageData, top float32) {
+	ui.Column().Key("wish-empty").Style(style.Position(style.Absolute), style.Left(contentLeft), style.Right(wishInset), style.Top(top), style.Padding(wishEmptyPadding), style.Gap(wishSpaceXXL), style.Radius(wishCardRadius), style.Overflow(style.Clip), style.Shadow(style.BoxShadow{X: 0, Y: 12, Blur: 32, Spread: 0, Color: style.RGBA(0, 0, 0, .24)})).Material(crystallineSurface{}).Children(func() {
 		title, body := "开始记录你的抽卡数据", "支持 Oddward 或 NTEUID JSON；关联账号可同步最近约 6 个月的记录。"
 		switch {
 		case data.Loading:
@@ -324,15 +345,15 @@ func (s *Shell) wishEmpty(c *ui.Context, data wishPageData, top float32) {
 		case len(data.Roles) > 0:
 			title, body = "选择角色档案", "从角色档案菜单选择要查看的本地记录。"
 		}
-		ui.Text(c, title).FontSize(wishTextDialog).FontWeight(700)
-		ui.Text(c, body).FontSize(wishTextHelp).TextColor(muted).LineHeight(wishBodyLineHeight)
-		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+		ui.Text(title).Style(style.FontSize(wishTextDialog), style.FontWeight(700))
+		ui.Text(body).Style(style.FontSize(wishTextHelp), style.TextColor(muted), style.LineHeight(wishBodyLineHeight))
+		ui.Row().Style(style.Gap(10), style.Align(style.Center)).Children(func() {
 			if data.Failed && !data.Corrupt {
-				s.accentButton(c, "wish-retry", "重试读取").Disabled(data.Busy).OnClick(func() { wishInvoke(data.OnRetry) })
+				s.accentButton("wish-retry", "重试读取").Disabled(data.Busy).OnClick(func() { wishInvoke(data.OnRetry) })
 			} else if !data.Loading {
-				s.accentButton(c, "wish-empty-import", "导入抽卡记录").Disabled(data.Busy).OnClick(func() { wishInvoke(data.OnImport) })
+				s.accentButton("wish-empty-import", "导入抽卡记录").Disabled(data.Busy).OnClick(func() { wishInvoke(data.OnImport) })
 				if !data.Tajiduo.Linkable && s.Model.NormalMode {
-					s.quietButton(c, "wish-empty-account", "启动游戏并保存账号", false).OnClick(func() {
+					s.quietButton("wish-empty-account", "启动游戏并保存账号", false).OnClick(func() {
 						s.Dispatch(state.Event{Kind: state.Navigate, Page: state.Home})
 						s.Dispatch(state.Event{Kind: state.Primary})
 					})
@@ -416,7 +437,7 @@ func wishPoolName(pool gacha.Pool) string {
 	}
 }
 
-func (s *Shell) wishWarningColor() ui.Color {
+func (s *Shell) wishWarningColor() style.Color {
 	s.ensureAccentCache()
 	return s.accentCache.warning
 }
@@ -428,18 +449,18 @@ func wishPoolStatValue(stats gacha.PoolStatistics, value string) string {
 	return value
 }
 
-func wishPoolAura(pool gacha.Pool) ui.Color {
+func wishPoolAura(pool gacha.Pool) style.Color {
 	switch pool {
 	case gacha.Limited:
-		return ui.Hex("#F5C451") // Radiant solar gold for Limited banners
+		return style.Hex("#F5C451") // Radiant solar gold for Limited banners
 	case gacha.Permanent:
-		return ui.Hex("#5AC8FA") // Iridescent sapphire cyan for Standard
+		return style.Hex("#5AC8FA") // Iridescent sapphire cyan for Standard
 	default:
-		return ui.Hex("#C084FC") // Electric amethyst for Arc Discs
+		return style.Hex("#C084FC") // Electric amethyst for Arc Discs
 	}
 }
 
-func wishPoolAvgColor(pool gacha.Pool, stats gacha.PoolStatistics) ui.Color {
+func wishPoolAvgColor(pool gacha.Pool, stats gacha.PoolStatistics) style.Color {
 	if stats.SCount <= stats.Anomalous {
 		return muted
 	}
@@ -453,13 +474,14 @@ func wishPoolAvgColor(pool gacha.Pool, stats gacha.PoolStatistics) ui.Color {
 	case stats.AveragePity >= high:
 		return wishPityRed
 	case stats.AveragePity >= mid:
-		return ui.Hex("#F5C451")
+		return style.Hex("#F5C451")
 	default:
 		return wishPityGreen
 	}
 }
 
-func (s *Shell) wishPool(c *ui.Context, data wishPageData, pool gacha.Pool, width, height float32, highlight string, nextHighlight *string) {
+func (s *Shell) wishPool(data wishPageData, pool gacha.Pool, width, height float32, highlighted *ui.Signal[string]) {
+	c := ui.Current()
 	stats := data.Stats.Pools[pool]
 	name := wishPoolName(pool)
 	poolAura := wishPoolAura(pool)
@@ -468,123 +490,112 @@ func (s *Shell) wishPool(c *ui.Context, data wishPageData, pool gacha.Pool, widt
 	if stats.SCount > stats.Anomalous && stats.AveragePity > 0 {
 		avgRatio = float32(gacha.Ratio(pool, int(math.Round(stats.AveragePity))))
 	}
-	prefs := c.Preferences()
-	opaque := prefs.HighContrast || prefs.ReduceTransparency
-	tileBg := ui.RGBA(255, 255, 255, .045)
-	if opaque {
-		tileBg = s.theme.SurfaceHover
+	tileBg := func() style.Color {
+		prefs := c.Preferences()
+		if prefs.HighContrast || prefs.ReduceTransparency {
+			return s.theme.SurfaceHover
+		}
+		return style.RGBA(255, 255, 255, .045)
 	}
-	ui.Column(c.Key("wish-pool-"+string(pool))).Label(name).Role(ui.RoleGroup).
-		Width(width).Height(height).Shrink(0).Radius(wishCardRadius).Clip().
-		Material(crystallineSurface{Aura: poolAura, Accent: poolAura}).
-		Shadow(0, 14, 34, -4, ui.RGBA(0, 0, 0, .30)).Children(func() {
-		ui.Column(c).FillWidth().Grow(1).MinHeight(0).Padding(wishCardPaddingY, wishCardPaddingX).Gap(8).Children(func() {
-			// Pool Title + Signature Prism Dot + Count Pill
-			ui.Column(c).FillWidth().Gap(3).Children(func() {
-				ui.Row(c).FillWidth().Height(wishPoolHeaderHeight).AlignItems(ui.Center).Gap(8).Children(func() {
-					ui.Box(c).Size(7, 7).Radius(3.5).Background(poolAura).Shadow(0, 0, 10, 0, poolAura.Alpha(.75)).PassThrough()
-					ui.Text(c, name).FontSize(wishTextPool).FontWeight(700).TextColor(paper).SingleLine().Grow(1).Shrink(1)
-					ui.Row(c).Height(22).Padding(0, 10).Radius(11).AlignItems(ui.Center).
-						Background(poolAura.Alpha(.15)).Border(1, poolAura.Alpha(.38)).Tooltip("已出 S 记录").Children(func() {
-						mono(c, fmt.Sprint(stats.SCount), 12).FontWeight(700).TextColor(poolAura.Mix(pureWhite, .28))
+	ui.Column().Key("wish-pool-"+string(pool)).Label(name).Role(ui.RoleGroup).
+		Style(style.Width(width), style.Height(height), style.NoShrink(true), style.Radius(wishCardRadius), style.Overflow(style.Clip), style.Shadow(style.BoxShadow{X: 0, Y: 14, Blur: 34, Spread: -4, Color: style.RGBA(0, 0, 0, .30)})).Material(crystallineSurface{Aura: poolAura, Accent: poolAura}).
+		Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0), style.Padding(wishCardPaddingY, wishCardPaddingX), style.Gap(8)).Children(func() {
+				// Pool Title + Signature Prism Dot + Count Pill
+				ui.Column().Style(style.Width(style.Fill), style.Gap(3)).Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Height(wishPoolHeaderHeight), style.Align(style.Center), style.Gap(8)).Children(func() {
+						ui.Box().Style(style.Width(7), style.Height(7), style.Radius(3.5), style.Background(poolAura), style.Shadow(style.BoxShadow{X: 0, Y: 0, Blur: 10, Spread: 0, Color: poolAura.Alpha(.75)})).PassThrough(true)
+						ui.Text(name).Style(style.FontSize(wishTextPool), style.FontWeight(700), style.TextColor(paper), style.SingleLine(true), style.Grow(1), style.Shrink(1))
+						ui.Row().Style(style.Height(22), style.Padding(0, 10), style.Radius(11), style.Align(style.Center), style.Background(poolAura.Alpha(.15)), style.BorderWidth(1), style.BorderColor(poolAura.Alpha(.38))).Tooltip("已出 S 记录").Children(func() {
+							mono(fmt.Sprint(stats.SCount), 12).Style(style.FontWeight(700), style.TextColor(poolAura.Mix(pureWhite, .28)))
+						})
 					})
-				})
-				if !stats.Earliest.IsZero() {
-					span := gacha.FormatTime(stats.Earliest, data.Location) + " - " + gacha.FormatTime(stats.Latest, data.Location)
-					ui.Text(c, span).FontSize(wishTextFootnote).TextColor(muted).SingleLine().Tooltip(span)
-				}
-			})
-
-			// Optical Bento KPI Strip: Real Orbital Average Gauge + S Count
-			ui.Row(c).FillWidth().Gap(8).Children(func() {
-				ui.Row(c).Grow(1.25).Shrink(1).Padding(8, 10).Radius(13).Background(tileBg).
-					Border(1, ui.RGBA(255, 255, 255, .08)).AlignItems(ui.Center).Gap(9).Children(func() {
-					ui.Box(c).Size(36, 36).Shrink(0).PassThrough().Draw(func(pt *ui.Painter, r ui.Rect) {
-						paintOrbitalGauge(pt, r, avgRatio, 2.5, ui.RGBA(255, 255, 255, .13), avgColor, avgRatio > 0)
-					})
-					ui.Column(c).MinWidth(0).Gap(1).Children(func() {
-						ui.Text(c, "S 平均").FontSize(11).TextColor(muted).SingleLine()
-						mono(c, wishPoolStatValue(stats, fmt.Sprintf("%.1f 抽", stats.AveragePity)), 17).FontWeight(700).TextColor(avgColor)
-					})
-				})
-				ui.Column(c).Grow(0.85).Shrink(1).Padding(8, 10).Radius(13).Background(tileBg).
-					Border(1, ui.RGBA(255, 255, 255, .08)).Justify(ui.Center).Gap(1).Children(func() {
-					ui.Text(c, "S 统计").FontSize(11).TextColor(muted).SingleLine()
-					mono(c, wishPoolStatValue(stats, fmt.Sprintf("%d 条", stats.SCount)), 17).FontWeight(700).TextColor(poolAura.Mix(pureWhite, .22))
-				})
-			})
-
-			// Secondary Metrics Row (累计 / 最欧 / 最非)
-			ui.Row(c).FillWidth().Gap(8).Padding(0, 2).AlignItems(ui.Center).Children(func() {
-				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "累计").FontSize(11).TextColor(muted).SingleLine()
-					mono(c, wishPoolStatValue(stats, fmt.Sprintf("%d 抽", stats.SumPity)), 12).FontWeight(600).TextColor(paper)
-				})
-				ui.Box(c).Grow(1)
-				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "最欧 / 最非").FontSize(11).TextColor(muted).SingleLine()
-					mono(c, wishPoolSpread(stats), 12).FontWeight(600).TextColor(paper)
-				})
-			})
-
-			ui.Box(c).FillWidth().Height(wishHairlineWidth).PassThrough().LinearGradient(ui.LinearGradient{
-				Angle: 90,
-				Stops: []ui.GradientStop{
-					{Color: poolAura.Alpha(.30), At: 0},
-					{Color: pureWhite.Alpha(.10), At: .45},
-					{Color: ui.Transparent, At: 1},
-				},
-			})
-
-			ui.Row(c).FillWidth().Height(20).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "出货记录").FontSize(12).FontWeight(600).TextColor(paper).SingleLine()
-				ui.Box(c).Grow(1)
-				ui.Text(c, fmt.Sprintf("%d 条", stats.SCount)).FontSize(wishTextFootnote).TextColor(muted).SingleLine()
-			})
-
-			poolIdx := wishPoolIdx(pool)
-			prepared := s.ensureWishPoolRows(data)[poolIdx]
-			if len(prepared) == 0 {
-				ui.Scroll(c.Key("wish-records-" + string(pool))).FillWidth().Grow(1).MinHeight(wishRecordsMinHeight).Scrollbars(true).Children(func() {
-					ui.Text(c, "尚无 S 级出货记录").FontSize(wishTextBody).TextColor(muted).Padding(8, 0)
-				})
-			} else {
-				ls := &s.wish.view.lists[poolIdx]
-				ls.Key = func(rowIdx int) any {
-					if rowIdx >= 0 && rowIdx < len(prepared) {
-						return prepared[rowIdx].index
+					if !stats.Earliest.IsZero() {
+						span := gacha.FormatTime(stats.Earliest, data.Location) + " - " + gacha.FormatTime(stats.Latest, data.Location)
+						ui.Text(span).Style(style.FontSize(wishTextFootnote), style.TextColor(muted), style.SingleLine(true)).Tooltip(span)
 					}
-					return rowIdx
-				}
-				ui.List(c.Key("wish-records-"+string(pool)), ls, len(prepared), func(rowIdx int) {
-					if rowIdx < 0 || rowIdx >= len(prepared) {
-						return
-					}
-					ui.Box(c).FillWidth().Height(wishRowHeight+wishRowGap).Padding(0, 0, wishRowGap, 0).Children(func() {
-						s.wishPreparedRecord(c, data, &prepared[rowIdx], highlight, nextHighlight)
-					})
-				}).FillWidth().Grow(1).MinHeight(wishRecordsMinHeight).Scrollbars(true)
-			}
+				})
 
-			now := data.Now
-			if now.IsZero() {
-				now = s.now
-			}
-			if !now.IsZero() && !stats.Earliest.IsZero() && stats.Earliest.Before(now.AddDate(0, -6, 0)) {
-				ui.Text(c, "更早的记录来自本地档案").FontSize(wishTextFootnote).TextColor(muted)
-			}
-			if stats.Anomalous > 0 {
-				ui.Text(c, fmt.Sprintf("! %d 条异常抽数未计入平均", stats.Anomalous)).FontSize(wishTextFootnote).TextColor(s.wishWarningColor())
-			}
-			if data.Stats.Tajiduo != nil {
-				for _, meta := range data.Stats.Tajiduo.Pools {
-					if meta.Pool == pool {
-						s.wishSnapshot(c, meta, data.Stats.Tajiduo.LuckTitle)
+				// Optical Bento KPI Strip: Real Orbital Average Gauge + S Count
+				ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+					ui.Row().Style(style.Grow(1.25), style.Shrink(1), style.Padding(8, 10), style.Radius(13), style.Background(tileBg), style.BorderWidth(1), style.BorderColor(style.RGBA(255, 255, 255, .08)), style.Align(style.Center), style.Gap(9)).Children(func() {
+						ui.Box().Style(style.Width(36), style.Height(36), style.NoShrink(true)).PassThrough(true).Draw(func(pt *ui.Painter, r ui.Rect) {
+							paintOrbitalGauge(pt, r, avgRatio, 2.5, style.RGBA(255, 255, 255, .13), avgColor, avgRatio > 0)
+						})
+						ui.Column().Style(style.MinWidth(0), style.Gap(1)).Children(func() {
+							ui.Text("S 平均").Style(style.FontSize(11), style.TextColor(muted), style.SingleLine(true))
+							mono(wishPoolStatValue(stats, fmt.Sprintf("%.1f 抽", stats.AveragePity)), 17).Style(style.FontWeight(700), style.TextColor(avgColor))
+						})
+					})
+					ui.Column().Style(style.Grow(0.85), style.Shrink(1), style.Padding(8, 10), style.Radius(13), style.Background(tileBg), style.BorderWidth(1), style.BorderColor(style.RGBA(255, 255, 255, .08)), style.Justify(style.Center), style.Gap(1)).Children(func() {
+						ui.Text("S 统计").Style(style.FontSize(11), style.TextColor(muted), style.SingleLine(true))
+						mono(wishPoolStatValue(stats, fmt.Sprintf("%d 条", stats.SCount)), 17).Style(style.FontWeight(700), style.TextColor(poolAura.Mix(pureWhite, .22)))
+					})
+				})
+
+				// Secondary Metrics Row (累计 / 最欧 / 最非)
+				ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Padding(0, 2), style.Align(style.Center)).Children(func() {
+					ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
+						ui.Text("累计").Style(style.FontSize(11), style.TextColor(muted), style.SingleLine(true))
+						mono(wishPoolStatValue(stats, fmt.Sprintf("%d 抽", stats.SumPity)), 12).Style(style.FontWeight(600), style.TextColor(paper))
+					})
+					ui.Box().Style(style.Grow(1))
+					ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
+						ui.Text("最欧 / 最非").Style(style.FontSize(11), style.TextColor(muted), style.SingleLine(true))
+						mono(wishPoolSpread(stats), 12).Style(style.FontWeight(600), style.TextColor(paper))
+					})
+				})
+
+				ui.Box().Style(style.Width(style.Fill), style.Height(wishHairlineWidth), ui.GradientFill(ui.LinearGradient{
+					Angle: 90,
+					Stops: []ui.GradientStop{
+						{Color: poolAura.Alpha(.30), At: 0},
+						{Color: pureWhite.Alpha(.10), At: .45},
+						{Color: style.Transparent, At: 1},
+					},
+				})).PassThrough(true)
+
+				ui.Row().Style(style.Width(style.Fill), style.Height(20), style.Align(style.Center)).Children(func() {
+					ui.Text("出货记录").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(paper), style.SingleLine(true))
+					ui.Box().Style(style.Grow(1))
+					ui.Textf("%d 条", stats.SCount).Style(style.FontSize(wishTextFootnote), style.TextColor(muted), style.SingleLine(true))
+				})
+
+				poolIdx := wishPoolIdx(pool)
+				prepared := s.ensureWishPoolRows(data)[poolIdx]
+				if len(prepared) == 0 {
+					ui.ScrollView().Key("wish-records-"+string(pool)).Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(wishRecordsMinHeight)).Scrollbars(true).Children(func() {
+						ui.Text("尚无 S 级出货记录").Style(style.FontSize(wishTextBody), style.TextColor(muted), style.Padding(8, 0))
+					})
+				} else {
+					ui.List(prepared, func(pr wishPreparedRow) int { return pr.index }, func(pr wishPreparedRow, _ ui.ListRow) {
+						ui.Box().Style(style.Width(style.Fill), style.Height(wishRowHeight+wishRowGap), style.Padding(0, 0, wishRowGap, 0)).Children(func() {
+							s.wishPreparedRecord(data, &pr, highlighted)
+						})
+					}).RowHeight(wishRowHeight+wishRowGap).
+						Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(wishRecordsMinHeight)).
+						Key("wish-records-" + string(pool)).Scrollbars(true)
+				}
+
+				now := data.Now
+				if now.IsZero() {
+					now = s.now
+				}
+				if !now.IsZero() && !stats.Earliest.IsZero() && stats.Earliest.Before(now.AddDate(0, -6, 0)) {
+					ui.Text("更早的记录来自本地档案").Style(style.FontSize(wishTextFootnote), style.TextColor(muted))
+				}
+				if stats.Anomalous > 0 {
+					ui.Textf("! %d 条异常抽数未计入平均", stats.Anomalous).Style(style.FontSize(wishTextFootnote), style.TextColor(s.wishWarningColor()))
+				}
+				if data.Stats.Tajiduo != nil {
+					for _, meta := range data.Stats.Tajiduo.Pools {
+						if meta.Pool == pool {
+							s.wishSnapshot(meta, data.Stats.Tajiduo.LuckTitle)
+						}
 					}
 				}
-			}
+			})
 		})
-	})
 }
 
 func wishPoolSpread(stats gacha.PoolStatistics) string {
@@ -594,7 +605,7 @@ func wishPoolSpread(stats gacha.PoolStatistics) string {
 	return fmt.Sprintf("%d / %d 抽", stats.MinPity, stats.MaxPity)
 }
 
-func wishPityBarColor(pool gacha.Pool, pity int) ui.Color {
+func wishPityBarColor(pool gacha.Pool, pity int) style.Color {
 	threshold := 60
 	if pool == gacha.Weapon {
 		threshold = 50
@@ -612,137 +623,155 @@ func wishItemName(catalog gacha.Catalog, id string) (string, bool) {
 	return id, false
 }
 
-func (s *Shell) wishPreparedRecord(c *ui.Context, data wishPageData, pr *wishPreparedRow, highlight string, nextHighlight *string) {
+func (s *Shell) wishPreparedRecord(data wishPageData, pr *wishPreparedRow, highlighted *ui.Signal[string]) {
+	c := ui.Current()
+	tone := s.tone()
 	toneText := s.toneText()
-	prefs := c.Preferences()
-	opaque := prefs.HighContrast || prefs.ReduceTransparency
 	bandColor := toneText
 	if pr.band == gacha.Boosted || pr.band == gacha.Abnormal {
 		bandColor = s.wishWarningColor()
 	}
-	row := ui.Row(c.Key(pr.rowKey)).Height(wishRowHeight).FillWidth().
-		Padding(0, 4).Gap(6).AlignItems(ui.Center).Radius(8).TextColor(paper)
-	var record ui.Element
+	itemID := pr.itemID
+	row := ui.Row().Key(pr.rowKey).Style(
+		style.Height(wishRowHeight), style.Width(style.Fill), style.Padding(0, 4), style.Gap(6),
+		style.Align(style.Center), style.Radius(8), style.TextColor(paper),
+		style.Background(func() style.Color {
+			if highlighted.Get() != itemID {
+				return style.Transparent
+			}
+			if prefs := c.Preferences(); prefs.HighContrast || prefs.ReduceTransparency {
+				return tone.Mix(ink, wishOpaqueHighlightMix)
+			}
+			return toneText.Alpha(wishHighlightOpacity)
+		}),
+	).OnHover(func(in bool) {
+		if in {
+			highlighted.Set(itemID)
+		} else if highlighted.Peek() == itemID {
+			highlighted.Set("")
+		}
+	})
 	row.Children(func() {
 		var img *ui.Bitmap
 		if data.Image != nil {
 			img = data.Image(pr.itemID)
 		}
-		iconKey := c.Key(pr.iconKey)
 		if img != nil {
-			ui.Image(iconKey, img).Size(wishIconSize, wishIconSize).Shrink(0).Radius(wishIconRadius).Fit(ui.Contain).Label(pr.name)
+			ui.Image(img).Fit(ui.Contain).Key(pr.iconKey).Style(style.Width(wishIconSize), style.Height(wishIconSize), style.NoShrink(true), style.Radius(wishIconRadius)).Label(pr.name)
 		} else {
-			ui.Box(iconKey).Size(wishIconSize, wishIconSize).Shrink(0).Radius(wishIconRadius).
-				Background(ui.RGBA(255, 255, 255, .07)).Border(1, ui.RGBA(255, 255, 255, .08)).
+			ui.Box().Key(pr.iconKey).Style(style.Width(wishIconSize), style.Height(wishIconSize), style.NoShrink(true), style.Radius(wishIconRadius), style.Background(style.RGBA(255, 255, 255, .07)), style.BorderWidth(1), style.BorderColor(style.RGBA(255, 255, 255, .08))).
 				Role(ui.RoleImage).Label(pr.name + "，图片不可用").Children(func() {
-				ui.Text(c, pr.initial).FontSize(wishTextIcon).TextColor(muted).Absolute().Left(wishIconInitialLeft).Top(wishIconInitialTop).PassThrough()
+				ui.Text(pr.initial).Style(style.FontSize(wishTextIcon), style.TextColor(muted), style.Position(style.Absolute), style.Left(wishIconInitialLeft), style.Top(wishIconInitialTop)).PassThrough(true)
 				if pr.isArc {
-					ui.Text(c, "◇").FontSize(wishTextIndex).TextColor(muted).Absolute().Right(wishIconCornerRight).Bottom(wishIconCornerBottom).PassThrough()
+					ui.Text("◇").Style(style.FontSize(wishTextIndex), style.TextColor(muted), style.Position(style.Absolute), style.Right(wishIconCornerRight), style.Bottom(wishIconCornerBottom)).PassThrough(true)
 				}
 			})
 		}
-		record = ui.ButtonBase(c.Key(pr.btnKey)).Label(pr.label).Tooltip(pr.label).Grow(1).MinWidth(0).Height(wishRowHeight).TextColor(paper)
+		record := ui.ButtonBase().Key(pr.btnKey).Label(pr.label).Tooltip(pr.label).Style(style.Grow(1), style.MinWidth(0), style.Height(wishRowHeight), style.TextColor(paper))
+		ui.Watch(record.Focused, func(foc, _ bool) {
+			if foc {
+				highlighted.Set(itemID)
+			} else if highlighted.Peek() == itemID {
+				highlighted.Set("")
+			}
+		})
 		record.OnClick(func() { record.Focus() }).Children(func() {
-			ui.Row(c).FillWidth().Height(wishRowHeight).AlignItems(ui.Center).Gap(6).Children(func() {
-				ui.Box(c).Grow(1).MinWidth(0).Height(wishRowHeight).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Height(wishRowHeight), style.Align(style.Center), style.Gap(6)).Children(func() {
+				ui.Box().Style(style.Grow(1), style.MinWidth(0), style.Height(wishRowHeight)).Children(func() {
 					fill := pr.barFill
-					bar := ui.Box(c.Key(pr.barKey)).Absolute().Left(0).Top(wishRecordBarInsetTop).Bottom(wishRecordBarInsetBottom).
-						WidthPercent(pr.barPct).Radius(wishRecordBarRadius).PassThrough()
-					if opaque {
-						bar.Background(fill.Mix(ink, wishOpaqueBarMix))
-					} else {
-						bar.LinearGradient(ui.LinearGradient{Angle: 90, Stops: []ui.GradientStop{
-							{Color: fill.Alpha(.36), At: 0},
-							{Color: fill.Alpha(.13), At: .68},
-							{Color: fill.Alpha(0), At: 1},
-						}})
+					ui.Box().Key(pr.barKey).Style(
+						style.Position(style.Absolute), style.Left(0), style.Top(wishRecordBarInsetTop), style.Bottom(wishRecordBarInsetBottom),
+						style.Width(style.Percent(pr.barPct)), style.Radius(wishRecordBarRadius),
+						style.Dynamic(func() style.Attr {
+							if prefs := c.Preferences(); prefs.HighContrast || prefs.ReduceTransparency {
+								return style.Background(fill.Mix(ink, wishOpaqueBarMix))
+							}
+							return ui.GradientFill(ui.LinearGradient{Angle: 90, Stops: []ui.GradientStop{
+								{Color: fill.Alpha(.36), At: 0},
+								{Color: fill.Alpha(.13), At: .68},
+								{Color: fill.Alpha(0), At: 1},
+							}})
+						}),
+					).PassThrough(true)
+					ui.Show(func() bool {
+						prefs := c.Preferences()
+						return !prefs.HighContrast && !prefs.ReduceTransparency
+					}, func() {
 						// Luminous leading spine anchors each S-rank spectrum ribbon.
-						ui.Box(c).Absolute().Left(0).Top(wishRecordBarInsetTop + 2).Bottom(wishRecordBarInsetBottom + 2).
-							Width(2.5).Radius(1.25).Background(fill.Mix(pureWhite, .20)).PassThrough()
-					}
-					ui.Row(c).FillWidth().Height(wishRowHeight).Padding(0, 8).Gap(6).AlignItems(ui.Center).Children(func() {
-						title := ui.Text(c, pr.name).FontSize(wishTextBody).FontWeight(600).SingleLine().Grow(1).Shrink(1)
+						ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(wishRecordBarInsetTop+2), style.Bottom(wishRecordBarInsetBottom+2), style.Width(2.5), style.Radius(1.25), style.Background(fill.Mix(pureWhite, .20))).PassThrough(true)
+					})
+					ui.Row().Style(style.Width(style.Fill), style.Height(wishRowHeight), style.Padding(0, 8), style.Gap(6), style.Align(style.Center)).Children(func() {
+						titleAttrs := []style.Attr{style.FontSize(wishTextBody), style.FontWeight(600), style.SingleLine(true), style.Grow(1), style.Shrink(1)}
 						if !pr.known {
-							title.Font(wishMonospace)
-							ui.Row(c).Height(16).Padding(0, 5).Radius(5).AlignItems(ui.Center).
-								Background(ui.RGBA(255, 255, 255, .06)).Border(1, ui.RGBA(255, 255, 255, .08)).Children(func() {
-								ui.Text(c, "未收录").FontSize(10).TextColor(muted).SingleLine()
+							titleAttrs = append(titleAttrs, style.Font(wishMonospace))
+						}
+						ui.Text(pr.name).Style(titleAttrs...)
+						if !pr.known {
+							ui.Row().Style(style.Height(16), style.Padding(0, 5), style.Radius(5), style.Align(style.Center), style.Background(style.RGBA(255, 255, 255, .06)), style.BorderWidth(1), style.BorderColor(style.RGBA(255, 255, 255, .08))).Children(func() {
+								ui.Text("未收录").Style(style.FontSize(10), style.TextColor(muted), style.SingleLine(true))
 							})
 						}
 					})
 				})
-				ui.Column(c).Width(wishRecordPityWidth).Shrink(0).AlignItems(ui.End).Children(func() {
-					ui.Row(c).FillWidth().Justify(ui.End).AlignItems(ui.Center).Gap(4).Children(func() {
+				ui.Column().Style(style.Width(wishRecordPityWidth), style.NoShrink(true), style.Align(style.End)).Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Align(style.Center), style.Gap(4)).Children(func() {
 						if pr.featured {
-							ui.Row(c).Height(16).Padding(0, 4).Radius(5).AlignItems(ui.Center).
-								Background(wishUpAccent.Alpha(.18)).Children(func() {
-								ui.Text(c, "up!").FontSize(10).FontWeight(700).TextColor(wishUpAccent).SingleLine()
+							ui.Row().Style(style.Height(16), style.Padding(0, 4), style.Radius(5), style.Align(style.Center), style.Background(wishUpAccent.Alpha(.18))).Children(func() {
+								ui.Text("up!").Style(style.FontSize(10), style.FontWeight(700), style.TextColor(wishUpAccent), style.SingleLine(true))
 							})
 						}
-						ui.Text(c, pr.pityText).Font(monoFont).FontSize(wishTextNumber).FontWeight(600).TextColor(bandColor).SingleLine()
+						ui.Text(pr.pityText).Style(style.Font(monoFont), style.FontSize(wishTextNumber), style.FontWeight(600), style.TextColor(bandColor), style.SingleLine(true))
 					})
 				})
 			})
 		})
 	})
-	if row.Hovered() || record.Focused() {
-		*nextHighlight = pr.itemID
-	}
-	fill := ui.Transparent
-	if highlight == pr.itemID {
-		fill = toneText.Alpha(wishHighlightOpacity)
-		if opaque {
-			fill = toneText.Mix(ink, wishOpaqueHighlightMix)
-		}
-	}
-	row.Background(fill)
 }
 
-func (s *Shell) wishSnapshot(c *ui.Context, meta gacha.PoolMeta, luckTitle string) {
+func (s *Shell) wishSnapshot(meta gacha.PoolMeta, luckTitle string) {
 	summary := fmt.Sprintf("塔吉多统计 · %d 抽 · 平均 %s · 超过 %s", meta.DrawCount, meta.Average, meta.PlayerOver)
 	summaryColor := muted
 	if meta.RuleMismatch {
 		summary += " · 规则表可能过期"
 		summaryColor = s.wishWarningColor()
 	}
-	ui.Row(c.Key("wish-snapshot-"+string(meta.Pool))).FillWidth().Padding(6, 10).Radius(wishSnapshotRadius).
-		Background(ui.RGBA(255, 255, 255, .05)).Border(wishHairlineWidth, ui.RGBA(255, 255, 255, .09)).
-		AlignItems(ui.Center).Gap(8).Children(func() {
-		ui.Text(c, summary).Font(monoFont).FontSize(wishTextIndex).TextColor(summaryColor).SingleLine().Grow(1).Shrink(1).Tooltip(summary)
+	ui.Row().Key("wish-snapshot-"+string(meta.Pool)).Style(style.Width(style.Fill), style.Padding(6, 10), style.Radius(wishSnapshotRadius), style.Background(style.RGBA(255, 255, 255, .05)), style.BorderWidth(wishHairlineWidth), style.BorderColor(style.RGBA(255, 255, 255, .09)), style.Align(style.Center), style.Gap(8)).Children(func() {
+		ui.Text(summary).Style(style.Font(monoFont), style.FontSize(wishTextIndex), style.TextColor(summaryColor), style.SingleLine(true), style.Grow(1), style.Shrink(1)).Tooltip(summary)
 		if luckTitle != "" {
 			aura := wishPoolAura(meta.Pool)
-			ui.Row(c).Height(21).Padding(0, 9).Radius(10.5).AlignItems(ui.Center).
-				Background(aura.Alpha(.18)).Border(1, aura.Alpha(.42)).Children(func() {
-				ui.Text(c, luckTitle).FontSize(wishTextIndex).FontWeight(700).TextColor(aura.Mix(pureWhite, .32)).SingleLine()
+			ui.Row().Style(style.Height(21), style.Padding(0, 9), style.Radius(10.5), style.Align(style.Center), style.Background(aura.Alpha(.18)), style.BorderWidth(1), style.BorderColor(aura.Alpha(.42))).Children(func() {
+				ui.Text(luckTitle).Style(style.FontSize(wishTextIndex), style.FontWeight(700), style.TextColor(aura.Mix(pureWhite, .32)), style.SingleLine(true))
 			})
 		}
 	})
 }
 
-func (s *Shell) wishConfirmation(c *ui.Context, confirmation wishPageConfirmation) {
-	ui.Overlay(c, func() {
-		backdrop := ink.Alpha(wishBackdropOpacity)
-		if prefs := c.Preferences(); prefs.HighContrast || prefs.ReduceTransparency {
-			backdrop = ink
-		}
-		back := ui.Box(c.Key("wish-confirm-backdrop")).Fill().Background(backdrop).Modal()
+func (s *Shell) wishConfirmation(confirmation wishPageConfirmation) {
+	c := ui.Current()
+	ui.Overlay(func() {
+		back := ui.Box().Key("wish-confirm-backdrop").Style(
+			style.Width(style.Fill), style.Height(style.Fill),
+			style.Background(func() style.Color {
+				if prefs := c.Preferences(); prefs.HighContrast || prefs.ReduceTransparency {
+					return ink
+				}
+				return ink.Alpha(wishBackdropOpacity)
+			}),
+		).Modal()
 		back.Children(func() {
-			ui.Column(c.Key("wish-confirm")).Absolute().LeftPercent(50).TopPercent(50).
-				Translate(-wishConfirmWidth/2, -wishConfirmOffsetY).Width(wishConfirmWidth).
-				Padding(wishConfirmPadding).Gap(wishSpaceHero).Radius(sheetRadius).Clip().
-				Material(liquidGlass{Tint: ui.RGBA(14, 16, 24, .76), OpaqueFill: s.theme.Surface}).
-				Shadow(0, 22, 56, 0, ui.RGBA(0, 0, 0, .50)).
+			ui.Column().Key("wish-confirm").Style(style.Position(style.Absolute), style.Left(style.Percent(50)), style.Top(style.Percent(50)), style.X(-wishConfirmWidth/2), style.Y(-wishConfirmOffsetY), style.Width(wishConfirmWidth), style.Padding(wishConfirmPadding), style.Gap(wishSpaceHero), style.Radius(sheetRadius), style.Overflow(style.Clip), style.Shadow(style.BoxShadow{X: 0, Y: 22, Blur: 56, Spread: 0, Color: style.RGBA(0, 0, 0, .50)})).
+				Material(liquidGlass{Tint: style.RGBA(14, 16, 24, .76), OpaqueFill: s.theme.Surface}).
 				Role(ui.RoleDialog).Label(confirmation.Title).Children(func() {
-				ui.Text(c, confirmation.Title).FontSize(wishTextDialog).FontWeight(700)
-				ui.Text(c, confirmation.Body).FontSize(wishTextHelp).TextColor(muted).LineHeight(wishBodyLineHeight)
-				ui.Row(c).FillWidth().Gap(wishSpaceXL).Children(func() {
-					s.wishQuietButton(c, "wish-cancel", "取消", false).Grow(1).AutoFocus().OnClick(func() { wishInvoke(confirmation.OnCancel) })
-					s.wishQuietButton(c, "wish-accept", confirmation.Accept, false).Grow(1).OnClick(func() { wishInvoke(confirmation.OnAccept) })
+				ui.Text(confirmation.Title).Style(style.FontSize(wishTextDialog), style.FontWeight(700))
+				ui.Text(confirmation.Body).Style(style.FontSize(wishTextHelp), style.TextColor(muted), style.LineHeight(wishBodyLineHeight))
+				ui.Row().Style(style.Width(style.Fill), style.Gap(wishSpaceXL)).Children(func() {
+					s.wishQuietButton("wish-cancel", "取消", false).Style(style.Grow(1)).AutoFocus().OnClick(func() { wishInvoke(confirmation.OnCancel) })
+					s.wishQuietButton("wish-accept", confirmation.Accept, false).Style(style.Grow(1)).OnClick(func() { wishInvoke(confirmation.OnAccept) })
 				})
 			})
 		})
-		if back.OverlayShortcut(0, ui.KeyEscape) {
+		back.OverlayShortcut(0, ui.KeyEscape, func() {
 			wishInvoke(confirmation.OnCancel)
-		}
+		})
 	})
 }

@@ -46,7 +46,7 @@ func TestNativeF8IgnoresAutoRepeat(t *testing.T) {
 	s := NewShell(settled(state.Ready))
 	t.Cleanup(s.Dispose)
 	tt := ui.NewTester(s.View, 1024, 631)
-	tt.KeyDown(ui.KeyF8)
+	tt.KeyPress(0, ui.KeyF8)
 	if s.Model.Overlay != state.Scenarios {
 		t.Fatal("initial F8 must open preview")
 	}
@@ -54,8 +54,8 @@ func TestNativeF8IgnoresAutoRepeat(t *testing.T) {
 	if s.Model.Overlay != state.Scenarios {
 		t.Fatal("holding F8 must not close preview on auto-repeat")
 	}
-	tt.KeyUp(ui.KeyF8)
-	tt.KeyDown(ui.KeyF8)
+	tt.KeyUp(0, ui.KeyF8)
+	tt.KeyPress(0, ui.KeyF8)
 	if s.Model.Overlay != state.NoOverlay {
 		t.Fatal("a new F8 press must close preview")
 	}
@@ -63,7 +63,7 @@ func TestNativeF8IgnoresAutoRepeat(t *testing.T) {
 	if s.Model.Overlay != state.NoOverlay {
 		t.Fatal("holding the closing press must not reopen preview")
 	}
-	tt.KeyUp(ui.KeyF8)
+	tt.KeyUp(0, ui.KeyF8)
 }
 
 func TestNativeNewsSelectionDoesNotAddFilledAccentBlocks(t *testing.T) {

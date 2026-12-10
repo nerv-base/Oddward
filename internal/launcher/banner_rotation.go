@@ -13,35 +13,42 @@ import (
 const newsBannerInterval = 6 * time.Second
 
 type bannerRotation struct {
-	module   ui.Handle
+	module   ui.Element
 	deadline time.Time
 	request  uint64
 	index    uint8
 }
 
-// Advance before building the cover so its image, title and click target all
-// come from the same selected slide. Pausing starts a fresh viewing interval.
-func (s *Shell) updateBannerRotation(c *ui.Context, module ui.Element) {
-	if !s.bannerSlide.wheelAt.IsZero() {
-		if rem := bannerWheelInterval - c.Now().Sub(s.bannerSlide.wheelAt); rem > 0 {
-			c.After(rem)
-		}
+// rescheduleBannerRotation keeps a single timer aligned with the current cover's
+// viewing interval. Pausing on hover, focus, reduced motion, or non-home pages
+// cancels the timer and starts a fresh interval once resumed.
+func (s *Shell) rescheduleBannerRotation(c *ui.Context) {
+	sig := s.rx.sig
+	if c == nil || sig == nil {
+		return
 	}
 	r := &s.bannerRotation
-	_, _, inside := module.PointerPosition()
+	focused := r.module.Valid() && ui.Untrack(r.module.FocusWithin)
 	if s.Model.Page != state.Home || s.Model.Overlay != state.NoOverlay || s.Model.News != state.NewsPresent ||
-		s.Model.NewsBanners.Count < 2 || !s.motion() || inside || r.module.FocusWithin(c) {
+		s.Model.NewsBanners.Count < 2 || !s.motion() || sig.bannerHovered || focused || s.newsCollapsed {
 		r.deadline = time.Time{}
+		cancelTimer(&sig.bannerRotateCancel)
 		return
 	}
 	now := c.Now()
 	if r.deadline.IsZero() || r.request != s.Model.NewsRequest || r.index != s.Model.NewsIndex {
 		r.deadline = now.Add(newsBannerInterval)
 	} else if !now.Before(r.deadline) {
+		s.now = now
 		s.Dispatch(state.Event{Kind: state.AdvanceNewsBanner})
 		s.syncBannerMedia()
 		r.deadline = now.Add(newsBannerInterval)
 	}
 	r.request, r.index = s.Model.NewsRequest, s.Model.NewsIndex
-	c.After(r.deadline.Sub(now))
+	cancelTimer(&sig.bannerRotateCancel)
+	delay := max(r.deadline.Sub(now), time.Millisecond)
+	sig.bannerRotateCancel = c.After(delay, func() {
+		sig.bannerRotateCancel = nil
+		s.rescheduleBannerRotation(c)
+	})
 }

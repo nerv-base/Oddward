@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/nerv-base/Oddward/internal/launcher/state"
@@ -26,11 +27,12 @@ func TestFrostBlursBackdropWithoutRefractionAndHasOpaqueFallback(t *testing.T) {
 		}
 	}
 	bitmap := ui.NewBitmap(stripes)
-	view := func(c *ui.Context) {
+	view := func() {
+		c := ui.Current()
 		c.SetTheme(launcherTheme())
-		ui.Box(c).Fill().Children(func() {
-			ui.Image(c, bitmap).Fill()
-			ui.Box(c).Absolute().Left(16).Right(16).Top(10).Bottom(10).Material(frostedSurface{Tint: ui.RGBA(18, 27, 40, .6)})
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			ui.Image(bitmap).Style(style.Width(style.Fill), style.Height(style.Fill))
+			ui.Box().Style(style.Position(style.Absolute), style.Left(16), style.Right(16), style.Top(10), style.Bottom(10)).Material(frostedSurface{Tint: style.RGBA(18, 27, 40, .6)})
 		})
 	}
 	tt := ui.NewTester(view, 240, 100)
@@ -57,9 +59,9 @@ func TestNativeConsoleIsFullWidthAndHasItsOwnBottomLane(t *testing.T) {
 	for _, size := range [][2]float32{{1024, 631}, {1280, 720}, {1600, 900}} {
 		s := NewShell(send(settled(state.Ready), state.MediaReady))
 		s.Model.ReducedMotion = true
-		tt := ui.NewTester(s.View, int(size[0]), int(size[1]))
+		tt := ui.NewTester(s.View, size[0], size[1])
 		// Starward-like 60-DIP band, not only the last 20 pixels or the old capsule.
-		tt.Move(180, size[1]-40)
+		tt.MoveTo(ui.Point{X: 180, Y: size[1] - 40})
 		tt.Advance(time.Second)
 		bar, ok := tt.AccessByRole(ui.RoleToolbar, "背景播放控制")
 		if !ok {
@@ -102,8 +104,8 @@ func TestNativeConsoleCanDismissWithoutMouseReopening(t *testing.T) {
 	if _, ok := tt.AccessByRole(ui.RoleToolbar, "背景播放控制"); ok {
 		t.Fatal("dismissed console must be removed from input and access tree")
 	}
-	tt.Move(600, 300)
-	tt.Move(600, 690)
+	tt.MoveTo(ui.Point{X: 600, Y: 300})
+	tt.MoveTo(ui.Point{X: 600, Y: 690})
 	if _, ok := tt.AccessByRole(ui.RoleToolbar, "背景播放控制"); !ok {
 		t.Fatal("new pointer enter must reveal console again")
 	}
@@ -121,7 +123,7 @@ func TestNativeConsoleRestoresKeyboardFocusAfterSettings(t *testing.T) {
 		t.Fatal("keyboard background settings did not open")
 	}
 	tt.Advance(300 * time.Millisecond) // Let the modal entrance become interactive.
-	tt.Move(900, 300)
+	tt.MoveTo(ui.Point{X: 900, Y: 300})
 	tt.Key(0, ui.KeyTab) // Enter a setting; close-button focus tooltip no longer owns Escape.
 	tt.Key(0, ui.KeyEscape)
 	tt.Advance(2 * time.Second)
@@ -136,7 +138,7 @@ func TestNativeConsoleDoesNotTooltipItsWholeSurface(t *testing.T) {
 	t.Cleanup(s.Dispose)
 	s.Model.ReducedMotion = true
 	tt := ui.NewTester(s.View, 1280, 720)
-	tt.Move(100, 690)
+	tt.MoveTo(ui.Point{X: 100, Y: 690})
 	tt.Advance(2 * time.Second)
 	for _, node := range tt.AccessAll() {
 		if node.Role == ui.RoleTooltip {
@@ -164,7 +166,7 @@ func TestNativePausedVideoShowsStaticPoster(t *testing.T) {
 	}
 	s.Player = p
 	s.Dispatch(state.Event{Kind: state.ToggleMotion})
-	tt := ui.NewTester(s.stage, 1280, 720)
+	tt := ui.NewTester(s.stageMount, 1280, 720)
 	r, g, b, _ := tt.Image().At(700, 320).RGBA()
 	if r < 50000 || g > 12000 || b > 25000 {
 		t.Fatalf("paused background must show supplied static poster, got %d/%d/%d", r, g, b)

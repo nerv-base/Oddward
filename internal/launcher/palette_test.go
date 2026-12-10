@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/egoist/mygo/ui"
+	s "github.com/egoist/mygo/style"
 )
 
 func TestArtAccentFollowsTheDominantVividHue(t *testing.T) {
@@ -23,13 +23,13 @@ func TestArtAccentFollowsTheDominantVividHue(t *testing.T) {
 	if !ok || blue.B <= blue.R || blue.B <= blue.G {
 		t.Fatalf("navy art must yield a blue tone, got %+v ok=%v", blue, ok)
 	}
-	for _, tone := range []ui.Color{red, blue} {
+	for _, tone := range []s.Color{red, blue} {
 		fg := accentForeground(tone)
 		if tone.A != 255 || contrast(tone, fg) < 4.5 {
 			t.Fatalf("launch tone %+v must be opaque and carry its paired foreground %+v at >= 4.5:1, got %.2f", tone, fg, contrast(tone, fg))
 		}
-		if readable := accentReadable(tone); contrast(readable, ui.Hex("#141722")) < 5.0 {
-			t.Fatalf("readable accent %+v must clear dark glass at >= 5:1, got %.2f", readable, contrast(readable, ui.Hex("#141722")))
+		if readable := accentReadable(tone); contrast(readable, s.Hex("#141722")) < 5.0 {
+			t.Fatalf("readable accent %+v must clear dark glass at >= 5:1, got %.2f", readable, contrast(readable, s.Hex("#141722")))
 		}
 	}
 	if _, ok := ArtAccent(paintBands(160, 90,

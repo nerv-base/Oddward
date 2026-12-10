@@ -11,6 +11,7 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"golang.org/x/image/draw"
 
@@ -91,6 +92,7 @@ func (s *Shell) syncBannerMedia() {
 				bitmap = ui.NewBitmap(result.pixels)
 			}
 			b.remember(result.url, bitmap)
+			s.markDirty(dirtyHomeHero)
 		default:
 			goto drained
 		}
@@ -117,7 +119,7 @@ drained:
 	ctx, cancel := context.WithCancel(s.ctx)
 	b.nextID++
 	b.activeID, b.activeGeneration, b.activeURL, b.cancel = b.nextID, b.generation, url, cancel
-	id, generation, out, life, wake := b.activeID, b.generation, b.out, s.ctx, s.RequestFrame
+	id, generation, out, life, wake := b.activeID, b.generation, b.out, s.ctx, s.wake
 	go func() {
 		data, err := src.Image(ctx, url)
 		var pixels *image.RGBA
@@ -172,44 +174,46 @@ func (b *bannerMedia) remember(url string, bitmap *ui.Bitmap) {
 	}
 }
 
-func (s *Shell) bannerArtwork(c *ui.Context) {
+func (s *Shell) bannerArtwork() {
 	if s.ctx == nil || s.ctx.Err() != nil || s.Model.Closed || s.Model.Page != state.Home {
 		return
 	}
-	bitmap := s.News // Existing fallback is read-only and never replaced.
-	if s.bannerMedia.generation == s.Model.NewsRequest && s.Model.News == state.NewsPresent {
-		// A modal hides actions and prevents new reads, not an already loaded
-		// cover. Its image remains behind the modal without a fallback flash.
-		previous, current, progress, sliding := s.bannerSlideFrame(c)
-		if sliding {
-			ui.Box(c.Key("banner-base")).Fill().Background(ui.Hex("#11151A")).PassThrough()
-			width := float32(coverWidth)
-			if s.bannerSlide.dir < 0 {
-				ui.Image(c.Key("banner-artwork-from"), previous).Absolute().Left(0).Right(0).Top(0).Bottom(0).Fit(ui.Cover).PassThrough()
-				reveal := max(progress*width, 0.5)
-				ui.Box(c.Key("banner-artwork-to-clip")).Absolute().Left(0).Top(0).Bottom(0).Width(reveal).Clip().PassThrough().Children(func() {
-					ui.Image(c.Key("banner-artwork-to"), current).Absolute().Left(0).Right(0).Top(0).Bottom(0).Fit(ui.Cover).PassThrough()
-				})
-			} else {
-				ui.Image(c.Key("banner-artwork-to"), current).Absolute().Left(0).Right(0).Top(0).Bottom(0).Fit(ui.Cover).PassThrough()
-				reveal := max((1-progress)*width, 0.5)
-				ui.Box(c.Key("banner-artwork-from-clip")).Absolute().Left(0).Top(0).Bottom(0).Width(reveal).Clip().PassThrough().Children(func() {
-					ui.Image(c.Key("banner-artwork-from"), previous).Absolute().Left(0).Right(0).Top(0).Bottom(0).Fit(ui.Cover).PassThrough()
-				})
+	ui.Box().Key("banner-base").Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#11151A"))).PassThrough(true).Draw(func(pt *ui.Painter, r ui.Rect) {
+		bitmap := s.News // Existing fallback is read-only and never replaced.
+		if s.bannerMedia.generation == s.Model.NewsRequest && s.Model.News == state.NewsPresent {
+			previous, current, progress, sliding := s.bannerSlideFrameAt(pt.Now())
+			if sliding {
+				width := r.W
+				if width <= 0 {
+					width = coverWidth
+				}
+				if s.bannerSlide.dir < 0 {
+					pt.Image(previous, r, ui.Cover)
+					reveal := max(progress*width, 0.5)
+					pt.Clip(ui.Rect{X: r.X, Y: r.Y, W: reveal, H: r.H}, 0, func() {
+						pt.Image(current, r, ui.Cover)
+					})
+				} else {
+					pt.Image(current, r, ui.Cover)
+					reveal := max((1-progress)*width, 0.5)
+					pt.Clip(ui.Rect{X: r.X, Y: r.Y, W: reveal, H: r.H}, 0, func() {
+						pt.Image(previous, r, ui.Cover)
+					})
+				}
+				pt.RepaintNext()
+				return
 			}
-			return
+			if current != nil {
+				bitmap = current
+			}
 		}
-		if current != nil {
-			bitmap = current
+		if bitmap != nil {
+			pt.Image(bitmap, r, ui.Cover)
 		}
-	}
-	ui.Box(c.Key("banner-base")).Fill().Background(ui.Hex("#11151A")).PassThrough()
-	if bitmap != nil {
-		ui.Image(c.Key("banner-artwork"), bitmap).Absolute().Left(0).Right(0).Top(0).Bottom(0).Fit(ui.Cover).PassThrough()
-	}
+	})
 }
 
-func (s *Shell) bannerSelector(c *ui.Context) {
+func (s *Shell) bannerSelector() {
 	if s.ctx == nil || s.ctx.Err() != nil || s.Model.Closed || s.Model.Page != state.Home || s.Model.Overlay != state.NoOverlay || s.Model.News != state.NewsPresent {
 		return
 	}
@@ -218,19 +222,18 @@ func (s *Shell) bannerSelector(c *ui.Context) {
 		return
 	}
 	toneText := s.toneText()
-	ui.Row(c.Key("banner-selector")).Absolute().Left(10).Top(10).Height(16).Gap(2).Children(func() {
+	ui.Row().Key("banner-selector").Style(style.Position(style.Absolute), style.Left(10), style.Top(10), style.Height(16), style.Gap(2)).Children(func() {
 		for index := uint8(0); index < count; index++ {
 			index := index
 			title, _, _, _ := s.Model.NewsBanners.At(index)
 			selected := s.Model.NewsIndex == index
-			b := ui.ButtonBase(c.Key(fmt.Sprintf("banner-%d", index))).Label(fmt.Sprintf("官方轮播封面 %d", index+1)).Tooltip(title).Size(20, 16).Justify(ui.Center).AlignItems(ui.Center).
-				Role(ui.RoleTab).Selected(selected).Background(ui.Transparent)
+			b := ui.ButtonBase().Key(fmt.Sprintf("banner-%d", index)).Label(fmt.Sprintf("官方轮播封面 %d", index+1)).Tooltip(title).Style(style.Width(20), style.Height(16), style.Justify(style.Center), style.Align(style.Center), style.Background(style.Transparent)).Role(ui.RoleTab).Checked(selected)
 			b.Children(func() {
-				color, width := ui.RGBA(245, 247, 250, .58), float32(6)
+				color, width := style.RGBA(245, 247, 250, .58), float32(6)
 				if selected {
 					color, width = toneText, 16
 				}
-				ui.Box(c).Size(width, 4).Radius(2).Background(color).Shadow(0, 1, 4, 0, ui.RGBA(0, 0, 0, .65)).PassThrough()
+				ui.Box().Style(style.Width(width), style.Height(4), style.Radius(2), style.Background(color), style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 4, Spread: 0, Color: style.RGBA(0, 0, 0, .65)})).PassThrough(true)
 			}).OnClick(func() { s.Dispatch(state.Event{Kind: state.SelectNewsStory, Index: index}) })
 		}
 	})
