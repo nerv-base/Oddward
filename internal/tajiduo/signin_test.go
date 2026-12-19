@@ -221,8 +221,8 @@ func TestRoleHomeParsesStatus(t *testing.T) {
 		t.Errorf("stamina = %d/%d", home.Stamina, home.StaminaMax)
 	case home.CityStamina != 100 || home.CityStaminaMax != 160:
 		t.Errorf("city = %d/%d", home.CityStamina, home.CityStaminaMax)
-	case home.DayValue != 100 || home.WeekCopiesRemain != 2:
-		t.Errorf("activity = %d week = %d", home.DayValue, home.WeekCopiesRemain)
+	case home.DayValue != 100 || home.WeekCopiesRemain != 2 || !home.WeekCopiesKnown:
+		t.Errorf("activity = %d week = %d known=%v", home.DayValue, home.WeekCopiesRemain, home.WeekCopiesKnown)
 	case home.Achievement != 120 || home.AchievementTotal != 300:
 		t.Errorf("achievements = %d/%d", home.Achievement, home.AchievementTotal)
 	case !home.FetchedAt.Equal(testTime):
@@ -265,7 +265,7 @@ func TestRoleHomeTreatsAbsentZeroCountersAsZero(t *testing.T) {
 		if err != nil {
 			t.Fatalf("absent zero counters rejected: %v", err)
 		}
-		if home.WorldLevel != 0 || home.Stamina != 0 || home.CityStamina != 0 || home.DayValue != 0 || home.WeekCopiesRemain != 0 {
+		if home.WorldLevel != 0 || home.Stamina != 0 || home.CityStamina != 0 || home.DayValue != 0 || home.WeekCopiesRemain != 0 || home.WeekCopiesKnown {
 			t.Fatalf("zero counters = %+v", home)
 		}
 		if home.Achievement != 0 || home.AchievementTotal != 300 {
@@ -289,6 +289,92 @@ func TestRoleHomeTreatsAbsentZeroCountersAsZero(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestRoleHomeDistinguishesPresentZeroWeekCopies(t *testing.T) {
+	payload := homePayload()
+	payload["weekcopiesremainCnt"] = 0
+	c := fakeClient(t, func(w http.ResponseWriter, r *http.Request) { reply(w, payload) })
+	home, err := c.RoleHome(context.Background(), testAccess())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !home.WeekCopiesKnown || home.WeekCopiesRemain != 0 {
+		t.Fatalf("present zero week copies = %d known=%v", home.WeekCopiesRemain, home.WeekCopiesKnown)
+	}
+	// A null value is treated like an omitted save-backed field, not a real zero.
+	payload["weekcopiesremainCnt"] = nil
+	c = fakeClient(t, func(w http.ResponseWriter, r *http.Request) { reply(w, payload) })
+	home, err = c.RoleHome(context.Background(), testAccess())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if home.WeekCopiesKnown || home.WeekCopiesRemain != 0 {
+		t.Fatalf("null week copies = %d known=%v", home.WeekCopiesRemain, home.WeekCopiesKnown)
+	}
+}
+
+func TestRoleHomeKeepsAreaProgressAboveTotal(t *testing.T) {
+	payload := homePayload()
+	payload["areaProgress"] = []any{
+		map[string]any{"id": "001", "name": "桥间地", "progress": 1618, "total": 1500},
+		map[string]any{"id": "002", "name": "未闻浦", "progress": 641, "total": 650},
+	}
+	c := fakeClient(t, func(w http.ResponseWriter, r *http.Request) { reply(w, payload) })
+	home, err := c.RoleHome(context.Background(), testAccess())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(home.Areas) != 2 || home.Areas[0].Progress != 1618 || home.Areas[0].Total != 1500 {
+		t.Fatalf("areas = %+v", home.Areas)
+	}
+}
+
+func TestRoleCharactersParsesSuit(t *testing.T) {
+	payload := []any{
+		map[string]any{
+			"id": "1004", "name": "安魂曲", "alev": 80, "slev": 2,
+			"likeabilitylev": 545, "awakenLev": 3,
+			"elementType": "CHARACTER_ELEMENT_TYPE_CHAOS", "quality": "ITEM_QUALITY_ORANGE",
+			"suit": map[string]any{
+				"id": "suit1", "suitActivateNum": 4,
+				"core": []any{map[string]any{
+					"id": "chaos_orange", "name": "卡带", "lev": 20,
+					"mainProperties": []any{map[string]any{"id": "critbase", "name": "暴击率", "value": "30%"}},
+					"properties":     []any{map[string]any{"id": "atkadd", "name": "攻击力", "value": "80"}},
+				}},
+				"pie": []any{map[string]any{
+					"id": "cell2_style1_1_orange", "name": "驱动块", "lev": 15,
+					"properties": []any{map[string]any{"id": "critbase", "name": "暴击率", "value": "2%"}},
+				}},
+			},
+		},
+		map[string]any{"id": "1019", "name": "无装备", "suit": map[string]any{"suitActivateNum": 0}},
+	}
+	c := fakeClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/apihub/awapi/yh/characters" || r.URL.Query().Get("roleId") != "123" {
+			t.Errorf("got %s %v", r.URL.Path, r.URL.Query())
+		}
+		reply(w, payload)
+	})
+	list, err := c.RoleCharacters(context.Background(), testAccess())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 2 {
+		t.Fatalf("characters = %d", len(list))
+	}
+	ch := list[0]
+	if ch.ID != "1004" || ch.Name != "安魂曲" || ch.Level != 80 || ch.Awaken != 3 ||
+		ch.Suit.ID != "suit1" || ch.Suit.ActivateNum != 4 || len(ch.Suit.Core) != 1 || len(ch.Suit.Pie) != 1 {
+		t.Fatalf("character = %+v", ch)
+	}
+	if ch.Suit.Core[0].MainProperties[0].ID != "critbase" || ch.Suit.Pie[0].Level != 15 {
+		t.Fatalf("suit items = %+v", ch.Suit)
+	}
+	if list[1].Suit.ID != "" || len(list[1].Suit.Core) != 0 || len(list[1].Suit.Pie) != 0 {
+		t.Fatalf("empty suit = %+v", list[1].Suit)
+	}
 }
 
 func TestRoleHomeAllowsOverflowButRejectsIdentity(t *testing.T) {

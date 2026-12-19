@@ -455,3 +455,34 @@ func TestCheckInAutoWaitsForTheLaunch(t *testing.T) {
 		t.Fatalf("a second launch must not resend the day, got %d writes", signs)
 	}
 }
+
+func TestCheckInPageExplainsCorrectedCityAndMissingWeek(t *testing.T) {
+	s := NewShell(settled(state.Ready))
+	defer s.Dispose()
+	tt := ui.NewTester(s.View, 1280, 720)
+	if clickFailed(tt, "每日签到") {
+		t.Fatal("check-in page unreachable")
+	}
+	loadCheckInPage(t, s, linkedCheckInPayload("preview-account"))
+	s.Dispatch(state.Event{Kind: state.CheckInStatusRequested})
+	s.Dispatch(state.Event{Kind: state.CheckInStatusLoaded, Token: s.Model.CheckIn.StatusToken, Check: state.CheckInPayload{
+		Role: state.CheckInRole{
+			RoleID: "100012345", Name: "合成测试角色", Server: "天空之城",
+			Level: 61, WorldLevel: 12,
+			Stamina: 187, StaminaMax: 240,
+			CityStamina: 700, CityStaminaMax: 700, CityStaminaAssumed: true,
+			DayValue: 100, WeekRemainMissing: true,
+			LoginDays: 128, CharCount: 24, Achievement: 512, AchievementTotal: 900,
+			FetchedAt: time.Date(2026, 11, 17, 15, 27, 0, 0, time.Local),
+		},
+	}})
+	tt.Frame()
+	for _, want := range []string{
+		"都市活力为周重置字段，服务端尚未回填，暂按上限显示。",
+		"周本剩余来自游戏存档，当前尚未同步；完全退出游戏后刷新。",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("status panel missing correction note %q", want)
+		}
+	}
+}

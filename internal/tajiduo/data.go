@@ -271,3 +271,213 @@ func (c *Client) Characters(ctx context.Context, a Access) (Catalog, error) {
 	}
 	return out, nil
 }
+
+// RoleCharacterProperty is one stat line on a character or a piece of 空幕
+// equipment returned by the characters endpoint.
+type RoleCharacterProperty struct {
+	ID, Name, Value string
+}
+
+// RoleCharacterSuitItem is one equipped core (卡带) or drive piece (驱动块).
+// Level is the item's enhancement level; lev//5 is the number of unlocked
+// substats in the game UI.
+type RoleCharacterSuitItem struct {
+	ID, Name                   string
+	Level                      int
+	MainProperties, Properties []RoleCharacterProperty
+}
+
+// RoleCharacterSuit is the equipped 空幕 set summary for one character.
+type RoleCharacterSuit struct {
+	ID          string
+	Core, Pie   []RoleCharacterSuitItem
+	ActivateNum int
+}
+
+// RoleCharacterDetail is the subset of /apihub/awapi/yh/characters needed to
+// score a character's equipped 空幕. Other fields in the response (skills,
+// fork, top-level properties) stay unparsed because the game-data page does
+// not display them.
+type RoleCharacterDetail struct {
+	ID, Name, ElementType, Quality string
+	Level, MixLevel, Likeability   int
+	Awaken                         int
+	Suit                           RoleCharacterSuit
+}
+
+func (c *Client) RoleCharacters(ctx context.Context, a Access) ([]RoleCharacterDetail, error) {
+	if e := c.checkRole(a); e != nil {
+		return nil, e
+	}
+	v, e := c.request(ctx, false, http.MethodGet, "/apihub/awapi/yh/characters", map[string]string{"roleId": a.RoleID}, a)
+	if e != nil {
+		return nil, e
+	}
+	list, ok := v.([]any)
+	if !ok {
+		return nil, ErrProtocolChanged
+	}
+	out := make([]RoleCharacterDetail, 0, len(list))
+	for _, raw := range list {
+		m, ok := object(raw)
+		if !ok {
+			return nil, ErrProtocolChanged
+		}
+		id, okID := text(m["id"])
+		name, okName := text(m["name"])
+		id, name = strings.TrimSpace(id), strings.TrimSpace(name)
+		if !okID || !okName || id == "" || name == "" {
+			return nil, ErrProtocolChanged
+		}
+		d := RoleCharacterDetail{ID: id, Name: name}
+		if s, ok := optionalText(m, "elementType"); ok {
+			d.ElementType = s
+		} else {
+			return nil, ErrProtocolChanged
+		}
+		if s, ok := optionalText(m, "quality"); ok {
+			d.Quality = s
+		} else {
+			return nil, ErrProtocolChanged
+		}
+		for _, pair := range []struct {
+			key   string
+			field *int
+		}{
+			{"alev", &d.Level},
+			{"slev", &d.MixLevel},
+			{"likeabilitylev", &d.Likeability},
+			{"awakenLev", &d.Awaken},
+		} {
+			n, ok := optionalZeroInt(m, pair.key)
+			if !ok || n < 0 || n > 10000000 {
+				return nil, ErrProtocolChanged
+			}
+			*pair.field = n
+		}
+		suit, ok := parseRoleSuit(m["suit"])
+		if !ok {
+			return nil, ErrProtocolChanged
+		}
+		d.Suit = suit
+		out = append(out, d)
+	}
+	return out, nil
+}
+
+func optionalText(m map[string]any, key string) (string, bool) {
+	raw, exists := m[key]
+	if !exists || raw == nil {
+		return "", true
+	}
+	s, ok := text(raw)
+	if !ok {
+		return "", false
+	}
+	return strings.TrimSpace(s), true
+}
+
+func parseRoleSuit(v any) (RoleCharacterSuit, bool) {
+	if v == nil {
+		return RoleCharacterSuit{}, true
+	}
+	m, ok := object(v)
+	if !ok {
+		return RoleCharacterSuit{}, false
+	}
+	var out RoleCharacterSuit
+	if id, ok := optionalText(m, "id"); ok {
+		out.ID = id
+	} else {
+		return RoleCharacterSuit{}, false
+	}
+	if n, ok := optionalZeroInt(m, "suitActivateNum"); ok && n >= 0 && n <= 100 {
+		out.ActivateNum = n
+	} else if !ok {
+		return RoleCharacterSuit{}, false
+	}
+	core, ok := parseRoleSuitItems(m["core"])
+	if !ok {
+		return RoleCharacterSuit{}, false
+	}
+	pie, ok := parseRoleSuitItems(m["pie"])
+	if !ok {
+		return RoleCharacterSuit{}, false
+	}
+	out.Core, out.Pie = core, pie
+	return out, true
+}
+
+func parseRoleSuitItems(v any) ([]RoleCharacterSuitItem, bool) {
+	if v == nil {
+		return nil, true
+	}
+	items, ok := v.([]any)
+	if !ok {
+		return nil, false
+	}
+	out := make([]RoleCharacterSuitItem, 0, len(items))
+	for _, raw := range items {
+		m, ok := object(raw)
+		if !ok {
+			return nil, false
+		}
+		id, okID := text(m["id"])
+		id = strings.TrimSpace(id)
+		if !okID || id == "" {
+			return nil, false
+		}
+		name, okName := optionalText(m, "name")
+		if !okName {
+			return nil, false
+		}
+		lev, okLev := optionalZeroInt(m, "lev")
+		if !okLev || lev < 0 || lev > 1000 {
+			return nil, false
+		}
+		main, okMain := parseRoleProperties(m["mainProperties"])
+		if !okMain {
+			return nil, false
+		}
+		props, okProps := parseRoleProperties(m["properties"])
+		if !okProps {
+			return nil, false
+		}
+		out = append(out, RoleCharacterSuitItem{
+			ID: id, Name: name, Level: lev, MainProperties: main, Properties: props,
+		})
+	}
+	return out, true
+}
+
+func parseRoleProperties(v any) ([]RoleCharacterProperty, bool) {
+	if v == nil {
+		return nil, true
+	}
+	items, ok := v.([]any)
+	if !ok {
+		return nil, false
+	}
+	out := make([]RoleCharacterProperty, 0, len(items))
+	for _, raw := range items {
+		m, ok := object(raw)
+		if !ok {
+			return nil, false
+		}
+		id, okID := text(m["id"])
+		id = strings.TrimSpace(id)
+		if !okID || id == "" {
+			return nil, false
+		}
+		name, okName := optionalText(m, "name")
+		if !okName {
+			return nil, false
+		}
+		value, okValue := optionalText(m, "value")
+		if !okValue {
+			return nil, false
+		}
+		out = append(out, RoleCharacterProperty{ID: id, Name: name, Value: value})
+	}
+	return out, true
+}

@@ -86,6 +86,25 @@ type CheckInArea struct {
 	Progress, Total int
 }
 
+// CheckInCurtainProperty is one displayed stat on a piece of 空幕 equipment,
+// with the workshop weight used to score it.
+type CheckInCurtainProperty struct {
+	ID, Name, Value string
+	Weight          float64
+	Highlight       bool
+}
+
+// CheckInCurtainItem is one equipped core or drive piece with its score and
+// displayed stats, used by the character detail dialog.
+type CheckInCurtainItem struct {
+	ID, Name                   string
+	Level, Area                int
+	Score, Max                 float64
+	Grade                      string
+	Core                       bool
+	MainProperties, Properties []CheckInCurtainProperty
+}
+
 // CheckInCharacter is the summary the role-home endpoint reports for one
 // owned character. The raw quality and element codes stay as the server sent
 // them; the page translates them for display.
@@ -93,6 +112,16 @@ type CheckInCharacter struct {
 	ID, Name, ElementType, Quality string
 	Level, MixLevel, Likeability   int
 	Awaken                         int
+	// Curtain fields are filled from the characters endpoint and the public
+	// workshop weights. CurtainEquipped says the server returned at least one
+	// equipped core or drive piece; CurtainScored says the score was computed.
+	CurtainEquipped bool
+	CurtainScored   bool
+	CurtainScore    float64
+	CurtainGrade    string
+	CurtainCore     float64
+	CurtainPie      float64
+	CurtainItems    []CheckInCurtainItem
 }
 
 // CheckInCollection is one ownership summary (real estate or vehicles).
@@ -109,6 +138,9 @@ type CheckInDetails struct {
 	Characters []CheckInCharacter
 	RealEstate CheckInCollection
 	Vehicle    CheckInCollection
+	// CurtainReady reports whether both the characters endpoint and the
+	// workshop weight table were available for 空幕 scoring.
+	CurtainReady bool
 }
 
 // CheckInAvatar is the role's current in-game portrait, fetched from the
@@ -123,11 +155,17 @@ type CheckInAvatar struct {
 // CheckInRole is the role summary the status panel shows. Values come from
 // the server; a zero cap means the server did not report that figure.
 type CheckInRole struct {
-	RoleID, Name, Server          string
-	Level, WorldLevel             int
-	Stamina, StaminaMax           int
-	CityStamina, CityStaminaMax   int
-	DayValue, WeekRemain          int
+	RoleID, Name, Server        string
+	Level, WorldLevel           int
+	Stamina, StaminaMax         int
+	CityStamina, CityStaminaMax int
+	// CityStaminaAssumed is true when the weekly-reset lazy field was shown
+	// at its cap because the server had not backfilled it yet.
+	CityStaminaAssumed   bool
+	DayValue, WeekRemain int
+	// WeekRemainMissing is true when the save-backed weekcopiesremainCnt
+	// field was absent from the response; WeekRemain is then not a real zero.
+	WeekRemainMissing             bool
 	LoginDays, CharCount          int
 	Achievement, AchievementTotal int
 	FetchedAt                     time.Time
@@ -190,6 +228,9 @@ type CheckInState struct {
 	Role          CheckInRole
 	// StatusToken fences the status read.
 	StatusToken uint64
+	// CurtainDetailRoleID opens the 空幕 detail dialog for one character on the
+	// game-data page. Empty means closed.
+	CurtainDetailRoleID string
 }
 
 // CheckInPayload carries the facts a shell response reports. It is a plain
@@ -466,6 +507,19 @@ func ReduceCheckIn(m Model, e Event) (Model, []Effect, bool) {
 		c.StatusPhase = CheckStatusReady
 		c.StatusFailure = CheckInFailureNone
 		c.Role = e.Check.Role
+		if c.CurtainDetailRoleID != "" && !hasCheckInCharacter(c.Role, c.CurtainDetailRoleID) {
+			c.CurtainDetailRoleID = ""
+		}
+		return m, nil, true
+	case CurtainDetailOpen:
+		if m.Page != GameData || m.Overlay != NoOverlay || !c.Linked || c.NeedsRelink ||
+			e.CurtainRoleID == "" || !hasCheckInCharacter(c.Role, e.CurtainRoleID) {
+			return m, nil, true
+		}
+		c.CurtainDetailRoleID = e.CurtainRoleID
+		return m, nil, true
+	case CurtainDetailClose:
+		c.CurtainDetailRoleID = ""
 		return m, nil, true
 	case CheckInStatusFailed:
 		if e.Token == 0 || e.Token != c.StatusToken {
@@ -512,6 +566,7 @@ func loadCheckIn(m Model, e Event) Model {
 		c.StatusPhase = CheckStatusIdle
 		c.StatusFailure = CheckInFailureNone
 		c.Role = CheckInRole{}
+		c.CurtainDetailRoleID = ""
 	}
 	c.Loading = false
 	c.Loaded = true
@@ -574,6 +629,7 @@ func loadCheckIn(m Model, e Event) Model {
 		}
 		c.StatusPhase = CheckStatusIdle
 		c.Role = CheckInRole{}
+		c.CurtainDetailRoleID = ""
 	}
 	return m
 }
@@ -581,4 +637,16 @@ func loadCheckIn(m Model, e Event) Model {
 // canSign reports whether a write for k may start now.
 func canSign(c CheckInState, k CheckInKind) bool {
 	return c.Linked && !c.NeedsRelink && !c.Busy[k] && c.Phase[k] != CheckInUnknown
+}
+
+func hasCheckInCharacter(role CheckInRole, id string) bool {
+	if id == "" || role.Details == nil {
+		return false
+	}
+	for _, ch := range role.Details.Characters {
+		if ch.ID == id {
+			return true
+		}
+	}
+	return false
 }

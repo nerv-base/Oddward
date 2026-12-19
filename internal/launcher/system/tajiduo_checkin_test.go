@@ -52,6 +52,13 @@ type checkInWorld struct {
 	store     *accounts.Store
 	accountID string
 	dir       string
+
+	server      *httptest.Server
+	now         time.Time
+	home        map[string]any
+	characters  []any
+	weightsBody []byte
+	failWeights bool
 }
 
 func writeCode(w http.ResponseWriter, code int, msg string, data any) {
@@ -151,23 +158,47 @@ func newCheckInWorld(t *testing.T, linked bool) *checkInWorld {
 			world.mu.Unlock()
 			reply(w, map[string]any{"exp": 10, "goldCoin": 5})
 		case "/apihub/awapi/yh/roleHome":
-			reply(w, map[string]any{
-				"userid": "9_42", "roleid": "123", "rolename": "合成测试角色",
-				"serverid": "1001", "servername": "天空之城", "lev": 61, "worldlevel": 12,
-				"tycoonLevel":  7,
-				"staminaValue": 187, "staminaMaxValue": 240,
-				"citystaminaValue": 92, "citystaminaMaxValue": 120,
-				"dayvalue": 100, "weekcopiesremainCnt": 2,
-				"roleloginDays": 128, "charidCnt": 24,
-				"achieveProgress": map[string]any{"achievementCnt": 512, "total": 900},
-				"areaProgress":    []any{map[string]any{"id": "area-1", "name": "新港", "progress": 12, "total": 30}},
-				"characters": []any{map[string]any{
-					"id": "1019", "name": "合成角色", "alev": 40, "slev": 3, "likeabilitylev": 7,
-					"awakenLev": 2, "elementType": "CHARACTER_ELEMENT_TYPE_PSYCHE", "quality": "ITEM_QUALITY_ORANGE",
-				}},
-				"realestate": map[string]any{"ownCnt": 3, "showId": "house-1", "showName": "小屋", "total": 9},
-				"vehicle":    map[string]any{"ownCnt": 2, "showId": "car-1", "showName": "载具", "total": 5},
-			})
+			world.mu.Lock()
+			body := world.home
+			world.mu.Unlock()
+			if body == nil {
+				body = map[string]any{
+					"userid": "9_42", "roleid": "123", "rolename": "合成测试角色",
+					"serverid": "1001", "servername": "天空之城", "lev": 61, "worldlevel": 12,
+					"tycoonLevel":  7,
+					"staminaValue": 187, "staminaMaxValue": 240,
+					"citystaminaValue": 92, "citystaminaMaxValue": 120,
+					"dayvalue": 100, "weekcopiesremainCnt": 2,
+					"roleloginDays": 128, "charidCnt": 24,
+					"achieveProgress": map[string]any{"achievementCnt": 512, "total": 900},
+					"areaProgress":    []any{map[string]any{"id": "area-1", "name": "新港", "progress": 12, "total": 30}},
+					"characters": []any{map[string]any{
+						"id": "1019", "name": "合成角色", "alev": 40, "slev": 3, "likeabilitylev": 7,
+						"awakenLev": 2, "elementType": "CHARACTER_ELEMENT_TYPE_PSYCHE", "quality": "ITEM_QUALITY_ORANGE",
+					}},
+					"realestate": map[string]any{"ownCnt": 3, "showId": "house-1", "showName": "小屋", "total": 9},
+					"vehicle":    map[string]any{"ownCnt": 2, "showId": "car-1", "showName": "载具", "total": 5},
+				}
+			}
+			reply(w, body)
+		case "/apihub/awapi/yh/characters":
+			world.mu.Lock()
+			chars := world.characters
+			world.mu.Unlock()
+			if chars == nil {
+				chars = []any{}
+			}
+			reply(w, chars)
+		case "/weights":
+			world.mu.Lock()
+			fail, body := world.failWeights, world.weightsBody
+			world.mu.Unlock()
+			if fail || len(body) == 0 {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(body)
 		default:
 			t.Errorf("unexpected synthetic endpoint %s", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -206,7 +237,17 @@ func newCheckInWorld(t *testing.T, linked bool) *checkInWorld {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, err := tajiduo.NewClient(tajiduo.Config{HTTPClient: server.Client(), BaseURL: server.URL, LaohuBaseURL: server.URL})
+	client, err := tajiduo.NewClient(tajiduo.Config{
+		HTTPClient: server.Client(), BaseURL: server.URL, LaohuBaseURL: server.URL,
+		Now: func() time.Time {
+			world.mu.Lock()
+			defer world.mu.Unlock()
+			if world.now.IsZero() {
+				return time.Now()
+			}
+			return world.now
+		},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,6 +258,7 @@ func newCheckInWorld(t *testing.T, linked bool) *checkInWorld {
 	world.backend = NewTajiduoBackend(db, store, client, archives, records)
 	t.Cleanup(world.backend.Close)
 	world.db, world.store, world.accountID, world.dir = db, store, account.ID, dir
+	world.server = server
 	return world
 }
 

@@ -182,6 +182,9 @@ func (s *Shell) checkInCitizenPass(data checkInPageData) {
 			}
 			ui.Text("数值来自塔吉多；本性像素在首页显示恢复倒计时，备用体力与溢出数据未提供。").
 				Style(style.FontSize(11.5), style.TextColor(muted), style.LineHeight(1.5))
+			for _, note := range roleDataNotes(data.Role) {
+				ui.Text(note).Style(style.FontSize(11.5), style.TextColor(muted), style.LineHeight(1.5))
+			}
 		})
 	})
 }
@@ -557,7 +560,23 @@ func (s *Shell) checkInStatusCard(data checkInPageData) {
 		}
 		ui.Text(secondary).Style(style.FontSize(checkinTextBody), style.TextColor(paper.Alpha(.84)), style.SingleLine(true), style.Shrink(1)).Tooltip(secondary)
 		ui.Text("数值来自塔吉多；本性像素在首页显示恢复倒计时，备用体力与溢出数据未提供。").Style(style.FontSize(checkinTextCaption), style.TextColor(muted), style.LineHeight(1.5))
+		for _, note := range roleDataNotes(role) {
+			ui.Text(note).Style(style.FontSize(checkinTextCaption), style.TextColor(muted), style.LineHeight(1.5))
+		}
 	})
+}
+
+// roleDataNotes explains the two role-home fields whose raw values need
+// correction or may be absent until the game save syncs.
+func roleDataNotes(role state.CheckInRole) []string {
+	var notes []string
+	if role.CityStaminaAssumed {
+		notes = append(notes, "都市活力为周重置字段，服务端尚未回填，暂按上限显示。")
+	}
+	if role.WeekRemainMissing {
+		notes = append(notes, "周本剩余来自游戏存档，当前尚未同步；完全退出游戏后刷新。")
+	}
+	return notes
 }
 
 // roleResourceGrid renders 4 open hairline-divided telemetry columns on one plane
@@ -607,6 +626,11 @@ func (s *Shell) roleResourceGrid(role state.CheckInRole, toneText style.Color) {
 	}
 
 	weekCells := min(max(role.WeekRemain, 0), 3)
+	weekValue := fmt.Sprintf("%d", role.WeekRemain)
+	if role.WeekRemainMissing {
+		weekCells = 0
+		weekValue = "—"
+	}
 	ui.Row().Style(style.Width(style.Fill), style.Gap(18), style.Align(style.Stretch)).Children(func() {
 		barMetric("本性像素", s.StaminaIcon, "\uE9D8", role.Stamina, role.StaminaMax, toneText)
 		verticalHairline()
@@ -614,7 +638,7 @@ func (s *Shell) roleResourceGrid(role state.CheckInRole, toneText style.Color) {
 		verticalHairline()
 		barMetric("今日活跃度", nil, "\uE787", role.DayValue, 100, wishPityGreen)
 		verticalHairline()
-		segMetric("周本剩余", "\uE895", fmt.Sprintf("%d", role.WeekRemain), "/ 3次", weekCells, 3, style.Hex("#F5C451"))
+		segMetric("周本剩余", "\uE895", weekValue, "/ 3次", weekCells, 3, style.Hex("#F5C451"))
 	})
 }
 
@@ -665,6 +689,11 @@ func (s *Shell) roleResourceGrid2x2(role state.CheckInRole, toneText style.Color
 	}
 
 	weekCells := min(max(role.WeekRemain, 0), 3)
+	weekValue := fmt.Sprintf("%d", role.WeekRemain)
+	if role.WeekRemainMissing {
+		weekCells = 0
+		weekValue = "—"
+	}
 	ui.Column().Style(style.Width(style.Fill), style.Gap(14)).Children(func() {
 		ui.Row().Style(style.Width(style.Fill), style.Gap(18), style.Align(style.Stretch)).Children(func() {
 			barCell("本性像素", s.StaminaIcon, "\uE9D8", role.Stamina, role.StaminaMax, toneText)
@@ -675,7 +704,7 @@ func (s *Shell) roleResourceGrid2x2(role state.CheckInRole, toneText style.Color
 		ui.Row().Style(style.Width(style.Fill), style.Gap(18), style.Align(style.Stretch)).Children(func() {
 			barCell("今日活跃度", nil, "\uE787", role.DayValue, 100, wishPityGreen)
 			verticalHairline()
-			segCell("周本剩余", "\uE895", fmt.Sprintf("%d", role.WeekRemain), "/ 3次", weekCells, 3, style.Hex("#F5C451"))
+			segCell("周本剩余", "\uE895", weekValue, "/ 3次", weekCells, 3, style.Hex("#F5C451"))
 		})
 	})
 }

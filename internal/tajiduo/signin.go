@@ -60,11 +60,15 @@ type RoleHome struct {
 	Stamina, StaminaMax            int
 	CityStamina, CityStaminaMax    int
 	DayValue, WeekCopiesRemain     int
-	Achievement, AchievementTotal  int
-	FetchedAt                      time.Time
-	Areas                          []RoleArea
-	Characters                     []RoleCharacter
-	RealEstate, Vehicle            RoleCollection
+	// WeekCopiesKnown is false when the save-backed weekcopiesremainCnt field
+	// is absent (or null). Absence means the game save has not synced yet; it
+	// must not be displayed as a real zero.
+	WeekCopiesKnown               bool
+	Achievement, AchievementTotal int
+	FetchedAt                     time.Time
+	Areas                         []RoleArea
+	Characters                    []RoleCharacter
+	RealEstate, Vehicle           RoleCollection
 }
 
 func (c *Client) GameSignState(ctx context.Context, a Access) (GameSignState, error) {
@@ -223,7 +227,12 @@ func (c *Client) RoleHome(ctx context.Context, a Access) (RoleHome, error) {
 	city, okCity := optionalZeroInt(m, "citystaminaValue")
 	cityMax, okCityMax := integer(m["citystaminaMaxValue"])
 	dayValue, okDay := optionalZeroInt(m, "dayvalue")
-	week, okWeek := optionalZeroInt(m, "weekcopiesremainCnt")
+	week, okWeek := 0, true
+	weekKnown := false
+	if rawWeek, exists := m["weekcopiesremainCnt"]; exists && rawWeek != nil {
+		week, okWeek = integer(rawWeek)
+		weekKnown = true
+	}
 	if !okLevel || !okWorld || !okStamina || !okStaminaMax || !okCity || !okCityMax || !okDay || !okWeek {
 		return RoleHome{}, ErrProtocolChanged
 	}
@@ -244,7 +253,7 @@ func (c *Client) RoleHome(ctx context.Context, a Access) (RoleHome, error) {
 		Level: level, WorldLevel: world,
 		Stamina: stamina, StaminaMax: staminaMax,
 		CityStamina: city, CityStaminaMax: cityMax,
-		DayValue: dayValue, WeekCopiesRemain: week,
+		DayValue: dayValue, WeekCopiesRemain: week, WeekCopiesKnown: weekKnown,
 		FetchedAt: c.now().UTC(),
 	}
 	// Everything below is decoration: absent values stay zero and the UI omits
@@ -299,8 +308,11 @@ func roleAreas(v any) []RoleArea {
 		progress, okProgress := optionalZeroInt(m, "progress")
 		total, okTotal := integer(m["total"])
 		name = strings.TrimSpace(name)
+		// progress can exceed total when the server reports bonus exploration
+		// credit (for example 1618/1500); keep the server's numbers and let
+		// the view clamp the drawn ratio.
 		if !okID || !okName || !okProgress || !okTotal || id == "" ||
-			name == "" || progress < 0 || total <= 0 || progress > total {
+			name == "" || progress < 0 || total <= 0 {
 			continue
 		}
 		out = append(out, RoleArea{ID: id, Name: name, Progress: progress, Total: total})

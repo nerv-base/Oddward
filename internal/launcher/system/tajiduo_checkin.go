@@ -473,21 +473,31 @@ func (b *TajiduoBackend) RoleStatus(ctx context.Context) (state.CheckInRole, err
 			avatar.PNG = png
 		}
 	}
-	if err := b.current(ctx, id); err != nil {
-		return state.CheckInRole{}, checkInFailure(err)
-	}
-	return state.CheckInRole{
+	role := state.CheckInRole{
 		RoleID: home.RoleID, Name: home.RoleName, Server: home.ServerName,
 		Level: home.Level, WorldLevel: home.WorldLevel,
 		Stamina: home.Stamina, StaminaMax: home.StaminaMax,
 		CityStamina: home.CityStamina, CityStaminaMax: home.CityStaminaMax,
 		DayValue: home.DayValue, WeekRemain: home.WeekCopiesRemain,
-		LoginDays: home.LoginDays, CharCount: home.CharCount,
+		WeekRemainMissing: !home.WeekCopiesKnown,
+		LoginDays:         home.LoginDays, CharCount: home.CharCount,
 		Achievement: home.Achievement, AchievementTotal: home.AchievementTotal,
 		FetchedAt: home.FetchedAt,
 		Avatar:    avatar,
 		Details:   checkInDetails(home),
-	}, nil
+	}
+	history := b.loadRoleHistory(ctx, id, home.RoleID)
+	role = state.CorrectRoleStatus(role, history, home.FetchedAt)
+	b.enrichCurtainScores(ctx, link, &role)
+	if err := b.current(ctx, id); err != nil {
+		return state.CheckInRole{}, checkInFailure(err)
+	}
+	b.saveRoleHistory(ctx, id, home.RoleID, state.RoleHistorySample{
+		FetchedAt:   role.FetchedAt,
+		CityStamina: role.CityStamina, CityStaminaMax: role.CityStaminaMax,
+		DayValue: role.DayValue, Assumed: role.CityStaminaAssumed,
+	})
+	return role, nil
 }
 
 // checkInDetails copies the optional decorations the role-home response
