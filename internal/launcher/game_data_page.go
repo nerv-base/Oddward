@@ -38,6 +38,10 @@ type gameDataPageData struct {
 }
 
 func (s *Shell) gameDataPage(data gameDataPageData) {
+	if ch, idx, all, ok := curtainDetailLookup(s.Model); ok {
+		s.gameDataCharacterDetailPage(ch, idx, all)
+		return
+	}
 	c := ui.Current()
 	toneText := s.toneText()
 	surface := canvas("gamedata-surface")
@@ -324,6 +328,45 @@ func gameDataQualityColor(code string, fallback style.Color) style.Color {
 	return fallback
 }
 
+// characterPortrait renders a character's cached official square portrait
+// framed by a quality-tinted rim, falling back to a clean initial monogram when
+// the image is unavailable.
+func (s *Shell) characterPortrait(ch state.CheckInCharacter, img *ui.Bitmap, size, radius float32, key string) {
+	c := ui.Current()
+	prefs := c.Preferences()
+	opaque := prefs.HighContrast || prefs.ReduceTransparency
+	qColor := gameDataQualityColor(ch.Quality, s.toneText())
+	bg := qColor.Alpha(.12)
+	border := qColor.Alpha(.58)
+	if opaque {
+		bg = s.theme.Surface
+		border = qColor
+	}
+	if img != nil {
+		ui.Box().Style(
+			style.Width(size), style.Height(size), style.NoShrink(true),
+			style.Radius(radius), style.Overflow(style.Clip),
+			style.Background(bg), style.BorderWidth(1.5), style.BorderColor(border),
+		).Children(func() {
+			ui.Image(img).Fit(ui.Contain).Key(key).Style(style.Width(style.Fill), style.Height(style.Fill)).Label(ch.Name)
+		})
+		return
+	}
+	initial := "?"
+	if r, _ := utf8.DecodeRuneInString(ch.Name); r != utf8.RuneError && ch.Name != "" {
+		initial = string(r)
+	}
+	fontSize := max(size*0.39, 14)
+	ui.Box().Key(key).Role(ui.RoleImage).Label(ch.Name+"，头像不可用").Style(
+		style.Width(size), style.Height(size), style.NoShrink(true),
+		style.Radius(radius), style.Overflow(style.Clip),
+		style.Background(bg), style.BorderWidth(1.5), style.BorderColor(border),
+		style.Justify(style.Center), style.Align(style.Center),
+	).Children(func() {
+		ui.Text(initial).Style(style.FontSize(fontSize), style.FontWeight(700), style.TextColor(qColor.Mix(pureWhite, .28)), style.SingleLine(true)).PassThrough(true)
+	})
+}
+
 // gameDataCharacterEntry renders one borderless roster entry with the
 // character's cached official square portrait (framed by a subtle quality rim)
 // and falls back to a clean initial monogram when the image is unavailable.
@@ -337,43 +380,30 @@ func (s *Shell) gameDataCharacterEntry(ch state.CheckInCharacter, idx int, toneT
 		img = lookup(ch.ID)
 	}
 	iconKey := fmt.Sprintf("gamedata-char-icon-%d-%s", idx, ch.ID)
-	bg := qColor.Alpha(.12)
-	border := qColor.Alpha(.58)
-	if opaque {
-		bg = s.theme.Surface
-		border = qColor
-	}
-	entry := ui.Row().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Padding(3, 2), style.Align(style.Center), style.Gap(11), style.Radius(10))
-	clickable := curtainReady && onDetail != nil
+	entry := ui.Row().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Padding(5, 6), style.Align(style.Center), style.Gap(11), style.Radius(10))
+	clickable := (curtainReady || len(ch.Properties) > 0 || ch.Fork.ID != "" || ch.Fork.Name != "") && onDetail != nil
 	if clickable {
-		entry.Style(style.Cursor(style.CursorPointer)).Role(ui.RoleButton).
+		hoverFill := style.RGBA(255, 255, 255, .055)
+		pressFill := style.RGBA(255, 255, 255, .09)
+		if opaque {
+			hoverFill = s.theme.SurfaceHover
+			pressFill = s.theme.SurfaceHover
+		}
+		entry.Style(
+			style.Cursor(style.CursorPointer),
+			style.Hover(style.Background(hoverFill)),
+			style.FocusVisible(style.Of(style.Background(hoverFill), style.BorderWidth(1), style.BorderColor(toneText.Alpha(.65)))),
+			style.Pressed(style.Background(pressFill)),
+		).Role(ui.RoleButton).
 			Label("查看 " + ch.Name + " 的空幕详情").OnClick(func() { onDetail(ch.ID) })
+		if tr := s.colorTransition(); tr != (style.Attr{}) {
+			entry.Style(tr)
+		}
 	} else {
 		entry.Label("角色 " + ch.Name)
 	}
 	entry.Children(func() {
-		if img != nil {
-			ui.Box().Style(
-				style.Width(gameDataAvatarSize), style.Height(gameDataAvatarSize), style.NoShrink(true),
-				style.Radius(gameDataAvatarRadius), style.Overflow(style.Clip),
-				style.Background(bg), style.BorderWidth(1.5), style.BorderColor(border),
-			).Children(func() {
-				ui.Image(img).Fit(ui.Contain).Key(iconKey).Style(style.Width(style.Fill), style.Height(style.Fill)).Label(ch.Name)
-			})
-		} else {
-			initial := "?"
-			if r, _ := utf8.DecodeRuneInString(ch.Name); r != utf8.RuneError && ch.Name != "" {
-				initial = string(r)
-			}
-			ui.Box().Key(iconKey).Role(ui.RoleImage).Label(ch.Name+"，头像不可用").Style(
-				style.Width(gameDataAvatarSize), style.Height(gameDataAvatarSize), style.NoShrink(true),
-				style.Radius(gameDataAvatarRadius), style.Overflow(style.Clip),
-				style.Background(bg), style.BorderWidth(1.5), style.BorderColor(border),
-				style.Justify(style.Center), style.Align(style.Center),
-			).Children(func() {
-				ui.Text(initial).Style(style.FontSize(15), style.FontWeight(700), style.TextColor(qColor.Mix(pureWhite, .28)), style.SingleLine(true)).PassThrough(true)
-			})
-		}
+		s.characterPortrait(ch, img, gameDataAvatarSize, gameDataAvatarRadius, iconKey)
 		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(4)).Children(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(7)).Children(func() {
 				ui.Text(ch.Name).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(paper), style.SingleLine(true), style.Shrink(1))

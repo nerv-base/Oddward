@@ -294,14 +294,23 @@ type RoleCharacterSuit struct {
 	ActivateNum int
 }
 
-// RoleCharacterDetail is the subset of /apihub/awapi/yh/characters needed to
-// score a character's equipped 空幕. Other fields in the response (skills,
-// fork, top-level properties) stay unparsed because the game-data page does
-// not display them.
+// RoleCharacterFork is the equipped arc (弧盘) reported by the characters
+// endpoint. Missing optional fields stay zero; an empty ID means unequipped.
+type RoleCharacterFork struct {
+	ID, Name, Quality string
+	Level, MixLevel   int
+	Properties        []RoleCharacterProperty
+}
+
+// RoleCharacterDetail is the parsed per-character payload from
+// /apihub/awapi/yh/characters: top-level combat stats, equipped arc (弧盘),
+// and equipped 空幕 (core + drive pieces). Skills remain unparsed.
 type RoleCharacterDetail struct {
 	ID, Name, ElementType, Quality string
 	Level, MixLevel, Likeability   int
 	Awaken                         int
+	Properties                     []RoleCharacterProperty
+	Fork                           RoleCharacterFork
 	Suit                           RoleCharacterSuit
 }
 
@@ -355,6 +364,16 @@ func (c *Client) RoleCharacters(ctx context.Context, a Access) ([]RoleCharacterD
 			}
 			*pair.field = n
 		}
+		props, ok := parseRoleProperties(m["properties"])
+		if !ok {
+			return nil, ErrProtocolChanged
+		}
+		d.Properties = props
+		fork, ok := parseRoleFork(m["fork"])
+		if !ok {
+			return nil, ErrProtocolChanged
+		}
+		d.Fork = fork
 		suit, ok := parseRoleSuit(m["suit"])
 		if !ok {
 			return nil, ErrProtocolChanged
@@ -375,6 +394,64 @@ func optionalText(m map[string]any, key string) (string, bool) {
 		return "", false
 	}
 	return strings.TrimSpace(s), true
+}
+
+func optionalValueText(m map[string]any, key string) (string, bool) {
+	raw, exists := m[key]
+	if !exists || raw == nil {
+		return "", true
+	}
+	if s, ok := text(raw); ok {
+		return strings.TrimSpace(s), true
+	}
+	if num, ok := raw.(interface{ String() string }); ok {
+		return strings.TrimSpace(num.String()), true
+	}
+	return "", false
+}
+
+func parseRoleFork(v any) (RoleCharacterFork, bool) {
+	if v == nil {
+		return RoleCharacterFork{}, true
+	}
+	m, ok := object(v)
+	if !ok {
+		return RoleCharacterFork{}, false
+	}
+	id, okID := optionalText(m, "id")
+	if !okID {
+		return RoleCharacterFork{}, false
+	}
+	if id == "" {
+		return RoleCharacterFork{}, true
+	}
+	name, okName := optionalText(m, "name")
+	if !okName {
+		return RoleCharacterFork{}, false
+	}
+	quality, okQuality := optionalText(m, "quality")
+	if !okQuality {
+		return RoleCharacterFork{}, false
+	}
+	out := RoleCharacterFork{ID: id, Name: name, Quality: quality}
+	for _, key := range []string{"lev", "alev", "level"} {
+		if n, ok := integer(m[key]); ok && n > 0 && n <= 10000 {
+			out.Level = n
+			break
+		}
+	}
+	for _, key := range []string{"slev", "mixLev", "mixLevel", "star"} {
+		if n, ok := integer(m[key]); ok && n > 0 && n <= 100 {
+			out.MixLevel = n
+			break
+		}
+	}
+	if props, ok := parseRoleProperties(m["properties"]); ok && len(props) > 0 {
+		out.Properties = props
+	} else if props, ok := parseRoleProperties(m["mainProperties"]); ok && len(props) > 0 {
+		out.Properties = props
+	}
+	return out, true
 }
 
 func parseRoleSuit(v any) (RoleCharacterSuit, bool) {
@@ -473,7 +550,7 @@ func parseRoleProperties(v any) ([]RoleCharacterProperty, bool) {
 		if !okName {
 			return nil, false
 		}
-		value, okValue := optionalText(m, "value")
+		value, okValue := optionalValueText(m, "value")
 		if !okValue {
 			return nil, false
 		}

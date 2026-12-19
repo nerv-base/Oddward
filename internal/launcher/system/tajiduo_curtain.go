@@ -129,29 +129,39 @@ func (b *TajiduoBackend) enrichCurtainScores(ctx context.Context, link *tajiduoL
 	if !enabled {
 		return
 	}
-	weights, ok := b.loadCurtainWeights(ctx)
-	if !ok {
-		return
-	}
 	chars, err := tajiduo.DoRead(ctx, link.session, b.client.RoleCharacters)
-	if err != nil {
-		return
-	}
-	if len(chars) == 0 {
+	if err != nil || len(chars) == 0 {
 		return
 	}
 	byID := make(map[string]tajiduo.RoleCharacterDetail, len(chars))
 	for _, ch := range chars {
 		byID[ch.ID] = ch
 	}
-	role.Details.CurtainReady = true
+	weights, weightsOK := b.loadCurtainWeights(ctx)
+	if weightsOK {
+		role.Details.CurtainReady = true
+	}
 	for i := range role.Details.Characters {
 		c := &role.Details.Characters[i]
 		detail, exists := byID[c.ID]
-		if !exists || len(detail.Suit.Core)+len(detail.Suit.Pie) == 0 {
+		if !exists {
+			continue
+		}
+		c.Properties = toCheckInCharacterProperties(detail.Properties)
+		if detail.Fork.ID != "" || detail.Fork.Name != "" {
+			c.Fork = state.CheckInCharacterFork{
+				ID: detail.Fork.ID, Name: detail.Fork.Name, Quality: detail.Fork.Quality,
+				Level: detail.Fork.Level, MixLevel: detail.Fork.MixLevel,
+				Properties: toCheckInCharacterProperties(detail.Fork.Properties),
+			}
+		}
+		if len(detail.Suit.Core)+len(detail.Suit.Pie) == 0 {
 			continue
 		}
 		c.CurtainEquipped = true
+		if !weightsOK {
+			continue
+		}
 		w, exists := weights[c.ID]
 		if !exists {
 			continue
@@ -167,6 +177,17 @@ func (b *TajiduoBackend) enrichCurtainScores(ctx context.Context, link *tajiduoL
 		c.CurtainPie = math.Round(score.PieScore*10) / 10
 		c.CurtainItems = toCheckInCurtainItems(score.Items)
 	}
+}
+
+func toCheckInCharacterProperties(props []tajiduo.RoleCharacterProperty) []state.CheckInCharacterProperty {
+	if len(props) == 0 {
+		return nil
+	}
+	out := make([]state.CheckInCharacterProperty, 0, len(props))
+	for _, p := range props {
+		out = append(out, state.CheckInCharacterProperty{ID: p.ID, Name: p.Name, Value: p.Value})
+	}
+	return out
 }
 
 func toCheckInCurtainItems(items []curtain.ItemScore) []state.CheckInCurtainItem {

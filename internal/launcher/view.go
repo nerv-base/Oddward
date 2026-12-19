@@ -194,6 +194,7 @@ const (
 	wishMonospace                      = "Consolas"
 	wishIconCacheSize                  = 128
 	wishIconDecodeEdge                 = 96
+	wishDetailDecodeEdge               = 512
 	wishTextFootnote           float32 = 11
 	wishTextIndex              float32 = 11
 	wishTextCaption            float32 = 12
@@ -299,8 +300,10 @@ const (
 	playTimeDialogWidth       float32 = 960
 	playTimeDialogHeight      float32 = 638
 	playTimeDialogRadius      float32 = 24
-	curtainDetailDialogWidth  float32 = 820
-	curtainDetailDialogHeight float32 = 620
+	charDetailLeftWidth       float32 = 396
+	charDetailBannerHeight    float32 = 224
+	charDetailForkArtSize     float32 = 44
+	charDetailPieceArtSize    float32 = 36
 	playTimeBarPlotHeight     float32 = 86
 	playTimeHeatmapGridHeight float32 = 105
 	monoFont                          = "Bahnschrift"

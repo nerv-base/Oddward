@@ -83,13 +83,29 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 }
 
 func TestKeyFor(t *testing.T) {
-	for _, id := range []string{"0", "1003", "0123456789", "fork_a", "fork_a_b0"} {
-		k, err := KeyFor(id)
-		if err != nil || k.ID != id {
-			t.Fatalf("%q: %+v %v", id, k, err)
+	for _, tc := range []struct {
+		raw, kind, id string
+	}{
+		{"0", "avatar", "0"},
+		{"1003", "avatar", "1003"},
+		{"0123456789", "avatar", "0123456789"},
+		{"fork_a", "fork", "fork_a"},
+		{"fork_a_b0", "fork", "fork_a_b0"},
+		{DriveKey("cosmos_orange"), "drive", "cosmos_orange"},
+		{DriveKey("cell3_style3_1_orange"), "drive", "cell3_style3_1_orange"},
+		{DetailKey("1004"), "detail", "1004"},
+	} {
+		k, err := KeyFor(tc.raw)
+		if err != nil || k.Kind != tc.kind || k.ID != tc.id {
+			t.Fatalf("%q: %+v %v", tc.raw, k, err)
 		}
 	}
-	for _, id := range []string{"", "12345678901", "１２３", "a", "fork_", "fork_A", "fork_a.png", "fork_../a", strings.Repeat("1", 11), "fork_" + strings.Repeat("a", 49)} {
+	for _, id := range []string{
+		"", "12345678901", "１２３", "a", "fork_", "fork_A", "fork_a.png", "fork_../a",
+		strings.Repeat("1", 11), "fork_" + strings.Repeat("a", 49),
+		"drive:", "drive:../a", "drive:a.png", "drive:a/b", "drive:" + strings.Repeat("a", 65),
+		"detail:", "detail:abc", "detail:../1", "detail:12345678901",
+	} {
 		if _, err := KeyFor(id); !errors.Is(err, ErrUnknownItem) {
 			t.Fatalf("%q: %v", id, err)
 		}
@@ -107,7 +123,10 @@ func TestURLAndCacheHit(t *testing.T) {
 	var hits atomic.Int32
 	c := newTestCache(t, func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
-		if r.URL.Path != "/root/avatar/square/1003.PNG" && r.URL.Path != "/root/character/fork/fork_x.png" {
+		if r.URL.Path != "/root/avatar/square/1003.PNG" &&
+			r.URL.Path != "/root/character/fork/fork_x.png" &&
+			r.URL.Path != "/root/character/suit/drive/cosmos_orange.png" &&
+			r.URL.Path != "/root/character/detail/1004.png" {
 			t.Errorf("path %s", r.URL.Path)
 		}
 		if r.UserAgent() != "oddward-launcher (game record icons)" || r.Header.Get("Accept") != "image/png" {
@@ -115,20 +134,20 @@ func TestURLAndCacheHit(t *testing.T) {
 		}
 		w.Write(data)
 	}, nil, 0)
-	for _, id := range []string{"1003", "1003", "fork_x", "fork_x"} {
+	for _, id := range []string{"1003", "1003", "fork_x", "fork_x", DriveKey("cosmos_orange"), DriveKey("cosmos_orange"), DetailKey("1004"), DetailKey("1004")} {
 		if b := get(t, c, id); !bytes.Equal(b, data) {
 			t.Fatal("bytes changed")
 		}
 	}
-	if hits.Load() != 2 {
+	if hits.Load() != 4 {
 		t.Fatalf("requests %d", hits.Load())
 	}
-	for _, name := range []string{"avatar-1003.png", "fork-fork_x.png"} {
+	for _, name := range []string{"avatar-1003.png", "fork-fork_x.png", "drive-cosmos_orange.png", "detail-1004.png"} {
 		if _, err := os.Stat(filepath.Join(c.dir, name)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for _, id := range []string{"1003", "fork_x"} {
+	for _, id := range []string{"1003", "fork_x", DriveKey("cosmos_orange"), DetailKey("1004")} {
 		key, _ := KeyFor(id)
 		row, ok := c.lookup(context.Background(), key)
 		if !ok || row.missing || row.size != int64(len(data)) {

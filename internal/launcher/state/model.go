@@ -635,9 +635,7 @@ func Reduce(m Model, e Event) (Model, []Effect) {
 				}
 			}
 			m.Page = e.Page
-			if m.Page != GameData {
-				m.CheckIn.CurtainDetailRoleID = ""
-			}
+			m.CheckIn.CurtainDetailRoleID = ""
 		}
 	case OpenOverlay:
 		gameSettings := e.Overlay == GameSettings && m.NormalMode && m.Page == Home && m.Overlay == NoOverlay

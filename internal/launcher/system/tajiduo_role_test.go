@@ -170,3 +170,43 @@ func TestRoleStatusScoresCurtainAndFallsBackToCachedWeights(t *testing.T) {
 		t.Fatalf("cached score = %+v", role.Details)
 	}
 }
+
+func TestRoleStatusPopulatesCharacterPanelAndForkEvenWithoutWeights(t *testing.T) {
+	world := newCheckInWorld(t, true)
+	world.now = time.Date(2026, 12, 18, 12, 0, 0, 0, time.Local)
+	world.home = roleHomeTestPayload(92, 120, 100, nil)
+	world.characters = []any{map[string]any{
+		"id": "1019", "name": "合成角色", "alev": 60, "slev": 3,
+		"likeabilitylev": 7, "awakenLev": 2,
+		"elementType": "CHARACTER_ELEMENT_TYPE_PSYCHE", "quality": "ITEM_QUALITY_ORANGE",
+		"properties": []any{
+			map[string]any{"id": "hpmax", "name": "生命值", "value": "18420"},
+			map[string]any{"id": "atk", "name": "攻击力", "value": "2680"},
+		},
+		"fork": map[string]any{
+			"id": "fork_wushoutieyu", "name": "无首铁羽", "quality": "ITEM_QUALITY_ORANGE",
+			"lev": 60, "slev": 2,
+			"properties": []any{map[string]any{"id": "atk", "name": "攻击力", "value": "542"}},
+		},
+	}}
+	world.failWeights = true
+	world.backend.SetCurtainWeights(world.server.Client(), world.server.URL+"/weights")
+
+	role, err := world.backend.RoleStatus(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if role.Details == nil || len(role.Details.Characters) != 1 {
+		t.Fatalf("details = %+v", role.Details)
+	}
+	if role.Details.CurtainReady {
+		t.Fatal("curtain should stay unready when weights are unavailable")
+	}
+	ch := role.Details.Characters[0]
+	if len(ch.Properties) != 2 || ch.Properties[0].Name != "生命值" || ch.Properties[1].Value != "2680" {
+		t.Fatalf("properties = %+v", ch.Properties)
+	}
+	if ch.Fork.ID != "fork_wushoutieyu" || ch.Fork.Name != "无首铁羽" || ch.Fork.Level != 60 || ch.Fork.MixLevel != 2 {
+		t.Fatalf("fork = %+v", ch.Fork)
+	}
+}

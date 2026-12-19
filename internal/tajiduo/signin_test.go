@@ -336,6 +336,18 @@ func TestRoleCharactersParsesSuit(t *testing.T) {
 			"id": "1004", "name": "安魂曲", "alev": 80, "slev": 2,
 			"likeabilitylev": 545, "awakenLev": 3,
 			"elementType": "CHARACTER_ELEMENT_TYPE_CHAOS", "quality": "ITEM_QUALITY_ORANGE",
+			"properties": []any{
+				map[string]any{"id": "hpmax", "name": "生命值", "value": "18420"},
+				map[string]any{"id": "atk", "name": "攻击力", "value": 2680},
+				map[string]any{"id": "critbase", "name": "暴击率", "value": "72.4%"},
+			},
+			"fork": map[string]any{
+				"id": "fork_wushoutieyu", "name": "无首铁羽", "quality": "ITEM_QUALITY_ORANGE",
+				"lev": 60, "slev": 2,
+				"properties": []any{
+					map[string]any{"id": "atk", "name": "攻击力", "value": "542"},
+				},
+			},
 			"suit": map[string]any{
 				"id": "suit1", "suitActivateNum": 4,
 				"core": []any{map[string]any{
@@ -349,7 +361,7 @@ func TestRoleCharactersParsesSuit(t *testing.T) {
 				}},
 			},
 		},
-		map[string]any{"id": "1019", "name": "无装备", "suit": map[string]any{"suitActivateNum": 0}},
+		map[string]any{"id": "1019", "name": "无装备", "fork": map[string]any{"id": ""}, "suit": map[string]any{"suitActivateNum": 0}},
 	}
 	c := fakeClient(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/apihub/awapi/yh/characters" || r.URL.Query().Get("roleId") != "123" {
@@ -369,11 +381,17 @@ func TestRoleCharactersParsesSuit(t *testing.T) {
 		ch.Suit.ID != "suit1" || ch.Suit.ActivateNum != 4 || len(ch.Suit.Core) != 1 || len(ch.Suit.Pie) != 1 {
 		t.Fatalf("character = %+v", ch)
 	}
+	if len(ch.Properties) != 3 || ch.Properties[0].Name != "生命值" || ch.Properties[1].Value != "2680" || ch.Properties[2].Value != "72.4%" {
+		t.Fatalf("properties = %+v", ch.Properties)
+	}
+	if ch.Fork.ID != "fork_wushoutieyu" || ch.Fork.Name != "无首铁羽" || ch.Fork.Level != 60 || ch.Fork.MixLevel != 2 || len(ch.Fork.Properties) != 1 {
+		t.Fatalf("fork = %+v", ch.Fork)
+	}
 	if ch.Suit.Core[0].MainProperties[0].ID != "critbase" || ch.Suit.Pie[0].Level != 15 {
 		t.Fatalf("suit items = %+v", ch.Suit)
 	}
-	if list[1].Suit.ID != "" || len(list[1].Suit.Core) != 0 || len(list[1].Suit.Pie) != 0 {
-		t.Fatalf("empty suit = %+v", list[1].Suit)
+	if list[1].Suit.ID != "" || len(list[1].Suit.Core) != 0 || len(list[1].Suit.Pie) != 0 || list[1].Fork.ID != "" || len(list[1].Properties) != 0 {
+		t.Fatalf("empty suit/fork/props = %+v", list[1])
 	}
 }
 

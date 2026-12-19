@@ -28,10 +28,28 @@ const maxIconBytes = 1 << 20
 // Options bounds their size. Unindexed files on disk are outside both budgets.
 const defaultMaxEntries = 4096
 
-// Key is a validated icon identity. Kind is "avatar" or "fork".
+// Key is a validated icon identity. Kind is "avatar", "fork", "drive", or "detail".
 type Key struct {
 	Kind string
 	ID   string
+}
+
+// DriveKey wraps an 空幕 core or drive piece ID (e.g. "cosmos_orange",
+// "cell3_style3_1_orange") in the namespaced key form accepted by KeyFor.
+func DriveKey(id string) string {
+	if id == "" {
+		return ""
+	}
+	return "drive:" + id
+}
+
+// DetailKey wraps a character ID (e.g. "1004") for the official wide
+// character detail illustration (/character/detail/<id>.png).
+func DetailKey(id string) string {
+	if id == "" {
+		return ""
+	}
+	return "detail:" + id
 }
 
 // ErrUnknownItem means an item does not have a supported CDN ID shape.
@@ -69,6 +87,30 @@ func isForkID(s string) bool {
 	return true
 }
 
+func isDriveID(s string) bool {
+	if !strings.HasPrefix(s, "drive:") {
+		return false
+	}
+	rest := s[len("drive:"):]
+	if len(rest) == 0 || len(rest) > 64 {
+		return false
+	}
+	for i := 0; i < len(rest); i++ {
+		c := rest[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func isDetailID(s string) bool {
+	if !strings.HasPrefix(s, "detail:") {
+		return false
+	}
+	return isAvatarID(s[len("detail:"):])
+}
+
 // KeyFor classifies an ID without making a request or accepting URL syntax.
 func KeyFor(itemID string) (Key, error) {
 	switch {
@@ -76,15 +118,25 @@ func KeyFor(itemID string) (Key, error) {
 		return Key{Kind: "avatar", ID: itemID}, nil
 	case isForkID(itemID):
 		return Key{Kind: "fork", ID: itemID}, nil
+	case isDriveID(itemID):
+		return Key{Kind: "drive", ID: itemID[len("drive:"):]}, nil
+	case isDetailID(itemID):
+		return Key{Kind: "detail", ID: itemID[len("detail:"):]}, nil
 	}
 	return Key{}, fmt.Errorf("%w: unsupported item ID", ErrUnknownItem)
 }
 func (k Key) filename() string { return k.Kind + "-" + k.ID + ".png" }
 func (k Key) remotePath() string {
-	if k.Kind == "avatar" {
+	switch k.Kind {
+	case "avatar":
 		return "/avatar/square/" + k.ID + ".PNG"
+	case "drive":
+		return "/character/suit/drive/" + k.ID + ".png"
+	case "detail":
+		return "/character/detail/" + k.ID + ".png"
+	default:
+		return "/character/fork/" + k.ID + ".png"
 	}
-	return "/character/fork/" + k.ID + ".png"
 }
 
 // Options selects transport, origin, allowlist, clock and total disk byte budget.

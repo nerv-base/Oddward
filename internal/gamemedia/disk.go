@@ -37,11 +37,18 @@ func (c *Cache) ensureDir(ctx context.Context) error {
 }
 
 func validFilename(name string) bool {
-	for _, kind := range []string{"avatar", "fork"} {
+	for _, kind := range []string{"avatar", "fork", "drive", "detail"} {
 		prefix := kind + "-"
 		if strings.HasPrefix(name, prefix) && strings.HasSuffix(name, ".png") {
 			id := strings.TrimSuffix(strings.TrimPrefix(name, prefix), ".png")
-			k, err := KeyFor(id)
+			lookup := id
+			switch kind {
+			case "drive":
+				lookup = DriveKey(id)
+			case "detail":
+				lookup = DetailKey(id)
+			}
+			k, err := KeyFor(lookup)
 			return err == nil && k.Kind == kind && k.filename() == name
 		}
 	}

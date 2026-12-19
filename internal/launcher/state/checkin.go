@@ -105,6 +105,19 @@ type CheckInCurtainItem struct {
 	MainProperties, Properties []CheckInCurtainProperty
 }
 
+// CheckInCharacterProperty is one stat line on a character's combat panel or
+// equipped arc, copied directly from the Tajiduo characters response.
+type CheckInCharacterProperty struct {
+	ID, Name, Value string
+}
+
+// CheckInCharacterFork is the arc (弧盘) equipped by a character.
+type CheckInCharacterFork struct {
+	ID, Name, Quality string
+	Level, MixLevel   int
+	Properties        []CheckInCharacterProperty
+}
+
 // CheckInCharacter is the summary the role-home endpoint reports for one
 // owned character. The raw quality and element codes stay as the server sent
 // them; the page translates them for display.
@@ -112,6 +125,10 @@ type CheckInCharacter struct {
 	ID, Name, ElementType, Quality string
 	Level, MixLevel, Likeability   int
 	Awaken                         int
+	// Properties and Fork are populated from /apihub/awapi/yh/characters when
+	// available. Both stay empty when the server omits them.
+	Properties []CheckInCharacterProperty
+	Fork       CheckInCharacterFork
 	// Curtain fields are filled from the characters endpoint and the public
 	// workshop weights. CurtainEquipped says the server returned at least one
 	// equipped core or drive piece; CurtainScored says the score was computed.

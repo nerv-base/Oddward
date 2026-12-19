@@ -14,7 +14,6 @@ import (
 func (s *Shell) overlayMount() {
 	sig := s.ensureSignals()
 	s.wishLinkOverlayMount()
-	s.gameDataCurtainDetailMount()
 	ui.DynamicOn(func() state.Overlay {
 		return sig.overlay.Get()
 	}, func(ov state.Overlay) {
