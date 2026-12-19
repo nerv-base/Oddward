@@ -572,8 +572,9 @@ func (s *Shell) rescheduleTimers() {
 	// Banner rotation timer.
 	s.rescheduleBannerRotation(c)
 
-	// Gallery video playhead timer.
-	if s.Model.Page == state.Gallery && s.Model.Gallery.ViewerOpen && s.gallery.viewer.videoPlayer != nil {
+	// Gallery video playhead timer runs only while the active video plays.
+	p := s.gallery.viewer.videoPlayer
+	if s.Model.Page == state.Gallery && s.Model.Gallery.ViewerOpen && p != nil && p.Playing() && p.Err() == nil {
 		if sig.galleryVideoCancel == nil {
 			sig.galleryVideoCancel = c.After(100*time.Millisecond, func() {
 				sig.galleryVideoCancel = nil

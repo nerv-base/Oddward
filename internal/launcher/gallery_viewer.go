@@ -144,6 +144,7 @@ func (s *Shell) galleryViewerOverlay(assetID int64, opaque bool) {
 					p.Play()
 				}
 				s.markDirty(dirtyGalleryViewer)
+				s.rescheduleTimers()
 			}
 		})
 		back.OverlayShortcut(0, ui.KeyM, func() {
@@ -192,9 +193,10 @@ func (s *Shell) galleryViewerOverlay(assetID int64, opaque bool) {
 				s.galleryImageStage(assetID)
 			}
 
+			// Keep navigation orbs, topbar and footer stably mounted across 100ms
+			// video playhead ticks and image zoom/pan updates so presses never drop.
 			ui.Dynamic(func() {
 				_ = sig.gallery.Get()
-				_ = sig.galleryViewer.Get()
 				tone := sig.tone.Get()
 				g := s.Model.Gallery
 				cur, ok := s.galleryAssetByID(assetID)
@@ -203,11 +205,6 @@ func (s *Shell) galleryViewerOverlay(assetID int64, opaque bool) {
 				}
 				idx := s.galleryAssetIndex(cur.ID)
 				total := len(s.gallery.assets)
-
-				var isFull, loading bool
-				if !cur.IsVideo() {
-					_, isFull, loading, _ = s.galleryViewerBitmap(cur.ID)
-				}
 
 				// Floating Left / Right Liquid Glass navigation orbs.
 				if idx > 0 {
@@ -268,18 +265,25 @@ func (s *Shell) galleryViewerOverlay(assetID int64, opaque bool) {
 								mono(pill, 11).Style(style.TextColor(paper))
 							})
 						} else {
-							if loading && !isFull {
-								ui.Text("原图加载中…").Style(style.FontSize(11), style.TextColor(muted), style.SingleLine(true))
-							}
-							zoomPct := int(math.Round(float64(v.zoom * 100)))
-							if zoomPct <= 0 {
-								zoomPct = 100
-							}
+							ui.Dynamic(func() {
+								_ = sig.galleryViewer.Get()
+								_, isFull, loading, _ := s.galleryViewerBitmap(cur.ID)
+								if loading && !isFull {
+									ui.Text("原图加载中…").Style(style.FontSize(11), style.TextColor(muted), style.SingleLine(true))
+								}
+							})
 							s.gallerySmallButton("gallery-zoom-out", "−", false).Label("缩小").Style(style.Width(32), style.Padding(0)).OnClick(func() {
 								galleryAdjustZoom(v, 1/galleryZoomStep)
 								s.markDirty(dirtyGalleryViewer)
 							})
-							mono(fmt.Sprintf("%d%%", zoomPct), 12).Style(style.TextColor(paper), style.Width(48), style.TextAlign(style.Center))
+							ui.Dynamic(func() {
+								_ = sig.galleryViewer.Get()
+								zoomPct := int(math.Round(float64(v.zoom * 100)))
+								if zoomPct <= 0 {
+									zoomPct = 100
+								}
+								mono(fmt.Sprintf("%d%%", zoomPct), 12).Style(style.TextColor(paper), style.Width(48), style.TextAlign(style.Center))
+							})
 							s.gallerySmallButton("gallery-zoom-in", "+", false).Label("放大").Style(style.Width(32), style.Padding(0)).OnClick(func() {
 								galleryAdjustZoom(v, galleryZoomStep)
 								s.markDirty(dirtyGalleryViewer)
@@ -566,34 +570,35 @@ func (s *Shell) galleryVideoStage(assetID int64, barBg style.Color, opaque bool)
 		})
 	})
 
-	// Floating glass video playback transport bar.
+	// Floating glass video playback transport bar. Keep interactive controls
+	// stably mounted across 100ms playhead ticks; only re-render time readouts
+	// and repaint the scrubber track on tick updates.
 	ui.Dynamic(func() {
-		_ = sig.galleryViewer.Get()
 		_ = sig.gallery.Get()
 		tone := sig.tone.Get()
 		asset, ok := s.galleryAssetByID(assetID)
 		if !ok {
 			return
 		}
-		p := v.videoPlayer
-		var curDur, totalDur time.Duration
-		playing := false
-		videoUnavailable := p == nil
-		if p != nil {
-			if p.Err() != nil {
-				videoUnavailable = true
-			} else {
-				playing = p.Playing()
-				curDur = p.Position()
-				totalDur = p.Duration()
+		readPlayback := func() (curDur, totalDur time.Duration, progress float32, playing, unavailable bool) {
+			p := v.videoPlayer
+			unavailable = p == nil
+			if p != nil {
+				if p.Err() != nil {
+					unavailable = true
+				} else {
+					playing = p.Playing()
+					curDur = p.Position()
+					totalDur = p.Duration()
+				}
 			}
-		}
-		if totalDur <= 0 && asset.DurationMS > 0 {
-			totalDur = time.Duration(asset.DurationMS) * time.Millisecond
-		}
-		progress := float32(0)
-		if totalDur > 0 && curDur > 0 {
-			progress = clampFloat32(float32(curDur)/float32(totalDur), 0, 1)
+			if totalDur <= 0 && asset.DurationMS > 0 {
+				totalDur = time.Duration(asset.DurationMS) * time.Millisecond
+			}
+			if totalDur > 0 && curDur > 0 {
+				progress = clampFloat32(float32(curDur)/float32(totalDur), 0, 1)
+			}
+			return curDur, totalDur, progress, playing, unavailable
 		}
 
 		ui.Row().Key("gallery-video-controls").Style(
@@ -607,40 +612,57 @@ func (s *Shell) galleryVideoStage(assetID int64, barBg style.Color, opaque bool)
 			style.Shadow(style.BoxShadow{X: 0, Y: 12, Blur: 32, Spread: 0, Color: style.RGBA(0, 0, 0, .42)}),
 		).Material(liquidGlass{Tint: style.RGBA(12, 14, 22, .64), OpaqueFill: s.theme.Surface}).
 			Children(func() {
-				playLabel := "播放视频"
-				playGlyph := "\uE768"
-				if playing {
-					playLabel = "暂停视频"
-					playGlyph = "\uE769"
+				type playBtnKey struct {
+					playing     bool
+					unavailable bool
 				}
-				ui.ButtonBase().Key("gallery-video-play").Label(playLabel).Tooltip(playLabel+" (Space)").
-					Style(style.Width(32), style.Height(32), style.Radius(16), style.Justify(style.Center), style.Background(tone), style.TextColor(ink)).
-					Disabled(videoUnavailable).
-					Children(func() { glyph(playGlyph, 14) }).
-					OnClick(func() {
-						if p == nil {
-							return
-						}
-						if p.Playing() {
-							p.Pause()
-						} else {
-							if p.Ended() {
-								p.Seek(0)
+				ui.DynamicOn(func() playBtnKey {
+					_ = sig.galleryViewer.Get()
+					_, _, _, playing, unavailable := readPlayback()
+					return playBtnKey{playing: playing, unavailable: unavailable}
+				}, func(st playBtnKey) {
+					playLabel := "播放视频"
+					playGlyph := "\uE768"
+					if st.playing {
+						playLabel = "暂停视频"
+						playGlyph = "\uE769"
+					}
+					ui.ButtonBase().Key("gallery-video-play").Label(playLabel).Tooltip(playLabel+" (Space)").
+						Style(style.Width(32), style.Height(32), style.Radius(16), style.Justify(style.Center), style.Background(tone), style.TextColor(ink)).
+						Disabled(st.unavailable).
+						Children(func() { glyph(playGlyph, 14) }).
+						OnClick(func() {
+							p := v.videoPlayer
+							if p == nil {
+								return
 							}
-							p.Play()
-						}
-						s.markDirty(dirtyGalleryViewer)
-					})
+							if p.Playing() {
+								p.Pause()
+							} else {
+								if p.Ended() {
+									p.Seek(0)
+								}
+								p.Play()
+							}
+							s.markDirty(dirtyGalleryViewer)
+							s.rescheduleTimers()
+						})
+				})
 
-				mono(formatGalleryDuration(curDur.Milliseconds()), 12).Style(style.TextColor(paper), style.Width(46))
+				ui.Dynamic(func() {
+					_ = sig.galleryViewer.Get()
+					curDur, _, _, _, _ := readPlayback()
+					mono(formatGalleryDuration(curDur.Milliseconds()), 12).Style(style.TextColor(paper), style.Width(46))
+				})
 
 				// Clickable seek scrubber.
 				var trackRect ui.Rect
-				ui.Box().Key("gallery-video-scrubber").
+				scrubber := ui.Box().Key("gallery-video-scrubber").
 					Style(style.Grow(1), style.Height(22), style.Cursor(style.CursorPointer)).
 					Role(ui.RoleSlider).Label("播放进度").
 					Draw(func(pt *ui.Painter, r ui.Rect) {
 						trackRect = r
+						_, _, progress, _, _ := readPlayback()
 						midY := r.Y + r.H/2
 						bar := ui.Rect{X: r.X, Y: midY - 3, W: r.W, H: 6}
 						pt.Fill(bar, style.RGBA(255, 255, 255, .14), 3)
@@ -652,39 +674,59 @@ func (s *Shell) galleryVideoStage(assetID int64, barBg style.Color, opaque bool)
 						pt.Fill(ui.Rect{X: knobX - 6, Y: midY - 6, W: 12, H: 12}, paper, 6)
 					}).
 					OnPointer(func(ev ui.PointerEvent) {
-						if videoUnavailable || totalDur <= 0 || trackRect.W <= 0 {
+						_, totalDur, _, _, unavailable := readPlayback()
+						p := v.videoPlayer
+						if unavailable || p == nil || totalDur <= 0 || trackRect.W <= 0 {
 							return
 						}
 						if ev.Kind == ui.PointerPress && ev.Button == 0 {
 							ratio := clampFloat32(ev.X/trackRect.W, 0, 1)
 							p.Seek(time.Duration(float64(totalDur) * float64(ratio)))
 							s.markDirty(dirtyGalleryViewer)
+							s.rescheduleTimers()
 						}
 					})
+				ui.Watch(sig.galleryViewer.Get, func(_, _ uint64) {
+					scrubber.Repaint()
+				})
 
-				mono(formatGalleryDuration(totalDur.Milliseconds()), 12).Style(style.TextColor(muted), style.Width(46), style.TextAlign(style.End))
+				ui.Dynamic(func() {
+					_ = sig.galleryViewer.Get()
+					_, totalDur, _, _, _ := readPlayback()
+					mono(formatGalleryDuration(totalDur.Milliseconds()), 12).Style(style.TextColor(muted), style.Width(46), style.TextAlign(style.End))
+				})
 
-				muteLabel := "静音"
-				muteGlyph := "\uE767"
-				if v.videoMuted {
-					muteLabel = "取消静音"
-					muteGlyph = "\uE74F"
+				type muteBtnKey struct {
+					muted       bool
+					unavailable bool
 				}
-				ui.ButtonBase().Key("gallery-video-mute").Label(muteLabel).Tooltip(muteLabel+" (M)").
-					Style(
-						style.Width(30), style.Height(30), style.Radius(8),
-						style.Justify(style.Center), style.TextColor(paper),
-						style.Hover(style.Background(style.RGBA(255, 255, 255, .08))),
-						style.FocusVisible(style.Background(style.RGBA(255, 255, 255, .08))),
-					).Disabled(videoUnavailable).
-					Children(func() { glyph(muteGlyph, 15) }).
-					OnClick(func() {
-						v.videoMuted = !v.videoMuted
-						if p != nil {
-							p.SetMuted(v.videoMuted)
-						}
-						s.markDirty(dirtyGalleryViewer)
-					})
+				ui.DynamicOn(func() muteBtnKey {
+					_ = sig.galleryViewer.Get()
+					_, _, _, _, unavailable := readPlayback()
+					return muteBtnKey{muted: v.videoMuted, unavailable: unavailable}
+				}, func(st muteBtnKey) {
+					muteLabel := "静音"
+					muteGlyph := "\uE767"
+					if st.muted {
+						muteLabel = "取消静音"
+						muteGlyph = "\uE74F"
+					}
+					ui.ButtonBase().Key("gallery-video-mute").Label(muteLabel).Tooltip(muteLabel+" (M)").
+						Style(
+							style.Width(30), style.Height(30), style.Radius(8),
+							style.Justify(style.Center), style.TextColor(paper),
+							style.Hover(style.Background(style.RGBA(255, 255, 255, .08))),
+							style.FocusVisible(style.Background(style.RGBA(255, 255, 255, .08))),
+						).Disabled(st.unavailable).
+						Children(func() { glyph(muteGlyph, 15) }).
+						OnClick(func() {
+							v.videoMuted = !v.videoMuted
+							if p := v.videoPlayer; p != nil {
+								p.SetMuted(v.videoMuted)
+							}
+							s.markDirty(dirtyGalleryViewer)
+						})
+				})
 			})
 	})
 }
