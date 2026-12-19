@@ -299,6 +299,8 @@ const (
 	playTimeDialogWidth       float32 = 960
 	playTimeDialogHeight      float32 = 638
 	playTimeDialogRadius      float32 = 24
+	curtainDetailDialogWidth  float32 = 820
+	curtainDetailDialogHeight float32 = 620
 	playTimeBarPlotHeight     float32 = 86
 	playTimeHeatmapGridHeight float32 = 105
 	monoFont                          = "Bahnschrift"

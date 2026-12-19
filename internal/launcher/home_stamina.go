@@ -287,7 +287,11 @@ func (s *Shell) homeStaminaCity(role state.CheckInRole) {
 			})
 		})
 		ui.Box().Style(style.Grow(1))
-		ui.Text("每周一 05:00 回满").Style(style.FontSize(10), style.TextColor(muted), style.SingleLine(true))
+		note := "每周一 05:00 回满"
+		if role.CityStaminaAssumed {
+			note = "周重置 · 按满显示"
+		}
+		ui.Text(note).Style(style.FontSize(10), style.TextColor(muted), style.SingleLine(true)).Tooltip(note)
 	})
 }
 
@@ -298,9 +302,13 @@ func (s *Shell) homeStaminaStats(role state.CheckInRole) {
 			mono(val, 14).Style(style.FontWeight(700), style.TextColor(paper))
 		})
 	}
+	week := fmt.Sprintf("%d / 3", role.WeekRemain)
+	if role.WeekRemainMissing {
+		week = "未同步"
+	}
 	ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 		tile("今日活跃度", fmt.Sprintf("%d / 100", role.DayValue))
-		tile("周本剩余", fmt.Sprintf("%d / 3", role.WeekRemain))
+		tile("周本剩余", week)
 	})
 }
 

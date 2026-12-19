@@ -71,6 +71,18 @@ for 本性像素 and 都市活力. They remain the property of their rights hold
 and are included only to label those game resources; they are not covered by
 Oddward's GPL-3.0-or-later license.
 
+## Community 空幕 scoring weights
+
+The game-data page can compute 空幕 scores using role weight data from the
+public 异环工坊 API at
+`https://yh.zzzmap.com/api/open/game-character/weight-configs`. The weights are
+fetched at runtime and cached locally in Oddward's database; they are not
+bundled in this repository or in release packages. The weight data belongs to
+异环工坊 and is not covered by Oddward's GPL-3.0-or-later license; displayed
+scores attribute the source as「角色权重数据来源：异环工坊」. The scoring
+formula and code live in `internal/curtain` and are Oddward's original
+implementation.
+
 ## Community wiki metadata and pinyin index
 
 `internal/bwiki` reads public arc name, rarity and icon fields from the

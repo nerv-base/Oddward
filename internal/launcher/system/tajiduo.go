@@ -4,12 +4,14 @@ package system
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/nerv-base/Oddward/internal/checkin"
 	"github.com/nerv-base/Oddward/internal/cnlogin/accounts"
+	"github.com/nerv-base/Oddward/internal/curtain"
 	"github.com/nerv-base/Oddward/internal/database"
 	"github.com/nerv-base/Oddward/internal/gacha"
 	"github.com/nerv-base/Oddward/internal/launcher"
@@ -51,6 +53,12 @@ type TajiduoBackend struct {
 	refreshWG        sync.WaitGroup
 	closeOnce        sync.Once
 	closeDone        chan struct{}
+
+	curtainMu        sync.Mutex
+	curtainHTTP      *http.Client
+	curtainURL       string
+	curtainWeights   curtain.Weights
+	curtainWeightsAt time.Time
 }
 type tajiduoLink struct {
 	session   *tajiduo.Session

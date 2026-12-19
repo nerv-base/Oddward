@@ -170,6 +170,7 @@ func main() {
 	mygo.App.WhenReady(func() {
 		s := newApplicationShell(*demo)
 		tajiduoBackend := system.NewTajiduoBackend(db, accountStore, tajiduoClient, wishArchives, checkInRecords)
+		tajiduoBackend.SetCurtainWeights(&http.Client{Transport: network}, "")
 		s.CloseTajiduo = tajiduoBackend.Close
 		s.WishLinkBackend = tajiduoBackend
 		s.TajiduoSessionBackend = tajiduoBackend

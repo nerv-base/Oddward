@@ -161,3 +161,91 @@ func TestGameDataCharacterRosterDrainsTailQueueWithPartialMissing(t *testing.T) 
 		}
 	}
 }
+
+func TestGameDataPageShowsCurtainScoresAndCorrectionNotes(t *testing.T) {
+	m := gameDataFixtureModel()
+	m.CheckIn.Role.CityStaminaAssumed = true
+	m.CheckIn.Role.WeekRemainMissing = true
+	m.CheckIn.Role.Details.CurtainReady = true
+	m.CheckIn.Role.Details.Characters = []state.CheckInCharacter{
+		{
+			ID: "1019", Name: "评分角色", ElementType: "CHARACTER_ELEMENT_TYPE_PSYCHE",
+			Quality: "ITEM_QUALITY_ORANGE", Level: 80,
+			CurtainEquipped: true, CurtainScored: true,
+			CurtainScore: 278.5, CurtainGrade: "SSS", CurtainCore: 124.4, CurtainPie: 154.1,
+		},
+		{ID: "1020", Name: "未评分角色", Quality: "ITEM_QUALITY_PURPLE", CurtainEquipped: true},
+		{ID: "1021", Name: "未装备角色", Quality: "ITEM_QUALITY_BLUE"},
+	}
+	s := NewShell(m)
+	defer s.Dispose()
+	tt := ui.NewTester(s.View, 1280, 720)
+	if err := tt.Click("游戏数据"); err != nil || s.Model.Page != state.GameData {
+		t.Fatalf("game data page unreachable: %v page=%v", err, s.Model.Page)
+	}
+	tt.Frame()
+	for _, want := range []string{
+		"278.5", "SSS", "未评分", "未装备",
+		"空幕评分 350 满分制", "异环工坊",
+		"都市活力为周重置字段", "周本剩余来自游戏存档",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("game data page missing %q", want)
+		}
+	}
+}
+
+func TestGameDataCurtainDetailOpensAndCloses(t *testing.T) {
+	m := gameDataFixtureModel()
+	m.CheckIn.Role.Details.CurtainReady = true
+	m.CheckIn.Role.Details.Characters = []state.CheckInCharacter{{
+		ID: "1019", Name: "评分角色", ElementType: "CHARACTER_ELEMENT_TYPE_PSYCHE",
+		Quality: "ITEM_QUALITY_ORANGE", Level: 80,
+		CurtainEquipped: true, CurtainScored: true,
+		CurtainScore: 145, CurtainGrade: "D", CurtainCore: 125, CurtainPie: 20,
+		CurtainItems: []state.CheckInCurtainItem{
+			{
+				ID: "chaos_orange", Name: "卡带", Level: 20, Score: 125, Max: 150, Grade: "ACE", Core: true,
+				MainProperties: []state.CheckInCurtainProperty{{ID: "critbase", Name: "暴击率", Value: "30%", Weight: 1, Highlight: true}},
+				Properties:     []state.CheckInCurtainProperty{{ID: "atkup", Name: "攻击力百分比", Value: "10%", Weight: 0.8, Highlight: true}},
+			},
+			{
+				ID: "cell2_style1_1_orange", Name: "驱动块", Level: 20, Area: 2, Score: 20, Max: 20, Grade: "ACE",
+				MainProperties: []state.CheckInCurtainProperty{{ID: "atkadd", Name: "攻击力", Value: "42"}},
+				Properties:     []state.CheckInCurtainProperty{{ID: "critbase", Name: "暴击率", Value: "2%", Weight: 1, Highlight: true}},
+			},
+		},
+	}}
+	s := NewShell(m)
+	defer s.Dispose()
+	tt := ui.NewTester(s.View, 1280, 720)
+	if err := tt.Click("游戏数据"); err != nil || s.Model.Page != state.GameData {
+		t.Fatalf("game data page unreachable: %v page=%v", err, s.Model.Page)
+	}
+	tt.Frame()
+	if err := tt.Click("查看 评分角色 的空幕详情"); err != nil {
+		t.Fatalf("character entry is not clickable: %v", err)
+	}
+	tt.Frame()
+	if s.Model.CheckIn.CurtainDetailRoleID != "1019" {
+		t.Fatalf("detail role = %q", s.Model.CheckIn.CurtainDetailRoleID)
+	}
+	if _, ok := tt.AccessByRole(ui.RoleDialog, "空幕详情 · 评分角色"); !ok {
+		t.Fatal("curtain detail dialog did not open")
+	}
+	for _, want := range []string{"空幕评分", "145.0", "卡带", "驱动块", "暴击率", "权重 1.00", "主词条", "副词条", "350 满分制"} {
+		if !tt.HasText(want) {
+			t.Fatalf("curtain detail dialog missing %q", want)
+		}
+	}
+	if err := tt.Click("关闭"); err != nil {
+		t.Fatalf("close button unreachable: %v", err)
+	}
+	tt.Frame()
+	if s.Model.CheckIn.CurtainDetailRoleID != "" {
+		t.Fatal("close did not dismiss the detail dialog")
+	}
+	if _, ok := tt.AccessByRole(ui.RoleDialog, "空幕详情 · 评分角色"); ok {
+		t.Fatal("detail dialog remained visible after close")
+	}
+}

@@ -32,6 +32,7 @@ func TestOpenCreatesMigratedSchema(t *testing.T) {
 		"checkin_records", "checkin_auto",
 		"download_tasks", "download_transfers", "download_rebuilds", "download_targets",
 		"install_records", "install_targets", "asset_cache",
+		"role_home_history", "curtain_weight_cache",
 	} {
 		var name string
 		err := db.QueryRow(ctx, "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", table).Scan(&name)

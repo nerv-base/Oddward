@@ -294,5 +294,8 @@ func (s *Shell) gameDataProjection() gameDataPageData {
 			s.Dispatch(state.Event{Kind: state.Navigate, Page: state.Home})
 			s.Dispatch(state.Event{Kind: state.Primary})
 		},
+		OnCurtainDetail: func(roleID string) {
+			s.Dispatch(state.Event{Kind: state.CurtainDetailOpen, CurtainRoleID: roleID})
+		},
 	}
 }

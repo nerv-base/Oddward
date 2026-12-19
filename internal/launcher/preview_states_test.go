@@ -403,6 +403,7 @@ func TestRenderMockStateFrames(t *testing.T) {
 			s.Dispatch(state.Event{Kind: state.Navigate, Page: state.GameData})
 			c := previewCheckIn()
 			c.Role.Details = &state.CheckInDetails{
+				CurtainReady: true,
 				Areas: []state.CheckInArea{
 					{ID: "area-1", Name: "新港", Progress: 24, Total: 30},
 					{ID: "area-2", Name: "米格尔区", Progress: 18, Total: 25},
@@ -410,10 +411,41 @@ func TestRenderMockStateFrames(t *testing.T) {
 					{ID: "area-4", Name: "旧城商业街", Progress: 20, Total: 20},
 				},
 				Characters: []state.CheckInCharacter{
-					{ID: "1001", Name: "零", ElementType: "CHARACTER_ELEMENT_TYPE_COSMOS", Quality: "ITEM_QUALITY_ORANGE", Level: 60, MixLevel: 3, Likeability: 10, Awaken: 2},
-					{ID: "1002", Name: "薄荷", ElementType: "CHARACTER_ELEMENT_TYPE_NATURE", Quality: "ITEM_QUALITY_ORANGE", Level: 60, MixLevel: 2, Likeability: 8, Awaken: 1},
-					{ID: "1003", Name: "早雾", ElementType: "CHARACTER_ELEMENT_TYPE_PSYCHE", Quality: "ITEM_QUALITY_ORANGE", Level: 50, MixLevel: 1, Likeability: 7, Awaken: 1},
-					{ID: "1004", Name: "娜娜莉", ElementType: "CHARACTER_ELEMENT_TYPE_INCANTATION", Quality: "ITEM_QUALITY_ORANGE", Level: 50, MixLevel: 4, Likeability: 9, Awaken: 3},
+					{ID: "1001", Name: "零", ElementType: "CHARACTER_ELEMENT_TYPE_COSMOS", Quality: "ITEM_QUALITY_ORANGE", Level: 60, MixLevel: 3, Likeability: 10, Awaken: 2,
+						CurtainEquipped: true, CurtainScored: true, CurtainScore: 278.5, CurtainGrade: "SSS", CurtainCore: 124.4, CurtainPie: 154.1,
+						CurtainItems: []state.CheckInCurtainItem{
+							{ID: "cosmos_orange", Name: "「失落光芒」", Level: 20, Score: 124.4, Max: 150, Grade: "SSS", Core: true,
+								MainProperties: []state.CheckInCurtainProperty{{ID: "critbase", Name: "暴击率", Value: "30%", Weight: 1, Highlight: true}},
+								Properties: []state.CheckInCurtainProperty{
+									{ID: "critdamagebase", Name: "暴击伤害", Value: "20%", Weight: 1, Highlight: true},
+									{ID: "atkup", Name: "攻击力百分比", Value: "12.5%", Weight: 0.8, Highlight: true},
+									{ID: "atkadd", Name: "攻击力", Value: "80", Weight: 0.25},
+									{ID: "defadd", Name: "防御力", Value: "80"},
+								}},
+							{ID: "cell3_style3_1_orange", Name: "「静默回响」", Level: 20, Area: 3, Score: 24.6, Max: 30, Grade: "SSS",
+								MainProperties: []state.CheckInCurtainProperty{{ID: "atkadd", Name: "攻击力", Value: "63"}},
+								Properties: []state.CheckInCurtainProperty{
+									{ID: "critbase", Name: "暴击率", Value: "3%", Weight: 1, Highlight: true},
+									{ID: "critdamagebase", Name: "暴击伤害", Value: "6%", Weight: 1, Highlight: true},
+									{ID: "atkup", Name: "攻击力百分比", Value: "5%", Weight: 0.8, Highlight: true},
+									{ID: "defadd", Name: "防御力", Value: "24"},
+								}},
+							{ID: "cell2_style1_1_orange", Name: "「微光」", Level: 20, Area: 2, Score: 17.1, Max: 20, Grade: "ACE",
+								MainProperties: []state.CheckInCurtainProperty{{ID: "atkadd", Name: "攻击力", Value: "42"}},
+								Properties: []state.CheckInCurtainProperty{
+									{ID: "critbase", Name: "暴击率", Value: "2%", Weight: 1, Highlight: true},
+									{ID: "critdamagebase", Name: "暴击伤害", Value: "4%", Weight: 1, Highlight: true},
+									{ID: "atkadd", Name: "攻击力", Value: "24", Weight: 0.25},
+									{ID: "hpmaxup", Name: "生命值百分比", Value: "3.75%"},
+								}},
+						},
+					},
+					{ID: "1002", Name: "薄荷", ElementType: "CHARACTER_ELEMENT_TYPE_NATURE", Quality: "ITEM_QUALITY_ORANGE", Level: 60, MixLevel: 2, Likeability: 8, Awaken: 1,
+						CurtainEquipped: true, CurtainScored: true, CurtainScore: 253.7, CurtainGrade: "SS", CurtainCore: 110.3, CurtainPie: 143.4},
+					{ID: "1003", Name: "早雾", ElementType: "CHARACTER_ELEMENT_TYPE_PSYCHE", Quality: "ITEM_QUALITY_ORANGE", Level: 50, MixLevel: 1, Likeability: 7, Awaken: 1,
+						CurtainEquipped: true, CurtainScored: true, CurtainScore: 220.4, CurtainGrade: "S", CurtainCore: 98.5, CurtainPie: 121.9},
+					{ID: "1004", Name: "娜娜莉", ElementType: "CHARACTER_ELEMENT_TYPE_INCANTATION", Quality: "ITEM_QUALITY_ORANGE", Level: 50, MixLevel: 4, Likeability: 9, Awaken: 3,
+						CurtainEquipped: true},
 					{ID: "1005", Name: "阿德勒", ElementType: "CHARACTER_ELEMENT_TYPE_CHAOS", Quality: "ITEM_QUALITY_PURPLE", Level: 40, MixLevel: 2, Likeability: 6, Awaken: 4},
 					{ID: "1006", Name: "法帝娅", ElementType: "CHARACTER_ELEMENT_TYPE_LAKSHANA", Quality: "ITEM_QUALITY_PURPLE", Level: 40, MixLevel: 1, Likeability: 5, Awaken: 2},
 				},
@@ -432,6 +464,46 @@ func TestRenderMockStateFrames(t *testing.T) {
 					s.wishIcons.remember(id, ui.NewBitmap(pixels))
 				}
 			}
+		}},
+		{"24h-gamedata-curtain-detail", func(s *Shell, _ *ui.Tester) {
+			s.Dispatch(state.Event{Kind: state.Navigate, Page: state.GameData})
+			c := previewCheckIn()
+			c.Role.Details = &state.CheckInDetails{
+				CurtainReady: true,
+				Characters: []state.CheckInCharacter{
+					{ID: "1001", Name: "零", ElementType: "CHARACTER_ELEMENT_TYPE_COSMOS", Quality: "ITEM_QUALITY_ORANGE", Level: 60, MixLevel: 3, Likeability: 10, Awaken: 2,
+						CurtainEquipped: true, CurtainScored: true, CurtainScore: 278.5, CurtainGrade: "SSS", CurtainCore: 124.4, CurtainPie: 154.1,
+						CurtainItems: []state.CheckInCurtainItem{
+							{ID: "cosmos_orange", Name: "「失落光芒」", Level: 20, Score: 124.4, Max: 150, Grade: "SSS", Core: true,
+								MainProperties: []state.CheckInCurtainProperty{{ID: "critbase", Name: "暴击率", Value: "30%", Weight: 1, Highlight: true}},
+								Properties: []state.CheckInCurtainProperty{
+									{ID: "critdamagebase", Name: "暴击伤害", Value: "20%", Weight: 1, Highlight: true},
+									{ID: "atkup", Name: "攻击力百分比", Value: "12.5%", Weight: 0.8, Highlight: true},
+									{ID: "atkadd", Name: "攻击力", Value: "80", Weight: 0.25},
+									{ID: "defadd", Name: "防御力", Value: "80"},
+								}},
+							{ID: "cell3_style3_1_orange", Name: "「静默回响」", Level: 20, Area: 3, Score: 24.6, Max: 30, Grade: "SSS",
+								MainProperties: []state.CheckInCurtainProperty{{ID: "atkadd", Name: "攻击力", Value: "63"}},
+								Properties: []state.CheckInCurtainProperty{
+									{ID: "critbase", Name: "暴击率", Value: "3%", Weight: 1, Highlight: true},
+									{ID: "critdamagebase", Name: "暴击伤害", Value: "6%", Weight: 1, Highlight: true},
+									{ID: "atkup", Name: "攻击力百分比", Value: "5%", Weight: 0.8, Highlight: true},
+									{ID: "defadd", Name: "防御力", Value: "24"},
+								}},
+							{ID: "cell2_style1_1_orange", Name: "「微光」", Level: 20, Area: 2, Score: 17.1, Max: 20, Grade: "ACE",
+								MainProperties: []state.CheckInCurtainProperty{{ID: "atkadd", Name: "攻击力", Value: "42"}},
+								Properties: []state.CheckInCurtainProperty{
+									{ID: "critbase", Name: "暴击率", Value: "2%", Weight: 1, Highlight: true},
+									{ID: "critdamagebase", Name: "暴击伤害", Value: "4%", Weight: 1, Highlight: true},
+									{ID: "atkadd", Name: "攻击力", Value: "24", Weight: 0.25},
+									{ID: "hpmaxup", Name: "生命值百分比", Value: "3.75%"},
+								}},
+						},
+					},
+				},
+			}
+			c.CurtainDetailRoleID = "1001"
+			s.Model.CheckIn = c
 		}},
 		{"26-update-pill", func(s *Shell, _ *ui.Tester) {
 			loaded(s)
