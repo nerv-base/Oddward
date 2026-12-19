@@ -53,12 +53,13 @@ type checkInWorld struct {
 	accountID string
 	dir       string
 
-	server      *httptest.Server
-	now         time.Time
-	home        map[string]any
-	characters  []any
-	weightsBody []byte
-	failWeights bool
+	server         *httptest.Server
+	now            time.Time
+	home           map[string]any
+	characters     []any
+	weightsBody    []byte
+	failWeights    bool
+	weightRequests int
 }
 
 func writeCode(w http.ResponseWriter, code int, msg string, data any) {
@@ -191,6 +192,7 @@ func newCheckInWorld(t *testing.T, linked bool) *checkInWorld {
 			reply(w, chars)
 		case "/weights":
 			world.mu.Lock()
+			world.weightRequests++
 			fail, body := world.failWeights, world.weightsBody
 			world.mu.Unlock()
 			if fail || len(body) == 0 {

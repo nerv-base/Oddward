@@ -141,8 +141,6 @@ const (
 	CheckInStatusRequested
 	CheckInStatusLoaded
 	CheckInStatusFailed
-	CurtainDetailOpen
-	CurtainDetailClose
 	SettingsBack
 	SelectLauncherSettingsSection
 )
@@ -196,8 +194,6 @@ type Event struct {
 	WishFormat                               WishFormat
 	// Check carries the check-in facts a shell response reports.
 	Check CheckInPayload
-	// CurtainRoleID selects the character whose 空幕 detail is opened.
-	CurtainRoleID string
 	// CloseToTray, AccentFollow and CheckUpdates carry the saved launcher UI choices.
 	CloseToTray, AccentFollow, CheckUpdates bool
 	// Accounts carries the home account row's loaded list.
@@ -635,14 +631,12 @@ func Reduce(m Model, e Event) (Model, []Effect) {
 				}
 			}
 			m.Page = e.Page
-			m.CheckIn.CurtainDetailRoleID = ""
 		}
 	case OpenOverlay:
 		gameSettings := e.Overlay == GameSettings && m.NormalMode && m.Page == Home && m.Overlay == NoOverlay
 		if (e.Overlay == Scenarios || e.Overlay == LocateGame || gameSettings) && m.Overlay != ConfirmQuit {
 			m.locateFromSettings = e.Overlay == LocateGame && m.Overlay == GameSettings
 			m.Overlay = e.Overlay
-			m.CheckIn.CurtainDetailRoleID = ""
 		}
 	case Dismiss, SettingsBack:
 		if e.Kind == SettingsBack {

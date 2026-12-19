@@ -884,12 +884,6 @@ func (s *Shell) View() {
 			}
 			return
 		}
-		if s.Model.Page == state.GameData && s.Model.CheckIn.CurtainDetailRoleID != "" {
-			if !c.ShortcutRepeated() {
-				s.Dispatch(state.Event{Kind: state.CurtainDetailClose})
-			}
-			return
-		}
 		if s.Model.Page == state.LauncherSettings {
 			s.Dispatch(state.Event{Kind: state.Dismiss})
 			if s.Model.Bar != state.MediaBarVisible {
@@ -908,16 +902,6 @@ func (s *Shell) View() {
 			s.dismissMediaBar()
 		}
 	})
-	stepCurtainChar := func(delta int) {
-		_, idx, all, ok := curtainDetailLookup(s.Model)
-		if !ok || len(all) <= 1 {
-			return
-		}
-		next := (idx + delta + len(all)) % len(all)
-		s.Dispatch(state.Event{Kind: state.CurtainDetailOpen, CurtainRoleID: all[next].ID})
-	}
-	ui.Shortcut(0, ui.KeyLeft, func() { stepCurtainChar(-1) })
-	ui.Shortcut(0, ui.KeyRight, func() { stepCurtainChar(1) })
 
 	s.now = c.Now()
 	s.syncBackground()

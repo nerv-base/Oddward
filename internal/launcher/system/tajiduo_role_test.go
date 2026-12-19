@@ -5,6 +5,8 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"github.com/nerv-base/Oddward/internal/launcher/state"
 )
 
 func roleHomeTestPayload(city, cityMax, dayValue int, week *int) map[string]any {
@@ -208,5 +210,43 @@ func TestRoleStatusPopulatesCharacterPanelAndForkEvenWithoutWeights(t *testing.T
 	}
 	if ch.Fork.ID != "fork_wushoutieyu" || ch.Fork.Name != "无首铁羽" || ch.Fork.Level != 60 || ch.Fork.MixLevel != 2 {
 		t.Fatalf("fork = %+v", ch.Fork)
+	}
+}
+
+func TestRoleHistoryRetainsLastServerSample(t *testing.T) {
+	b := newCheckInWorld(t, true).backend
+	ctx := context.Background()
+	sample := state.RoleHistorySample{FetchedAt: time.Unix(1700000000, 0), CityStamina: 256, CityStaminaMax: 700}
+	b.saveRoleHistory(ctx, "test", "123", sample)
+	sample.Assumed = true
+	sample.CityStamina = 700
+	for range roleHistoryLimit {
+		sample.FetchedAt = sample.FetchedAt.Add(time.Minute)
+		b.saveRoleHistory(ctx, "test", "123", sample)
+	}
+	if got := b.loadRoleHistory(ctx, "test", "123"); len(got) != 1 || got[0].CityStamina != 256 || got[0].Assumed {
+		t.Fatalf("周重置后必须保留上次真实读数，现有 %d 条", len(got))
+	}
+}
+
+func TestCurtainWeightsBackoffUsesExpiredCache(t *testing.T) {
+	world := newCheckInWorld(t, true)
+	ctx := context.Background()
+	body := `{"code":200,"data":[{"itemId":"1019","weightConfig":{"weights":[{"key":"crit","value":1}]}}]}`
+	if _, err := world.db.Exec(ctx, `INSERT INTO curtain_weight_cache(id,fetched_at,body) VALUES(1,?,?)`, time.Now().Add(-2*curtainWeightsTTL).UnixNano(), body); err != nil {
+		t.Fatal(err)
+	}
+	world.failWeights = true
+	world.backend.SetCurtainWeights(world.server.Client(), world.server.URL+"/weights")
+	for range 2 {
+		weights, ok := world.backend.loadCurtainWeights(ctx)
+		if !ok || weights["1019"].Sub["crit"] != 1 {
+			t.Fatal("权重源故障时应使用已有缓存")
+		}
+	}
+	world.mu.Lock()
+	defer world.mu.Unlock()
+	if world.weightRequests != 1 {
+		t.Fatalf("连续刷新发起了 %d 次权重请求", world.weightRequests)
 	}
 }

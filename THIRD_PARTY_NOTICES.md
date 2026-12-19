@@ -79,7 +79,7 @@ public 异环工坊 API at
 fetched at runtime and cached locally in Oddward's database; they are not
 bundled in this repository or in release packages. The weight data belongs to
 异环工坊 and is not covered by Oddward's GPL-3.0-or-later license; displayed
-scores attribute the source as「角色权重数据来源：异环工坊」. The scoring
+scores credit 异环工坊 as the source. The scoring
 formula and code live in `internal/curtain` and are Oddward's original
 implementation.
 

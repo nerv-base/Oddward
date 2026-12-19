@@ -9,7 +9,6 @@ import (
 	"errors"
 	"image"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -395,9 +394,8 @@ func (s *Shell) startWishIconWorker(head wishIconJob, tail *wishIconTailQueue) {
 			var pixels *image.RGBA
 			var err error
 			thumbHit := false
-			edge := wishIconEdgeFor(job.id)
 			if ctx.Err() == nil && thumbs != nil {
-				pixels = thumbs.Load(job.id, edge)
+				pixels = thumbs.Load(job.id, wishIconDecodeEdge)
 				thumbHit = pixels != nil
 			}
 			loadedAt := time.Now()
@@ -407,11 +405,11 @@ func (s *Shell) startWishIconWorker(head wishIconJob, tail *wishIconTailQueue) {
 				data, err = source.Image(ctx, job.id)
 				loadedAt = time.Now()
 				if err == nil && ctx.Err() == nil {
-					pixels, err = decodeWishIconAt(data, edge)
+					pixels, err = decodeWishIcon(data)
 				}
 				decodedAt = time.Now()
 				if err == nil && thumbs != nil {
-					_ = thumbs.Save(job.id, edge, pixels)
+					_ = thumbs.Save(job.id, wishIconDecodeEdge, pixels)
 				}
 			}
 			cancelled := ctx.Err() != nil
@@ -598,23 +596,9 @@ func (b *wishIconMedia) remember(id string, bitmap *ui.Bitmap) {
 	}
 }
 
-func wishIconEdgeFor(id string) int {
-	if strings.HasPrefix(id, "detail:") {
-		return wishDetailDecodeEdge
-	}
-	return wishIconDecodeEdge
-}
-
 // Decode only on the worker, with byte, header and pixel budgets before allocating
 // the source image. Preserve aspect ratio; the view places the result with contain.
 func decodeWishIcon(data []byte) (*image.RGBA, error) {
-	return decodeWishIconAt(data, wishIconDecodeEdge)
-}
-
-func decodeWishIconAt(data []byte, maxEdge int) (*image.RGBA, error) {
-	if maxEdge <= 0 {
-		maxEdge = wishIconDecodeEdge
-	}
 	if len(data) == 0 || len(data) > 2<<20 {
 		return nil, errors.New("wish icon exceeds byte budget or is empty")
 	}
@@ -630,7 +614,7 @@ func decodeWishIconAt(data []byte, maxEdge int) (*image.RGBA, error) {
 		return nil, err
 	}
 	w, h := config.Width, config.Height
-	if w <= maxEdge && h <= maxEdge {
+	if w <= wishIconDecodeEdge && h <= wishIconDecodeEdge {
 		if rgba, ok := picture.(*image.RGBA); ok && rgba.Bounds().Min == (image.Point{}) {
 			return rgba, nil
 		}
@@ -639,11 +623,11 @@ func decodeWishIconAt(data []byte, maxEdge int) (*image.RGBA, error) {
 		return pixels, nil
 	}
 	if w >= h {
-		h = max(1, h*maxEdge/w)
-		w = maxEdge
+		h = max(1, h*wishIconDecodeEdge/w)
+		w = wishIconDecodeEdge
 	} else {
-		w = max(1, w*maxEdge/h)
-		h = maxEdge
+		w = max(1, w*wishIconDecodeEdge/h)
+		h = wishIconDecodeEdge
 	}
 	return scaleWishIconToRGBA(picture, w, h), nil
 }

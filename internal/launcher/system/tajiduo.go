@@ -59,6 +59,7 @@ type TajiduoBackend struct {
 	curtainURL       string
 	curtainWeights   curtain.Weights
 	curtainWeightsAt time.Time
+	curtainRetryAt   time.Time
 }
 type tajiduoLink struct {
 	session   *tajiduo.Session

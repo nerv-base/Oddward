@@ -178,21 +178,19 @@ func canonicalProperty(id string) string {
 	return key
 }
 
-func weightFor(propID string, weights map[string]float64) float64 {
-	key := canonicalProperty(propID)
-	if key == "" || len(weights) == 0 {
-		return 0
+// 权重与高亮使用同一个匹配键，兼容两端不同的 base 后缀。
+func scoreProperty(prop Property, weights map[string]float64, highlight map[string]bool) ScoredProperty {
+	key := canonicalProperty(prop.ID)
+	if key != "" && weights[key] <= 0 {
+		alias, hasBase := strings.CutSuffix(key, "base")
+		if !hasBase {
+			alias = key + "base"
+		}
+		if weights[alias] > 0 {
+			key = alias
+		}
 	}
-	if v := weights[key]; v > 0 {
-		return v
-	}
-	if v := weights[strings.Replace(key, "base", "", 1)]; v > 0 {
-		return v
-	}
-	if v := weights[key+"base"]; v > 0 {
-		return v
-	}
-	return 0
+	return ScoredProperty{Property: prop, Weight: weights[key], Highlight: highlight[key]}
 }
 
 // ScoreCharacter computes the 350-point workshop score for one character.
@@ -234,8 +232,8 @@ func ScoreCharacter(w CharacterWeights, c Character) (Score, bool) {
 	}
 
 	var out Score
-	for _, item := range items {
-		core := !strings.HasPrefix(item.ID, "cell")
+	for i, item := range items {
+		core := i < len(c.Core)
 		area := 0
 		if !core {
 			area = pieceArea(item.ID)
@@ -244,28 +242,22 @@ func ScoreCharacter(w CharacterWeights, c Character) (Score, bool) {
 		subWeight := 0.0
 		subProps := make([]ScoredProperty, 0, len(item.Properties))
 		for _, prop := range item.Properties {
-			weight := weightFor(prop.ID, w.Sub)
-			subProps = append(subProps, ScoredProperty{
-				Property: prop, Weight: weight,
-				Highlight: w.Highlight[canonicalProperty(prop.ID)],
-			})
+			scored := scoreProperty(prop, w.Sub, w.Highlight)
+			subProps = append(subProps, scored)
 			if strings.TrimSpace(prop.Value) == "" {
 				continue
 			}
-			subWeight += weight
+			subWeight += scored.Weight
 		}
 		var score, max float64
 		mainProps := make([]ScoredProperty, 0, len(item.MainProperties))
 		if core {
 			mainWeight := 0.0
 			for _, prop := range item.MainProperties {
-				weight := weightFor(prop.ID, w.Main)
-				mainProps = append(mainProps, ScoredProperty{
-					Property: prop, Weight: weight,
-					Highlight: w.Highlight[canonicalProperty(prop.ID)],
-				})
-				if weight > mainWeight {
-					mainWeight = weight
+				scored := scoreProperty(prop, w.Main, w.Highlight)
+				mainProps = append(mainProps, scored)
+				if scored.Weight > mainWeight {
+					mainWeight = scored.Weight
 				}
 			}
 			score = (mainWeight*CoreMainMax + subWeight/maxWeight*CoreSubMax) * q
@@ -292,7 +284,7 @@ func ScoreCharacter(w CharacterWeights, c Character) (Score, bool) {
 }
 
 func pieceArea(id string) int {
-	rest := strings.TrimPrefix(id, "cell")
+	rest := strings.TrimPrefix(strings.ToLower(id), "cell")
 	prefix, _, _ := strings.Cut(rest, "_")
 	n, err := strconv.Atoi(prefix)
 	if err != nil || n <= 0 {

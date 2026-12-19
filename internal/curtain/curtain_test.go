@@ -160,3 +160,21 @@ func TestTotalGradeBands(t *testing.T) {
 		}
 	}
 }
+
+func TestScoreCharacterUsesSuitSlotsAndPropertyAliases(t *testing.T) {
+	w := CharacterWeights{
+		Main: map[string]float64{"critbase": 1}, Sub: map[string]float64{"atk": 1},
+		Highlight: map[string]bool{"critbase": true, "atk": true},
+	}
+	c := Character{
+		Core: []SuitItem{{ID: "cell_orange", MainProperties: []Property{{ID: "crit", Value: "30%"}}}},
+		Pie:  []SuitItem{{ID: "CELL2_style1_orange", Properties: []Property{{ID: "atkbase", Value: "10%"}}}},
+	}
+	score, ok := ScoreCharacter(w, c)
+	if !ok || len(score.Items) != 2 || !score.Items[0].Core || score.Items[1].Core || score.CoreScore != 50 || score.PieScore != 20 {
+		t.Fatalf("卡带与驱动块应按装备栏计分 %v", score)
+	}
+	if !score.Items[0].MainProperties[0].Highlight || !score.Items[1].Properties[0].Highlight {
+		t.Fatal("词条别名应同时匹配权重和高亮")
+	}
+}

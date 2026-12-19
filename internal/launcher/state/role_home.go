@@ -2,7 +2,10 @@
 
 package state
 
-import "time"
+import (
+	"fmt"
+	"time"
+)
 
 // RoleHistorySample is one previously observed role-home city-stamina reading.
 // It is a plain value so it can be persisted by the system adapter and passed
@@ -16,12 +19,13 @@ type RoleHistorySample struct {
 	Assumed bool
 }
 
-// WeekReset returns the most recent Monday 05:00 in local time, the weekly
-// reset point of 都市活力.
+var roleServerZone = time.FixedZone("UTC+8", 8*60*60)
+
+// WeekReset 返回最近一次国服都市活力重置时间（北京时间周一 05:00）。
 func WeekReset(now time.Time) time.Time {
-	local := now.In(time.Local)
+	local := now.In(roleServerZone)
 	daysSinceMonday := (int(local.Weekday()) + 6) % 7
-	reset := time.Date(local.Year(), local.Month(), local.Day(), 5, 0, 0, 0, time.Local).
+	reset := time.Date(local.Year(), local.Month(), local.Day(), 5, 0, 0, 0, roleServerZone).
 		AddDate(0, 0, -daysSinceMonday)
 	if reset.After(local) {
 		reset = reset.AddDate(0, 0, -7)
@@ -98,4 +102,15 @@ func CorrectRoleStatus(role CheckInRole, history []RoleHistorySample, now time.T
 		role.CityStaminaAssumed = true
 	}
 	return role
+}
+
+// CurtainScoreText 仅在确认有装备时显示评分状态，区分未评分与零分。
+func (ch CheckInCharacter) CurtainScoreText() string {
+	if !ch.CurtainEquipped {
+		return ""
+	}
+	if !ch.CurtainScored {
+		return "空幕 未评分"
+	}
+	return fmt.Sprintf("空幕 %.1f · %s", ch.CurtainScore, ch.CurtainGrade)
 }

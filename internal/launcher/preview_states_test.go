@@ -3,7 +3,6 @@
 package launcher
 
 import (
-	"image"
 	"image/color"
 	"image/png"
 	"os"
@@ -16,7 +15,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/nerv-base/Oddward/internal/gacha"
-	"github.com/nerv-base/Oddward/internal/gamemedia"
 	"github.com/nerv-base/Oddward/internal/launcher/state"
 )
 
@@ -404,6 +402,8 @@ func TestRenderMockStateFrames(t *testing.T) {
 		{"24g-gamedata-ready", func(s *Shell, _ *ui.Tester) {
 			s.Dispatch(state.Event{Kind: state.Navigate, Page: state.GameData})
 			c := previewCheckIn()
+			c.Role.CityStamina, c.Role.CityStaminaAssumed = c.Role.CityStaminaMax, true
+			c.Role.WeekRemain, c.Role.WeekRemainMissing = 0, true
 			c.Role.Details = &state.CheckInDetails{
 				CurtainReady: true,
 				Areas: []state.CheckInArea{
@@ -413,41 +413,10 @@ func TestRenderMockStateFrames(t *testing.T) {
 					{ID: "area-4", Name: "旧城商业街", Progress: 20, Total: 20},
 				},
 				Characters: []state.CheckInCharacter{
-					{ID: "1001", Name: "零", ElementType: "CHARACTER_ELEMENT_TYPE_COSMOS", Quality: "ITEM_QUALITY_ORANGE", Level: 60, MixLevel: 3, Likeability: 10, Awaken: 2,
-						CurtainEquipped: true, CurtainScored: true, CurtainScore: 278.5, CurtainGrade: "SSS", CurtainCore: 124.4, CurtainPie: 154.1,
-						CurtainItems: []state.CheckInCurtainItem{
-							{ID: "cosmos_orange", Name: "「失落光芒」", Level: 20, Score: 124.4, Max: 150, Grade: "SSS", Core: true,
-								MainProperties: []state.CheckInCurtainProperty{{ID: "critbase", Name: "暴击率", Value: "30%", Weight: 1, Highlight: true}},
-								Properties: []state.CheckInCurtainProperty{
-									{ID: "critdamagebase", Name: "暴击伤害", Value: "20%", Weight: 1, Highlight: true},
-									{ID: "atkup", Name: "攻击力百分比", Value: "12.5%", Weight: 0.8, Highlight: true},
-									{ID: "atkadd", Name: "攻击力", Value: "80", Weight: 0.25},
-									{ID: "defadd", Name: "防御力", Value: "80"},
-								}},
-							{ID: "cell3_style3_1_orange", Name: "「静默回响」", Level: 20, Area: 3, Score: 24.6, Max: 30, Grade: "SSS",
-								MainProperties: []state.CheckInCurtainProperty{{ID: "atkadd", Name: "攻击力", Value: "63"}},
-								Properties: []state.CheckInCurtainProperty{
-									{ID: "critbase", Name: "暴击率", Value: "3%", Weight: 1, Highlight: true},
-									{ID: "critdamagebase", Name: "暴击伤害", Value: "6%", Weight: 1, Highlight: true},
-									{ID: "atkup", Name: "攻击力百分比", Value: "5%", Weight: 0.8, Highlight: true},
-									{ID: "defadd", Name: "防御力", Value: "24"},
-								}},
-							{ID: "cell2_style1_1_orange", Name: "「微光」", Level: 20, Area: 2, Score: 17.1, Max: 20, Grade: "ACE",
-								MainProperties: []state.CheckInCurtainProperty{{ID: "atkadd", Name: "攻击力", Value: "42"}},
-								Properties: []state.CheckInCurtainProperty{
-									{ID: "critbase", Name: "暴击率", Value: "2%", Weight: 1, Highlight: true},
-									{ID: "critdamagebase", Name: "暴击伤害", Value: "4%", Weight: 1, Highlight: true},
-									{ID: "atkadd", Name: "攻击力", Value: "24", Weight: 0.25},
-									{ID: "hpmaxup", Name: "生命值百分比", Value: "3.75%"},
-								}},
-						},
-					},
-					{ID: "1002", Name: "薄荷", ElementType: "CHARACTER_ELEMENT_TYPE_NATURE", Quality: "ITEM_QUALITY_ORANGE", Level: 60, MixLevel: 2, Likeability: 8, Awaken: 1,
-						CurtainEquipped: true, CurtainScored: true, CurtainScore: 253.7, CurtainGrade: "SS", CurtainCore: 110.3, CurtainPie: 143.4},
-					{ID: "1003", Name: "早雾", ElementType: "CHARACTER_ELEMENT_TYPE_PSYCHE", Quality: "ITEM_QUALITY_ORANGE", Level: 50, MixLevel: 1, Likeability: 7, Awaken: 1,
-						CurtainEquipped: true, CurtainScored: true, CurtainScore: 220.4, CurtainGrade: "S", CurtainCore: 98.5, CurtainPie: 121.9},
-					{ID: "1004", Name: "娜娜莉", ElementType: "CHARACTER_ELEMENT_TYPE_INCANTATION", Quality: "ITEM_QUALITY_ORANGE", Level: 50, MixLevel: 4, Likeability: 9, Awaken: 3,
-						CurtainEquipped: true},
+					{ID: "1001", Name: "零", ElementType: "CHARACTER_ELEMENT_TYPE_COSMOS", Quality: "ITEM_QUALITY_ORANGE", Level: 60, MixLevel: 3, Likeability: 10, Awaken: 2, CurtainEquipped: true, CurtainScored: true, CurtainScore: 253.7, CurtainGrade: "SS"},
+					{ID: "1002", Name: "薄荷", ElementType: "CHARACTER_ELEMENT_TYPE_NATURE", Quality: "ITEM_QUALITY_ORANGE", Level: 60, MixLevel: 2, Likeability: 8, Awaken: 1, CurtainEquipped: true},
+					{ID: "1003", Name: "早雾", ElementType: "CHARACTER_ELEMENT_TYPE_PSYCHE", Quality: "ITEM_QUALITY_ORANGE", Level: 50, MixLevel: 1, Likeability: 7, Awaken: 1},
+					{ID: "1004", Name: "娜娜莉", ElementType: "CHARACTER_ELEMENT_TYPE_INCANTATION", Quality: "ITEM_QUALITY_ORANGE", Level: 50, MixLevel: 4, Likeability: 9, Awaken: 3},
 					{ID: "1005", Name: "阿德勒", ElementType: "CHARACTER_ELEMENT_TYPE_CHAOS", Quality: "ITEM_QUALITY_PURPLE", Level: 40, MixLevel: 2, Likeability: 6, Awaken: 4},
 					{ID: "1006", Name: "法帝娅", ElementType: "CHARACTER_ELEMENT_TYPE_LAKSHANA", Quality: "ITEM_QUALITY_PURPLE", Level: 40, MixLevel: 1, Likeability: 5, Awaken: 2},
 				},
@@ -466,13 +435,6 @@ func TestRenderMockStateFrames(t *testing.T) {
 					s.wishIcons.remember(id, ui.NewBitmap(pixels))
 				}
 			}
-		}},
-		{"24h-gamedata-curtain-detail", func(s *Shell, _ *ui.Tester) {
-			setupCurtainDetailPreview(t, s)
-		}},
-		{"24i-gamedata-curtain-detail-hc", func(s *Shell, tt *ui.Tester) {
-			tt.SetPreferences(ui.Preferences{HighContrast: true, ReduceTransparency: true, ReduceMotion: true})
-			setupCurtainDetailPreview(t, s)
 		}},
 		{"26-update-pill", func(s *Shell, _ *ui.Tester) {
 			loaded(s)
@@ -1057,249 +1019,4 @@ func setupGalleryPreviewWall(s *Shell, mode state.GalleryViewMode) {
 			s.gallery.images.remember(galleryThumbKey{assetID: a.ID, edge: galleryThumbEdgeL1}, ui.NewBitmap(px))
 		}
 	}
-}
-
-func setupCurtainDetailPreview(t *testing.T, s *Shell) {
-	t.Helper()
-	s.Dispatch(state.Event{Kind: state.Navigate, Page: state.GameData})
-	c := previewCheckIn()
-	c.Role.Details = &state.CheckInDetails{
-		CurtainReady: true,
-		Areas: []state.CheckInArea{
-			{ID: "area-1", Name: "新港", Progress: 24, Total: 30},
-			{ID: "area-2", Name: "米格尔区", Progress: 18, Total: 25},
-		},
-		Characters: []state.CheckInCharacter{
-			{ID: "1001", Name: "妮夏", ElementType: "CHARACTER_ELEMENT_TYPE_PSYCHE", Quality: "ITEM_QUALITY_ORANGE", Level: 80, MixLevel: 0, Likeability: 10, Awaken: 1,
-				Properties: []state.CheckInCharacterProperty{
-					{ID: "hpmax", Name: "生命值", Value: "24,507.2"},
-					{ID: "atk", Name: "攻击力", Value: "2,394.2"},
-					{ID: "def", Name: "防御力", Value: "975.8"},
-					{ID: "critbase", Name: "暴击率", Value: "44.6%"},
-					{ID: "critdamagebase", Name: "暴击伤害", Value: "102%"},
-					{ID: "damageupall", Name: "通用伤害增强", Value: "14%"},
-					{ID: "damageuppsychebase", Name: "魂属性异能伤害增强", Value: "0%"},
-					{ID: "damageupmindbase", Name: "心灵伤害增强", Value: "37.5%"},
-				},
-				Fork: state.CheckInCharacterFork{
-					ID: "fork_wushoutieyu", Name: "e8=Q#", Quality: "ITEM_QUALITY_ORANGE",
-					Level: 70, MixLevel: 0,
-				},
-				CurtainEquipped: true, CurtainScored: true, CurtainScore: 253.7, CurtainGrade: "SS", CurtainCore: 103.3, CurtainPie: 150.4,
-				CurtainItems: []state.CheckInCurtainItem{
-					{ID: "psyche_orange", Name: "「静谧山庄」", Level: 20, Score: 103.3, Max: 150, Grade: "SS", Core: true,
-						MainProperties: []state.CheckInCurtainProperty{{ID: "damageupmindbase", Name: "心灵伤害增强", Value: "37.5%", Weight: 1, Highlight: true}},
-						Properties: []state.CheckInCurtainProperty{
-							{ID: "hpmaxup", Name: "生命值百分比", Value: "12.5%", Weight: 0.8, Highlight: true},
-							{ID: "atkup", Name: "攻击力百分比", Value: "12.5%", Weight: 0.2},
-							{ID: "damageupall", Name: "通用伤害增强", Value: "10%", Weight: 1, Highlight: true},
-							{ID: "critdamagebase", Name: "暴击伤害", Value: "20%", Weight: 1, Highlight: true},
-						}},
-					{ID: "cell2_style1_1_orange", Name: "II型驱动", Level: 20, Area: 2, Score: 10.8, Max: 20, Grade: "S",
-						Properties: []state.CheckInCurtainProperty{
-							{ID: "atkup", Name: "攻击力百分比", Value: "2.5%"},
-							{ID: "critbase", Name: "暴击率", Value: "2%", Weight: 1, Highlight: true},
-							{ID: "hpmaxup", Name: "生命值百分比", Value: "2.5%", Weight: 0.8, Highlight: true},
-							{ID: "atkadd", Name: "攻击力", Value: "16"},
-						}},
-					{ID: "cell2_style1_1_orange", Name: "II型驱动", Level: 20, Area: 2, Score: 14.3, Max: 20, Grade: "SSS",
-						Properties: []state.CheckInCurtainProperty{
-							{ID: "unbalintensitybase", Name: "倾陷强度", Value: "12"},
-							{ID: "critdamagebase", Name: "暴击伤害", Value: "4%", Weight: 1, Highlight: true},
-							{ID: "critbase", Name: "暴击率", Value: "2%", Weight: 1, Highlight: true},
-							{ID: "atkadd", Name: "攻击力", Value: "16"},
-						}},
-					{ID: "cell4_style2_1_orange", Name: "IV型驱动", Level: 20, Area: 4, Score: 31.1, Max: 40, Grade: "SSS",
-						Properties: []state.CheckInCurtainProperty{
-							{ID: "critbase", Name: "暴击率", Value: "4%", Weight: 1, Highlight: true},
-							{ID: "atkup", Name: "攻击力百分比", Value: "5%"},
-							{ID: "defup", Name: "防御力百分比", Value: "7%"},
-							{ID: "critdamagebase", Name: "暴击伤害", Value: "8%", Weight: 1, Highlight: true},
-						}},
-					{ID: "cell4_style1_1_orange", Name: "IV型驱动", Level: 20, Area: 4, Score: 31.1, Max: 40, Grade: "SSS",
-						Properties: []state.CheckInCurtainProperty{
-							{ID: "atkup", Name: "攻击力百分比", Value: "5%"},
-							{ID: "critdamagebase", Name: "暴击伤害", Value: "8%", Weight: 1, Highlight: true},
-							{ID: "hpmaxup", Name: "生命值百分比", Value: "5%", Weight: 0.8, Highlight: true},
-							{ID: "critbase", Name: "暴击率", Value: "4%", Weight: 1, Highlight: true},
-						}},
-					{ID: "cell2_style2_1_orange", Name: "II型驱动", Level: 20, Area: 2, Score: 15.2, Max: 20, Grade: "SSS",
-						Properties: []state.CheckInCurtainProperty{
-							{ID: "critbase", Name: "暴击率", Value: "2%", Weight: 1, Highlight: true},
-							{ID: "atkup", Name: "攻击力百分比", Value: "2.5%"},
-							{ID: "damageupall", Name: "通用伤害增强", Value: "2%", Weight: 1, Highlight: true},
-							{ID: "atkadd", Name: "攻击力", Value: "16"},
-						}},
-					{ID: "cell2_style2_1_orange", Name: "II型驱动", Level: 20, Area: 2, Score: 13.7, Max: 20, Grade: "SS",
-						Properties: []state.CheckInCurtainProperty{
-							{ID: "critdamagebase", Name: "暴击伤害", Value: "4%", Weight: 1, Highlight: true},
-							{ID: "hpmaxup", Name: "生命值百分比", Value: "2.5%", Weight: 0.8, Highlight: true},
-							{ID: "defadd", Name: "防御力", Value: "24"},
-							{ID: "atkadd", Name: "攻击力", Value: "16"},
-						}},
-					{ID: "cell4_style5_1_orange", Name: "IV型驱动", Level: 20, Area: 4, Score: 34.3, Max: 40, Grade: "ACE",
-						Properties: []state.CheckInCurtainProperty{
-							{ID: "critbase", Name: "暴击率", Value: "4%", Weight: 1, Highlight: true},
-							{ID: "critdamagebase", Name: "暴击伤害", Value: "8%", Weight: 1, Highlight: true},
-							{ID: "damageupall", Name: "通用伤害增强", Value: "4%", Weight: 1, Highlight: true},
-							{ID: "atkadd", Name: "攻击力", Value: "32"},
-						}},
-				},
-			},
-			{ID: "1002", Name: "薄荷", ElementType: "CHARACTER_ELEMENT_TYPE_NATURE", Quality: "ITEM_QUALITY_ORANGE", Level: 60, MixLevel: 2, Likeability: 8, Awaken: 1,
-				CurtainEquipped: true, CurtainScored: true, CurtainScore: 278.5, CurtainGrade: "SSS", CurtainCore: 124.4, CurtainPie: 154.1},
-			{ID: "1003", Name: "早雾", ElementType: "CHARACTER_ELEMENT_TYPE_COSMOS", Quality: "ITEM_QUALITY_ORANGE", Level: 50, MixLevel: 1, Likeability: 7, Awaken: 1,
-				CurtainEquipped: true, CurtainScored: true, CurtainScore: 220.4, CurtainGrade: "S", CurtainCore: 98.5, CurtainPie: 121.9},
-			{ID: "1004", Name: "娜娜莉", ElementType: "CHARACTER_ELEMENT_TYPE_INCANTATION", Quality: "ITEM_QUALITY_ORANGE", Level: 50, MixLevel: 4, Likeability: 9, Awaken: 3,
-				CurtainEquipped: true},
-		},
-		RealEstate: state.CheckInCollection{Own: 3, Total: 9, ShowName: "新港海景公寓"},
-		Vehicle:    state.CheckInCollection{Own: 4, Total: 12, ShowName: "幻影 GT"},
-	}
-	c.CurtainDetailRoleID = "1001"
-	s.Model.CheckIn = c
-	for id, rgba := range map[string]color.RGBA{
-		"1001": {125, 170, 240, 255},
-		"1002": {105, 210, 165, 255},
-		"1003": {235, 195, 110, 255},
-		"1004": {225, 120, 150, 255},
-	} {
-		if pixels, err := decodeWishIcon(bannerTestImage(t, 64, 64, false, rgba)); err == nil {
-			s.wishIcons.remember(id, ui.NewBitmap(pixels))
-		}
-	}
-	// Synthetic transparent-background silhouette icons for previewing 角色立绘 & 空幕 & 弧盘 artwork.
-	s.wishIcons.remember(gamemedia.DetailKey("1001"), ui.NewBitmap(syntheticCharacterBanner(color.RGBA{135, 168, 255, 255})))
-	s.wishIcons.remember("fork_wushoutieyu", ui.NewBitmap(syntheticArcIcon(color.RGBA{255, 196, 98, 255})))
-	s.wishIcons.remember(gamemedia.DriveKey("psyche_orange"), ui.NewBitmap(syntheticCoreIcon(color.RGBA{255, 194, 92, 255})))
-	s.wishIcons.remember(gamemedia.DriveKey("cell2_style1_1_orange"), ui.NewBitmap(syntheticPolyominoIcon([][2]int{{0, 0}, {1, 0}}, color.RGBA{255, 198, 102, 255})))
-	s.wishIcons.remember(gamemedia.DriveKey("cell2_style2_1_orange"), ui.NewBitmap(syntheticPolyominoIcon([][2]int{{0, 0}, {0, 1}}, color.RGBA{255, 198, 102, 255})))
-	s.wishIcons.remember(gamemedia.DriveKey("cell4_style1_1_orange"), ui.NewBitmap(syntheticPolyominoIcon([][2]int{{0, 0}, {0, 1}, {0, 2}, {0, 3}}, color.RGBA{255, 176, 82, 255})))
-	s.wishIcons.remember(gamemedia.DriveKey("cell4_style2_1_orange"), ui.NewBitmap(syntheticPolyominoIcon([][2]int{{0, 0}, {0, 1}, {1, 1}, {2, 1}}, color.RGBA{255, 186, 86, 255})))
-	s.wishIcons.remember(gamemedia.DriveKey("cell4_style5_1_orange"), ui.NewBitmap(syntheticPolyominoIcon([][2]int{{0, 0}, {1, 0}, {2, 0}, {3, 0}}, color.RGBA{255, 194, 96, 255})))
-	if dir := os.Getenv("ODDWARD_PREVIEW_CHAR_ASSETS_DIR"); dir != "" {
-		loadOpt := func(key, file string, edge int) {
-			if raw, err := os.ReadFile(filepath.Join(dir, file)); err == nil {
-				if px, err := decodeWishIconAt(raw, edge); err == nil {
-					s.wishIcons.remember(key, ui.NewBitmap(px))
-				}
-			}
-		}
-		loadOpt(gamemedia.DetailKey("1001"), "detail-1078.png", wishDetailDecodeEdge)
-		loadOpt("1001", "avatar-1004.png", wishIconDecodeEdge)
-		loadOpt("fork_wushoutieyu", "fork-fork_wushoutieyu.png", wishIconDecodeEdge)
-		loadOpt(gamemedia.DriveKey("psyche_orange"), "drive-psyche_orange.png", wishIconDecodeEdge)
-		loadOpt(gamemedia.DriveKey("cell2_style1_1_orange"), "drive-cell2_style1_1_orange.png", wishIconDecodeEdge)
-		loadOpt(gamemedia.DriveKey("cell2_style2_1_orange"), "drive-cell2_style2_1_orange.png", wishIconDecodeEdge)
-		loadOpt(gamemedia.DriveKey("cell4_style1_1_orange"), "drive-cell4_style1_1_orange.png", wishIconDecodeEdge)
-		loadOpt(gamemedia.DriveKey("cell4_style2_1_orange"), "drive-cell4_style2_1_orange.png", wishIconDecodeEdge)
-		loadOpt(gamemedia.DriveKey("cell4_style5_1_orange"), "drive-cell4_style5_1_orange.png", wishIconDecodeEdge)
-	}
-}
-
-func syntheticCharacterBanner(accent color.RGBA) *image.RGBA {
-	w, h := 512, 322
-	img := image.NewRGBA(image.Rect(0, 0, w, h))
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			fx, fy := float64(x)/float64(w), float64(y)/float64(h)
-			// Atmospheric studio backdrop gradient.
-			r := uint8(24 + fx*28 + (1-fy)*22)
-			g := uint8(26 + fx*22 + (1-fy)*18)
-			b := uint8(38 + (1-fx)*26)
-			// Soft golden key light halo behind silhouette.
-			dx, dy := (fx-0.42)*1.6, fy-0.44
-			d := dx*dx + dy*dy
-			if d < 0.30 {
-				glow := (1 - d/0.30) * 0.55
-				r = uint8(min(255, float64(r)+float64(accent.R)*glow))
-				g = uint8(min(255, float64(g)+float64(accent.G)*glow))
-				b = uint8(min(255, float64(b)+float64(accent.B)*glow))
-			}
-			// Stylized editorial shoulder + head silhouette.
-			hx, hy := (fx-0.44)*1.6, fy-0.36
-			head := hx*hx+hy*hy < 0.032
-			sx, sy := (fx-0.44)*1.1, fy-0.96
-			shoulders := sy > -0.42 && sx*sx*1.4+sy*sy*0.9 < 0.22
-			if head || shoulders {
-				r = uint8(min(255, float64(r)*0.35+float64(accent.R)*0.22+32))
-				g = uint8(min(255, float64(g)*0.35+float64(accent.G)*0.20+34))
-				b = uint8(min(255, float64(b)*0.35+float64(accent.B)*0.18+46))
-			}
-			img.SetRGBA(x, y, color.RGBA{r, g, b, 255})
-		}
-	}
-	return img
-}
-
-func syntheticArcIcon(accent color.RGBA) *image.RGBA {
-	img := image.NewRGBA(image.Rect(0, 0, 96, 96))
-	cx, cy := 48, 48
-	for y := 0; y < 96; y++ {
-		for x := 0; x < 96; x++ {
-			dx, dy := x-cx, y-cy
-			d2 := dx*dx + dy*dy
-			if d2 <= 36*36 && d2 >= 24*24 {
-				img.SetRGBA(x, y, accent)
-			} else if d2 < 24*24 && d2 >= 10*10 {
-				img.SetRGBA(x, y, color.RGBA{34, 38, 52, 235})
-			} else if d2 < 10*10 && d2 >= 5*5 {
-				img.SetRGBA(x, y, color.RGBA{240, 244, 250, 220})
-			}
-		}
-	}
-	return img
-}
-
-func syntheticCoreIcon(accent color.RGBA) *image.RGBA {
-	img := image.NewRGBA(image.Rect(0, 0, 96, 96))
-	body := color.RGBA{34, 38, 52, 255}
-	rim := accent
-	fillRect := func(x0, y0, x1, y1 int, col color.RGBA) {
-		for y := y0; y < y1; y++ {
-			for x := x0; x < x1; x++ {
-				img.SetRGBA(x, y, col)
-			}
-		}
-	}
-	fillRect(10, 18, 86, 78, rim)
-	fillRect(13, 21, 83, 75, body)
-	fillRect(18, 26, 78, 36, accent)
-	fillRect(24, 44, 42, 62, color.RGBA{240, 244, 250, 220})
-	fillRect(54, 44, 72, 62, color.RGBA{240, 244, 250, 220})
-	fillRect(29, 49, 37, 57, body)
-	fillRect(59, 49, 67, 57, body)
-	return img
-}
-
-func syntheticPolyominoIcon(cells [][2]int, accent color.RGBA) *image.RGBA {
-	img := image.NewRGBA(image.Rect(0, 0, 96, 96))
-	maxX, maxY := 0, 0
-	for _, c := range cells {
-		if c[0] > maxX {
-			maxX = c[0]
-		}
-		if c[1] > maxY {
-			maxY = c[1]
-		}
-	}
-	cols, rows := maxX+1, maxY+1
-	step := 24
-	totalW, totalH := cols*step, rows*step
-	ox, oy := (96-totalW)/2, (96-totalH)/2
-	inner := color.RGBA{uint8(int(accent.R) / 2), uint8(int(accent.G) / 2), uint8(int(accent.B) / 2), 235}
-	for _, c := range cells {
-		x0, y0 := ox+c[0]*step+2, oy+c[1]*step+2
-		x1, y1 := x0+step-4, y0+step-4
-		for y := y0; y < y1; y++ {
-			for x := x0; x < x1; x++ {
-				if x < x0+2 || x >= x1-2 || y < y0+2 || y >= y1-2 {
-					img.SetRGBA(x, y, accent)
-				} else {
-					img.SetRGBA(x, y, inner)
-				}
-			}
-		}
-	}
-	return img
 }

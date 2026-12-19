@@ -7,32 +7,35 @@ import (
 	"time"
 )
 
-func localTime(year int, month time.Month, day, hour, minute int) time.Time {
-	return time.Date(year, month, day, hour, minute, 0, 0, time.Local)
+func roleServerTime(year int, month time.Month, day, hour, minute int) time.Time {
+	return time.Date(year, month, day, hour, minute, 0, 0, time.FixedZone("UTC+8", 8*60*60))
 }
 
-func TestWeekResetUsesMondayFiveLocal(t *testing.T) {
-	// 2026-12-18 is a Friday.
-	reset := WeekReset(localTime(2026, 12, 18, 12, 0))
-	want := localTime(2026, 12, 14, 5, 0)
+func TestWeekResetUsesMondayFiveServerTime(t *testing.T) {
+	// 模拟设备使用其他时区，国服的重置点仍然相同。
+	original := time.Local
+	time.Local = time.UTC
+	t.Cleanup(func() { time.Local = original })
+	reset := WeekReset(roleServerTime(2026, 12, 18, 12, 0))
+	want := roleServerTime(2026, 12, 14, 5, 0)
 	if !reset.Equal(want) {
 		t.Fatalf("WeekReset = %v, want %v", reset, want)
 	}
 	// Monday before 05:00 still belongs to last week's reset.
-	reset = WeekReset(localTime(2026, 12, 14, 4, 59))
-	want = localTime(2026, 12, 7, 5, 0)
+	reset = WeekReset(roleServerTime(2026, 12, 14, 4, 59))
+	want = roleServerTime(2026, 12, 7, 5, 0)
 	if !reset.Equal(want) {
 		t.Fatalf("WeekReset before boundary = %v, want %v", reset, want)
 	}
-	reset = WeekReset(localTime(2026, 12, 14, 5, 0))
-	want = localTime(2026, 12, 14, 5, 0)
+	reset = WeekReset(roleServerTime(2026, 12, 14, 5, 0))
+	want = roleServerTime(2026, 12, 14, 5, 0)
 	if !reset.Equal(want) {
 		t.Fatalf("WeekReset at boundary = %v, want %v", reset, want)
 	}
 }
 
 func TestCorrectRoleStatusCityStaminaWeeklyLazyReset(t *testing.T) {
-	now := localTime(2026, 12, 18, 12, 0)
+	now := roleServerTime(2026, 12, 18, 12, 0)
 	reset := WeekReset(now)
 	base := func(value, maxValue, dayValue int) CheckInRole {
 		return CheckInRole{CityStamina: value, CityStaminaMax: maxValue, DayValue: dayValue, FetchedAt: now}
@@ -102,4 +105,19 @@ func TestCorrectRoleStatusCityStaminaWeeklyLazyReset(t *testing.T) {
 			t.Fatalf("corrected = %+v", got)
 		}
 	})
+}
+
+func TestCurtainScoreText(t *testing.T) {
+	for _, tc := range []struct {
+		character CheckInCharacter
+		want      string
+	}{
+		{CheckInCharacter{}, ""},
+		{CheckInCharacter{CurtainEquipped: true}, "空幕 未评分"},
+		{CheckInCharacter{CurtainEquipped: true, CurtainScored: true, CurtainGrade: "D"}, "空幕 0.0 · D"},
+	} {
+		if got := tc.character.CurtainScoreText(); got != tc.want {
+			t.Fatalf("空幕摘要 %q，预期 %q", got, tc.want)
+		}
+	}
 }

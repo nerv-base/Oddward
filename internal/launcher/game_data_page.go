@@ -30,18 +30,13 @@ type gameDataPageData struct {
 	CanLaunch     bool
 	Image         func(string) *ui.Bitmap
 
-	OnLoad          func()
-	OnStatus        func()
-	OnRelink        func()
-	OnStartGame     func()
-	OnCurtainDetail func(string)
+	OnLoad      func()
+	OnStatus    func()
+	OnRelink    func()
+	OnStartGame func()
 }
 
 func (s *Shell) gameDataPage(data gameDataPageData) {
-	if ch, idx, all, ok := curtainDetailLookup(s.Model); ok {
-		s.gameDataCharacterDetailPage(ch, idx, all)
-		return
-	}
 	c := ui.Current()
 	toneText := s.toneText()
 	surface := canvas("gamedata-surface")
@@ -76,19 +71,19 @@ func (s *Shell) gameDataPage(data gameDataPageData) {
 						if wide {
 							ui.Row().Key("gamedata-bento").Style(style.Width(style.Fill), style.Gap(18), style.Align(style.Start)).Children(func() {
 								ui.Column().Style(style.Grow(58), style.Basis(0), style.MinWidth(0)).Children(func() {
-									s.gameDataCharactersCard(details.Characters, data.Role.CharCount, toneText, 2, data.Image, details.CurtainReady, data.OnCurtainDetail)
+									s.gameDataCharactersCard(details.Characters, data.Role.CharCount, toneText, 2, data.Image)
 								})
 								ui.Column().Style(style.Grow(42), style.Basis(0), style.MinWidth(0)).Children(func() {
 									s.gameDataExplorationAndAssetsSheet(details.Areas, details.RealEstate, details.Vehicle, toneText)
 								})
 							})
 						} else {
-							s.gameDataCharactersCard(details.Characters, data.Role.CharCount, toneText, 2, data.Image, details.CurtainReady, data.OnCurtainDetail)
+							s.gameDataCharactersCard(details.Characters, data.Role.CharCount, toneText, 2, data.Image)
 							s.gameDataExplorationAndAssetsSheet(details.Areas, details.RealEstate, details.Vehicle, toneText)
 						}
 					})
 				}
-				ui.Text("数值来自塔吉多与异环工坊权重；都市活力周重置未回填时按上限显示，空幕评分按公开权重计算，未提供的字段保持为空。").
+				ui.Text("角色数据来自塔吉多。空幕评分按异环工坊公开权重计算，满分 350。").
 					Style(style.FontSize(checkinTextCaption), style.TextColor(muted), style.Padding(0, 4), style.LineHeight(1.5))
 			})
 		})
@@ -260,15 +255,9 @@ func (s *Shell) gameDataRoleCard(data gameDataPageData, toneText style.Color) {
 	})
 }
 
-func (s *Shell) gameDataCharactersCard(characters []state.CheckInCharacter, total int, toneText style.Color, perRow int, lookup func(string) *ui.Bitmap, curtainReady bool, onDetail func(string)) {
+func (s *Shell) gameDataCharactersCard(characters []state.CheckInCharacter, total int, toneText style.Color, perRow int, lookup func(string) *ui.Bitmap) {
 	if len(characters) == 0 {
 		return
-	}
-	scored := 0
-	for _, ch := range characters {
-		if ch.CurtainScored {
-			scored++
-		}
 	}
 	card := checkInCard("gamedata-characters").Style(style.Padding(16, 22), style.Gap(10))
 	card.Label("角色收集")
@@ -279,9 +268,6 @@ func (s *Shell) gameDataCharactersCard(characters []state.CheckInCharacter, tota
 			label := fmt.Sprintf("已读取 %d 名", len(characters))
 			if total > len(characters) {
 				label += fmt.Sprintf(" · 服务器报告共 %d 名", total)
-			}
-			if curtainReady && scored > 0 {
-				label += fmt.Sprintf(" · 空幕评分 %d 名", scored)
 			}
 			mono(label, 11.5).Style(style.TextColor(muted))
 		})
@@ -297,19 +283,12 @@ func (s *Shell) gameDataCharactersCard(characters []state.CheckInCharacter, tota
 						verticalHairline()
 					}
 					if start+i < len(characters) {
-						s.gameDataCharacterEntry(characters[start+i], start+i, toneText, lookup, curtainReady, onDetail)
+						s.gameDataCharacterEntry(characters[start+i], start+i, toneText, lookup)
 					} else {
 						ui.Box().Style(style.Grow(1), style.Basis(0))
 					}
 				}
 			})
-		}
-		if curtainReady {
-			ui.Text("空幕评分 350 满分制，角色权重数据来源：异环工坊开放接口；未装备的角色不评分。").
-				Style(style.FontSize(checkinTextCaption), style.TextColor(muted), style.LineHeight(1.4))
-		} else {
-			ui.Text("空幕评分暂不可用：未能获取角色装备或异环工坊权重。").
-				Style(style.FontSize(checkinTextCaption), style.TextColor(muted), style.LineHeight(1.4))
 		}
 	})
 }
@@ -328,49 +307,10 @@ func gameDataQualityColor(code string, fallback style.Color) style.Color {
 	return fallback
 }
 
-// characterPortrait renders a character's cached official square portrait
-// framed by a quality-tinted rim, falling back to a clean initial monogram when
-// the image is unavailable.
-func (s *Shell) characterPortrait(ch state.CheckInCharacter, img *ui.Bitmap, size, radius float32, key string) {
-	c := ui.Current()
-	prefs := c.Preferences()
-	opaque := prefs.HighContrast || prefs.ReduceTransparency
-	qColor := gameDataQualityColor(ch.Quality, s.toneText())
-	bg := qColor.Alpha(.12)
-	border := qColor.Alpha(.58)
-	if opaque {
-		bg = s.theme.Surface
-		border = qColor
-	}
-	if img != nil {
-		ui.Box().Style(
-			style.Width(size), style.Height(size), style.NoShrink(true),
-			style.Radius(radius), style.Overflow(style.Clip),
-			style.Background(bg), style.BorderWidth(1.5), style.BorderColor(border),
-		).Children(func() {
-			ui.Image(img).Fit(ui.Contain).Key(key).Style(style.Width(style.Fill), style.Height(style.Fill)).Label(ch.Name)
-		})
-		return
-	}
-	initial := "?"
-	if r, _ := utf8.DecodeRuneInString(ch.Name); r != utf8.RuneError && ch.Name != "" {
-		initial = string(r)
-	}
-	fontSize := max(size*0.39, 14)
-	ui.Box().Key(key).Role(ui.RoleImage).Label(ch.Name+"，头像不可用").Style(
-		style.Width(size), style.Height(size), style.NoShrink(true),
-		style.Radius(radius), style.Overflow(style.Clip),
-		style.Background(bg), style.BorderWidth(1.5), style.BorderColor(border),
-		style.Justify(style.Center), style.Align(style.Center),
-	).Children(func() {
-		ui.Text(initial).Style(style.FontSize(fontSize), style.FontWeight(700), style.TextColor(qColor.Mix(pureWhite, .28)), style.SingleLine(true)).PassThrough(true)
-	})
-}
-
 // gameDataCharacterEntry renders one borderless roster entry with the
 // character's cached official square portrait (framed by a subtle quality rim)
 // and falls back to a clean initial monogram when the image is unavailable.
-func (s *Shell) gameDataCharacterEntry(ch state.CheckInCharacter, idx int, toneText style.Color, lookup func(string) *ui.Bitmap, curtainReady bool, onDetail func(string)) {
+func (s *Shell) gameDataCharacterEntry(ch state.CheckInCharacter, idx int, toneText style.Color, lookup func(string) *ui.Bitmap) {
 	c := ui.Current()
 	prefs := c.Preferences()
 	opaque := prefs.HighContrast || prefs.ReduceTransparency
@@ -380,30 +320,37 @@ func (s *Shell) gameDataCharacterEntry(ch state.CheckInCharacter, idx int, toneT
 		img = lookup(ch.ID)
 	}
 	iconKey := fmt.Sprintf("gamedata-char-icon-%d-%s", idx, ch.ID)
-	entry := ui.Row().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Padding(5, 6), style.Align(style.Center), style.Gap(11), style.Radius(10))
-	clickable := (curtainReady || len(ch.Properties) > 0 || ch.Fork.ID != "" || ch.Fork.Name != "") && onDetail != nil
-	if clickable {
-		hoverFill := style.RGBA(255, 255, 255, .055)
-		pressFill := style.RGBA(255, 255, 255, .09)
-		if opaque {
-			hoverFill = s.theme.SurfaceHover
-			pressFill = s.theme.SurfaceHover
-		}
-		entry.Style(
-			style.Cursor(style.CursorPointer),
-			style.Hover(style.Background(hoverFill)),
-			style.FocusVisible(style.Of(style.Background(hoverFill), style.BorderWidth(1), style.BorderColor(toneText.Alpha(.65)))),
-			style.Pressed(style.Background(pressFill)),
-		).Role(ui.RoleButton).
-			Label("查看 " + ch.Name + " 的空幕详情").OnClick(func() { onDetail(ch.ID) })
-		if tr := s.colorTransition(); tr != (style.Attr{}) {
-			entry.Style(tr)
-		}
-	} else {
-		entry.Label("角色 " + ch.Name)
+	bg := qColor.Alpha(.12)
+	border := qColor.Alpha(.58)
+	if opaque {
+		bg = s.theme.Surface
+		border = qColor
 	}
+	entry := ui.Row().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Padding(3, 2), style.Align(style.Center), style.Gap(11))
+	entry.Label("角色 " + ch.Name)
 	entry.Children(func() {
-		s.characterPortrait(ch, img, gameDataAvatarSize, gameDataAvatarRadius, iconKey)
+		if img != nil {
+			ui.Box().Style(
+				style.Width(gameDataAvatarSize), style.Height(gameDataAvatarSize), style.NoShrink(true),
+				style.Radius(gameDataAvatarRadius), style.Overflow(style.Clip),
+				style.Background(bg), style.BorderWidth(1.5), style.BorderColor(border),
+			).Children(func() {
+				ui.Image(img).Fit(ui.Contain).Key(iconKey).Style(style.Width(style.Fill), style.Height(style.Fill)).Label(ch.Name)
+			})
+		} else {
+			initial := "?"
+			if r, _ := utf8.DecodeRuneInString(ch.Name); r != utf8.RuneError && ch.Name != "" {
+				initial = string(r)
+			}
+			ui.Box().Key(iconKey).Role(ui.RoleImage).Label(ch.Name+"，头像不可用").Style(
+				style.Width(gameDataAvatarSize), style.Height(gameDataAvatarSize), style.NoShrink(true),
+				style.Radius(gameDataAvatarRadius), style.Overflow(style.Clip),
+				style.Background(bg), style.BorderWidth(1.5), style.BorderColor(border),
+				style.Justify(style.Center), style.Align(style.Center),
+			).Children(func() {
+				ui.Text(initial).Style(style.FontSize(15), style.FontWeight(700), style.TextColor(qColor.Mix(pureWhite, .28)), style.SingleLine(true)).PassThrough(true)
+			})
+		}
 		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(4)).Children(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(7)).Children(func() {
 				ui.Text(ch.Name).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(paper), style.SingleLine(true), style.Shrink(1))
@@ -431,41 +378,11 @@ func (s *Shell) gameDataCharacterEntry(ch state.CheckInCharacter, idx int, toneT
 			if len(parts) > 0 {
 				ui.Text(strings.Join(parts, " · ")).Style(style.FontSize(11.5), style.TextColor(muted), style.SingleLine(true))
 			}
-			if curtainReady {
-				switch {
-				case ch.CurtainScored:
-					detail := fmt.Sprintf("空幕 %.1f · %s（卡带 %.1f / 驱动 %.1f）", ch.CurtainScore, ch.CurtainGrade, ch.CurtainCore, ch.CurtainPie)
-					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(5)).Children(func() {
-						ui.Text("空幕").Style(style.FontSize(11.5), style.TextColor(muted), style.SingleLine(true))
-						mono(fmt.Sprintf("%.1f", ch.CurtainScore), 12.5).Style(style.FontWeight(700), style.TextColor(paper)).Tooltip(detail)
-						ui.Text(ch.CurtainGrade).Style(style.FontSize(11.5), style.FontWeight(700), style.TextColor(gameDataCurtainGradeColor(ch.CurtainGrade, toneText)), style.SingleLine(true)).Tooltip(detail)
-					})
-				case ch.CurtainEquipped:
-					ui.Text("空幕 未评分").Style(style.FontSize(11.5), style.TextColor(muted), style.SingleLine(true)).Tooltip("未获取到该角色的异环工坊权重")
-				default:
-					ui.Text("空幕 未装备").Style(style.FontSize(11.5), style.TextColor(muted), style.SingleLine(true))
-				}
+			if score := ch.CurtainScoreText(); score != "" {
+				ui.Text(score).Style(style.FontSize(11.5), style.TextColor(muted), style.SingleLine(true))
 			}
 		})
 	})
-}
-
-func gameDataCurtainGradeColor(grade string, fallback style.Color) style.Color {
-	switch strings.ToUpper(grade) {
-	case "ACE", "SSS":
-		return style.Hex("#FFB84D")
-	case "SS", "S":
-		return style.Hex("#FF9A62")
-	case "A":
-		return style.Hex("#C8A2FF")
-	case "B":
-		return style.Hex("#9BB8FF")
-	case "C":
-		return wishPityGreen
-	case "D":
-		return muted
-	}
-	return fallback
 }
 
 // gameDataExplorationAndAssetsSheet unites Areas + Real Estate & Vehicles inside

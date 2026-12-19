@@ -94,8 +94,7 @@ type CheckInCurtainProperty struct {
 	Highlight       bool
 }
 
-// CheckInCurtainItem is one equipped core or drive piece with its score and
-// displayed stats, used by the character detail dialog.
+// CheckInCurtainItem 保存卡带或驱动块的评分和词条。
 type CheckInCurtainItem struct {
 	ID, Name                   string
 	Level, Area                int
@@ -245,9 +244,6 @@ type CheckInState struct {
 	Role          CheckInRole
 	// StatusToken fences the status read.
 	StatusToken uint64
-	// CurtainDetailRoleID opens the 空幕 detail dialog for one character on the
-	// game-data page. Empty means closed.
-	CurtainDetailRoleID string
 }
 
 // CheckInPayload carries the facts a shell response reports. It is a plain
@@ -524,19 +520,6 @@ func ReduceCheckIn(m Model, e Event) (Model, []Effect, bool) {
 		c.StatusPhase = CheckStatusReady
 		c.StatusFailure = CheckInFailureNone
 		c.Role = e.Check.Role
-		if c.CurtainDetailRoleID != "" && !hasCheckInCharacter(c.Role, c.CurtainDetailRoleID) {
-			c.CurtainDetailRoleID = ""
-		}
-		return m, nil, true
-	case CurtainDetailOpen:
-		if m.Page != GameData || m.Overlay != NoOverlay || !c.Linked || c.NeedsRelink ||
-			e.CurtainRoleID == "" || !hasCheckInCharacter(c.Role, e.CurtainRoleID) {
-			return m, nil, true
-		}
-		c.CurtainDetailRoleID = e.CurtainRoleID
-		return m, nil, true
-	case CurtainDetailClose:
-		c.CurtainDetailRoleID = ""
 		return m, nil, true
 	case CheckInStatusFailed:
 		if e.Token == 0 || e.Token != c.StatusToken {
@@ -583,7 +566,6 @@ func loadCheckIn(m Model, e Event) Model {
 		c.StatusPhase = CheckStatusIdle
 		c.StatusFailure = CheckInFailureNone
 		c.Role = CheckInRole{}
-		c.CurtainDetailRoleID = ""
 	}
 	c.Loading = false
 	c.Loaded = true
@@ -646,7 +628,6 @@ func loadCheckIn(m Model, e Event) Model {
 		}
 		c.StatusPhase = CheckStatusIdle
 		c.Role = CheckInRole{}
-		c.CurtainDetailRoleID = ""
 	}
 	return m
 }
@@ -654,16 +635,4 @@ func loadCheckIn(m Model, e Event) Model {
 // canSign reports whether a write for k may start now.
 func canSign(c CheckInState, k CheckInKind) bool {
 	return c.Linked && !c.NeedsRelink && !c.Busy[k] && c.Phase[k] != CheckInUnknown
-}
-
-func hasCheckInCharacter(role CheckInRole, id string) bool {
-	if id == "" || role.Details == nil {
-		return false
-	}
-	for _, ch := range role.Details.Characters {
-		if ch.ID == id {
-			return true
-		}
-	}
-	return false
 }
