@@ -443,17 +443,17 @@ func (s *Shell) homeTransferSummary(p state.DownloadPresentation) {
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
 			ui.Box().Style(style.TextColor(stageColor)).Children(func() { glyph("\uE896", 18) })
 			ui.Text(Localize(p.StageText)).Style(style.Grow(1), style.MinWidth(0), style.FontSize(homeTransferTitleSize), style.FontWeight(600), style.TextColor(paper), style.SingleLine(true)).Tooltip(Localize(p.StageText))
-			if p.Preloading && !p.PolicyPaused {
-				chip := state.PresentPreload(s.Model)
-				if chip.Action == state.DownloadPause || chip.Action == state.DownloadResume {
-					label, verb, icon := "暂停预下载", "暂停", "\uE769"
-					if chip.Action == state.DownloadResume {
-						label, verb, icon = "继续预下载", "继续", "\uE768"
-					}
-					s.quietIconButton("home-preload", Localize(verb), icon, !chip.Enabled).Label(Localize(label)).Tooltip(Localize(label)).
-						Style(style.Height(30), style.Radius(10), style.Padding(0, 10), style.TextColor(toneText), style.Background(toneText.Mix(albumBase, .87))).
-						OnClick(func() { s.Dispatch(state.Event{Kind: chip.Action}) })
+			// 进行中的任务由下载状态决定操作，游戏运行时空闲入口会隐藏。
+			if p.Preloading && !p.PolicyPaused && (d.Phase == state.DownloadRunning || d.Phase == state.DownloadSuspended) {
+				action, enabled := state.DownloadPause, p.CanPause
+				label, verb, icon := "暂停预下载", "暂停", "\uE769"
+				if d.Phase == state.DownloadSuspended {
+					action, enabled = state.DownloadResume, p.CanResume
+					label, verb, icon = "继续预下载", "继续", "\uE768"
 				}
+				s.quietIconButton("home-preload", Localize(verb), icon, !enabled).Label(Localize(label)).Tooltip(Localize(label)).
+					Style(style.Height(30), style.Radius(10), style.Padding(0, 10), style.TextColor(toneText), style.Background(toneText.Mix(albumBase, .87))).
+					OnClick(func() { s.Dispatch(state.Event{Kind: action}) })
 			}
 			if p.CanCancel && p.Preloading {
 				s.iconButton("home-download-cancel", Localize("取消任务"), "\uE8BB", 30, s.confirmDownloadCancel).Tooltip(Localize("取消当前任务"))

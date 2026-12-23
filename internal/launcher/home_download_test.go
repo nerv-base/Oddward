@@ -3,6 +3,7 @@
 package launcher
 
 import (
+	"context"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -413,6 +414,44 @@ func TestHomeTransferSampleExpiry(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("00:45") || tt.HasText("近 30 秒速率") {
 		t.Fatal("恢复后的第一条样本只能显示实测数字")
+	}
+}
+
+func TestHomeTransferControlsWhilePlaying(t *testing.T) {
+	for _, tc := range []struct {
+		phase   state.DownloadPhase
+		preload state.PreloadState
+		button  string
+		effect  state.EffectKind
+	}{
+		{state.DownloadRunning, state.PreloadStateDownloading, "暂停预下载", state.EffectDownloadPause},
+		{state.DownloadSuspended, state.PreloadStatePaused, "继续预下载", state.EffectPreloadRun},
+	} {
+		t.Run(tc.button, func(t *testing.T) {
+			m := downloadFixture(tc.phase, state.StageNetwork)
+			m.Managed.Phase = state.ManagedRunning
+			m.Download.Kind, m.Download.Preload, m.Download.GameRunning = state.DownloadPreload, tc.preload, true
+			s := NewShell(m)
+			defer s.Dispose()
+			requests := make(chan DownloadRequest, 1)
+			s.GameDownloads = downloadBackendFunc(func(ctx context.Context, req DownloadRequest, _ func(state.Event)) state.Event {
+				requests <- req
+				<-ctx.Done()
+				return state.Event{}
+			})
+			tt := ui.NewTester(s.View, 1024, 631)
+			tt.Frame()
+			if _, ok := tt.AccessByRole(ui.RoleButton, tc.button); !ok || !tt.HasText("游戏运行中") {
+				t.Fatalf("游戏运行时应保留%s：%v", tc.button, tt.Texts())
+			}
+			if err := tt.Click(tc.button); err != nil {
+				t.Fatal(err)
+			}
+			req := receiveDownload(t, requests)
+			if req.Kind != state.DownloadPreload || req.Effect.Kind != tc.effect || req.Effect.Token != m.Download.Request+1 {
+				t.Fatalf("预下载操作错误：%+v", req)
+			}
+		})
 	}
 }
 
