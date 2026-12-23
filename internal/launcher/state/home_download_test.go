@@ -210,7 +210,7 @@ func TestPreloadChipActionsAndCopyAcrossLifecycle(t *testing.T) {
 	m.Download.Total, m.Download.Downloaded = 100, 100
 
 	chip := PresentPreload(m)
-	if !chip.Visible || chip.Label != "预下载已就绪" || chip.Action != 0 || chip.Enabled || chip.ShowBar {
+	if !chip.Visible || chip.Label != "预下载已就绪" || chip.Action != 0 || chip.Enabled {
 		t.Fatalf("waiting-release chip must be a non-interactive status indicator without progress bar: %+v", chip)
 	}
 

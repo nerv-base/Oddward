@@ -172,7 +172,8 @@ type Shell struct {
 	newsCollapsed bool
 	// transferPeek keeps the hover transfer card open while the pointer moves
 	// from the bottom capsule up into the summary card.
-	transferPeek bool
+	transferPeek    bool
+	transferHistory transferHistory
 	// locateShown is the first-run link this frame's home built. It hangs in
 	// the strip the media lane reveals over, so View paints it after the lane
 	// and the lane ignores pointer moves over it.
@@ -335,10 +336,16 @@ func (s *Shell) Dispatch(e state.Event) {
 	if c := s.rx.uiCtx.Load(); c != nil {
 		s.now = c.Now()
 	}
+	if downloadProgressEvent(e.Kind) {
+		e.Now = s.now
+	}
 	previous := s.Model
 	var fx []state.Effect
 	s.Model, fx = state.Reduce(s.Model, e)
 	s.trackStationMotion(&e, &previous)
+	if previous.Download != s.Model.Download || previous.Station.PausePreload != s.Model.Station.PausePreload {
+		s.transferHistory.observe(&previous.Download, &s.Model.Download, s.Model.Station.PausePreload)
+	}
 	if e.Kind == state.StorageCleared && previous.Storage.Phase == state.StorageClearing && s.Model.Storage.Phase == state.StorageReady && (previous.Storage.ClearingKind == state.StorageCacheLogs || previous.Storage.ClearingKind == state.StorageCacheAll) {
 		if s.CloudLog != nil {
 			s.CloudLog.Clear()

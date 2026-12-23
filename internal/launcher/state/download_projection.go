@@ -18,7 +18,8 @@ type DownloadPresentation struct {
 	Version, Current                                                            string
 	Downloaded, Total, PatchBytes, Reused, Rate, ETA                            int64
 	FilesDone, FilesTotal                                                       uint16
-	ShowProgress, ShowRate, ShowETA                                             bool
+	Preloading, PolicyPaused                                                    bool
+	ShowTransfer, ShowProgress, ShowRate, ShowETA                               bool
 	CanCheckPreload, CanReconcile, CanDiscard                                   bool
 	CanConfirm, CanPause, CanResume, CanCancel, CanVerify, CanApply, CanRecover bool
 	AwaitingConfirmation, SpaceShort, FallbackNote                              bool
@@ -111,8 +112,31 @@ func PresentDownload(m Model) DownloadPresentation {
 		(d.Stage == StageVerify && d.Phase == DownloadVerifying) ||
 		(d.Stage == StageApply && d.Phase == DownloadRebuilding) ||
 		(d.Stage == StageCommit && d.Phase == DownloadCommitting)
-	if d.Kind == DownloadPreload && d.GameRunning && m.Station.PausePreload && d.Stage == StageNetwork {
+	// 为当前阶段保留固定位置。暂停时只显示已确认的进度。
+	p.ShowTransfer = !d.AwaitingConfirmation && (activeThroughput || d.Phase == DownloadSuspended)
+	p.Preloading = p.ShowTransfer && d.Kind == DownloadPreload && !d.preloadAutoApply
+	if p.Preloading {
+		switch {
+		case d.Phase == DownloadSuspended:
+			p.StageText = "预下载已暂停"
+		case d.Stage == StageNetwork:
+			p.StageText = "预下载中"
+		case d.Stage == StageVerify:
+			p.StageText = "预下载校验中"
+		}
+	}
+	p.PolicyPaused = p.Preloading && d.GameRunning && m.Station.PausePreload &&
+		d.Phase == DownloadRunning && d.Stage == StageNetwork && !d.pausePending && !d.cancelPending
+	if p.PolicyPaused {
 		activeThroughput = false
+		p.StageText = "预下载已暂停"
+		p.NextAction = "游戏运行中，预下载将在游戏退出后继续"
+	}
+	if d.pausePending {
+		p.StageText = "正在暂停"
+	}
+	if d.cancelPending {
+		p.StageText = "正在取消"
 	}
 	if activeThroughput && !d.pausePending && !d.cancelPending {
 		p.Rate, p.ETA = d.Rate, d.ETA

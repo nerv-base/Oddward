@@ -142,6 +142,7 @@ type DownloadState struct {
 	operation                               downloadOperation
 	pausePending, cancelPending             bool
 	stageReported                           bool
+	SampledAt                               time.Time // 仅接受有效进度时记录，供首页判断样本是否过期。
 	locateInstall                           bool
 	verifyTask                              bool
 	preloadAutoApply, preloadFallbackUpdate bool
@@ -1332,6 +1333,7 @@ func downloadAcceptProgress(d *DownloadState, e Event) bool {
 	}
 	d.Stage = e.Stage
 	d.stageReported = true
+	d.SampledAt = e.Now
 	d.Downloaded, d.Total, d.FilesDone, d.FilesTotal = e.Downloaded, e.Total, e.FilesDone, e.FilesTotal
 	d.Reused = e.Reused
 	d.Rate, d.ETA = 0, 0

@@ -14,7 +14,7 @@ import (
 
 func (s *Shell) canPeekTransfer(primary state.Presentation) bool {
 	m := s.Model
-	return m.Overlay == state.NoOverlay && !primary.LocateExisting &&
+	return m.Overlay == state.NoOverlay && !primary.LocateExisting && !state.PresentDownload(m).ShowTransfer &&
 		(primary.Task || m.Download.Phase != state.DownloadIdle && m.Download.Phase != state.DownloadDone || m.Download.Preload != state.PreloadStateUnavailable)
 }
 
@@ -87,9 +87,15 @@ func (s *Shell) homeNormalDockMount() {
 	dock.Children(func() {
 		ui.Dynamic(func() {
 			_ = sig.homeDock.Get()
+			transfer := state.PresentDownload(s.Model)
+			if transfer.ShowTransfer && !s.Model.HomeAccounts.Open {
+				s.homeTransferSummary(transfer)
+				ui.Box().Style(style.Height(12))
+				return
+			}
 			p := state.PresentPreload(s.Model)
 			if s.radioHome() && p.Visible && !s.Model.HomeAccounts.Open {
-				ui.Row().Style(style.Width(stationLaunchWidth+stationLaunchHeight+homeDockCompanionGap), style.Padding(14, 16), style.Align(style.Center), style.Gap(14), style.Radius(18), style.Background(albumBase), style.BorderWidth(1), style.BorderColor(hairline)).Children(func() {
+				ui.Row().Style(homeTransferSurface()...).Style(style.Align(style.Center), style.Gap(14)).Children(func() {
 					ui.Box().Style(style.Width(42), style.Height(42), style.Align(style.Center), style.Justify(style.Center), style.Background(s.tone().Mix(bezel, .87)), style.TextColor(s.toneText()), style.Radius(21)).Children(func() { glyph("\uE896", 20) })
 					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
 						title := Localize("预下载")
@@ -201,7 +207,7 @@ func (s *Shell) homeNormalDockMount() {
 			preload := state.PresentPreload(s.Model)
 			height := s.dockHeight()
 			ui.Row().Key("home-dock-actions").Style(style.Height(height), style.Align(style.Center), style.Gap(homePreloadChipGap)).Children(func() {
-				if preload.Visible && !s.radioHome() {
+				if preload.Visible && !s.radioHome() && !p.ShowTransfer {
 					s.homePreloadChip(preload)
 				}
 				ui.Row().Key("home-dock-row").Style(style.Height(height), style.Align(style.Center), style.Gap(homeDockCompanionGap)).Children(func() {
@@ -220,8 +226,7 @@ func (s *Shell) homeNormalDockMount() {
 	})
 }
 
-// homePreloadChip is the only preload surface on the home page. It carries its
-// own percentage so a running preload never moves into the launch capsule.
+// 空闲时显示预下载入口，传输期间的操作交给进度卡。
 func (s *Shell) homePreloadChip(p state.PreloadPresentation) {
 	toneText := s.toneText()
 	b := ui.ButtonBase().Key("home-preload").Label(Localize(p.Label)).Tooltip(versionDetail(p.Detail, p.DetailVersion)).
@@ -245,9 +250,6 @@ func (s *Shell) homePreloadChip(p state.PreloadPresentation) {
 			label = Localize("开始预下载")
 		}
 		ui.Text(label).Style(style.FontSize(downloadCaptionSize), style.FontWeight(600), style.SingleLine(true)).PassThrough(true)
-		if p.ShowBar {
-			mono(fmt.Sprintf("%d%%", min(max(p.Percent, 0), 100)), 12).Style(style.FontWeight(600), style.TextColor(toneText))
-		}
 	})
 	if p.Enabled && p.Action != 0 {
 		b.OnClick(func() { s.Dispatch(state.Event{Kind: p.Action}) })
@@ -334,70 +336,16 @@ func (s *Shell) homeDockPrimary(p state.Presentation, d state.DownloadPresentati
 		b.Style(style.Background(albumBase))
 	}
 
-	progress := (p.Task || s.Model.Download.Phase == state.DownloadRebuilding || s.Model.Download.Phase == state.DownloadCommitting) && d.ShowProgress
-	eta := ""
-	if progress {
-		fraction := min(max(float64(d.Downloaded)/float64(d.Total), 0), 1)
-		pct := fmt.Sprintf("%.0f%%", fraction*100)
-		description := Localize(p.Status) + " · " + pct
-		if d.ShowETA {
-			eta = formatDuration(d.ETA)
-			description += Localize(" · 预计剩余 ") + eta
+	if d.ShowTransfer && (p.Primary == "暂停下载" || p.Primary == "继续下载") {
+		icon := "\uE769"
+		if p.Primary == "继续下载" {
+			icon = "\uE768"
 		}
-		b.Description(description)
-		action := ""
-		switch p.Primary {
-		case "暂停下载":
-			action = Localize("暂停")
-		case "继续下载":
-			action = Localize("继续")
-		}
-		b.DrawOver(func(pt *ui.Painter, r ui.Rect) {
-			if fraction <= 0.005 || r.W <= 36 {
-				return
-			}
-			// Luminous progress accent beam tracing the bottom interior lip.
-			pad := float32(22)
-			avail := r.W - 2*pad
-			w := max(avail*float32(fraction), 8)
-			pt.FillGradient(ui.Rect{X: r.X + pad, Y: r.Y + r.H - 3.5, W: w, H: 2.5}, ui.LinearGradient{
-				Angle: 90,
-				Stops: []ui.GradientStop{
-					{Color: toneText.Alpha(.45), At: 0},
-					{Color: toneText.Mix(pureWhite, .28), At: 1},
-				},
-			}, 1.25)
-		})
+		b.Style(style.Background(tone.Mix(albumBase, .86)), style.TextColor(toneText), style.Justify(style.Center), style.Padding(0, 12),
+			style.Hover(style.Background(tone.Mix(albumBase, .76))), s.colorTransition())
 		b.Children(func() {
-			// Luminous orbital ring meter badge with glowing leading bead.
-			ui.Row().Style(style.Width(homeDockBadgeSize), style.Height(homeDockBadgeSize), style.Align(style.Center), style.Justify(style.Center)).PassThrough(true).Draw(func(pt *ui.Painter, r ui.Rect) {
-				paintOrbitalGauge(pt, r, float32(fraction), 2.3, style.RGBA(255, 255, 255, .15), toneText, true)
-			}).Children(func() {
-				mono(pct, 11).Style(style.FontWeight(700), style.TextColor(paper))
-			})
-			ui.Column().Style(style.Grow(1), style.MinWidth(0)).PassThrough(true).Children(func() {
-				ui.DynamicOn(func() bool {
-					return action != "" && (hovered.Get() || b.FocusVisible())
-				}, func(showAction bool) {
-					if showAction {
-						ui.Text(action).Style(style.FontSize(downloadBodySize), style.FontWeight(600), style.SingleLine(true))
-						return
-					}
-					ui.Text(Localize(p.Status)).Style(style.FontSize(13), style.FontWeight(600), style.SingleLine(true))
-					if eta != "" {
-						ui.Row().Style(style.Align(style.Center), style.Gap(3), style.TextColor(muted)).PassThrough(true).Children(func() {
-							glyph("\uE895", 10)
-							mono(eta, 11)
-						})
-					}
-				})
-			})
-			switch p.Primary {
-			case "暂停下载":
-				glyph("\uE769", 13)
-			case "继续下载":
-				glyph("\uE768", 13)
-			}
+			glyph(icon, 18)
+			ui.Text(Localize(p.Primary)).Style(style.FontSize(17), style.FontWeight(600), style.SingleLine(true)).PassThrough(true)
 		})
 	} else if p.Primary == "游戏运行中" && !s.Model.Download.GameSince.IsZero() {
 		elapsed := c.Now().Sub(s.Model.Download.GameSince)
@@ -462,44 +410,67 @@ func (s *Shell) homeDockPrimary(p state.Presentation, d state.DownloadPresentati
 	b.OnClick(func() { s.Dispatch(state.Event{Kind: state.Primary}) })
 }
 
-// homeTransferSummary answers the hover question "what is it doing right now".
-// It only displays backend-measured progress, throughput and remaining time,
-// and keeps destructive cancellation accessible without dominating the card.
+// 入口和进度共用同一块实色底板，强调色留给阶段图标与进度。
+func homeTransferSurface() []style.Attr {
+	attrs := []style.Attr{
+		style.Width(homeTransferWidth), style.Padding(homeTransferPaddingY, homeDockPopupInset),
+		style.Radius(homeTransferRadius), style.Background(albumBase),
+	}
+	if ui.Current().Preferences().HighContrast {
+		return append(attrs, style.BorderWidth(1), style.BorderColor(paper))
+	}
+	return append(attrs, style.Shadow(style.BoxShadow{Y: 10, Blur: 28, Spread: -4, Color: ink.Alpha(.38)}))
+}
+
+// 传输期间常驻，规划与错误等其他状态仍按需展开。
 func (s *Shell) homeTransferSummary(p state.DownloadPresentation) {
 	d := s.Model.Download
 	toneText := s.toneText()
 	isWarning := p.SpaceShort || p.Error != "" ||
 		d.Phase == state.DownloadError || d.Phase == state.DownloadRecoveryRequired || d.Phase == state.DownloadStale ||
 		d.Note == "disk-full" || d.Note == "disk-short" || d.Note == "official-running" || d.Note == "game-running" || d.Note == "login-running" || d.Note == "locked"
-	dotColor := toneText
+	stageColor := toneText
 	switch {
 	case isWarning:
-		dotColor = warning
-	case d.Phase == state.DownloadSuspended:
-		dotColor = muted
+		stageColor = warning
+	case d.Phase == state.DownloadSuspended || p.PolicyPaused:
+		stageColor = muted
 	}
 	card := ui.Column().Key("home-transfer-summary").Role(ui.RoleGroup).Label(Localize("下载详情")).
-		Style(style.Width(homeTransferWidth), style.Padding(homeTransferPaddingY, homeDockPopupInset, homeTransferPaddingY, homeDockPopupInset), style.Gap(homeTransferGap), style.Radius(homeDockPopupRadius), style.Shadow(style.BoxShadow{X: 0, Y: 18, Blur: 42, Spread: -2, Color: style.RGBA(0, 0, 0, .40)})).Style(style.Background(albumBase))
+		Style(homeTransferSurface()...).Style(style.Gap(homeTransferGap))
 
 	card.Children(func() {
-		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(7)).Children(func() {
-			ui.Box().Style(style.Width(homeTransferDotSize), style.Height(homeTransferDotSize), style.Radius(homeTransferDotSize/2), style.Background(dotColor), style.Shadow(style.BoxShadow{X: 0, Y: 0, Blur: 6, Spread: 0, Color: dotColor.Alpha(.65)})).PassThrough(true)
-			ui.Text(Localize(p.StageText)).Style(style.Grow(1), style.MinWidth(0), style.FontSize(homeTransferTitleSize), style.FontWeight(600), style.TextColor(paper), style.SingleLine(true))
-			if p.CanCancel {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+			ui.Box().Style(style.TextColor(stageColor)).Children(func() { glyph("\uE896", 18) })
+			ui.Text(Localize(p.StageText)).Style(style.Grow(1), style.MinWidth(0), style.FontSize(homeTransferTitleSize), style.FontWeight(600), style.TextColor(paper), style.SingleLine(true)).Tooltip(Localize(p.StageText))
+			if p.Preloading && !p.PolicyPaused {
+				chip := state.PresentPreload(s.Model)
+				if chip.Action == state.DownloadPause || chip.Action == state.DownloadResume {
+					label, verb, icon := "暂停预下载", "暂停", "\uE769"
+					if chip.Action == state.DownloadResume {
+						label, verb, icon = "继续预下载", "继续", "\uE768"
+					}
+					s.quietIconButton("home-preload", Localize(verb), icon, !chip.Enabled).Label(Localize(label)).Tooltip(Localize(label)).
+						Style(style.Height(30), style.Radius(10), style.Padding(0, 10), style.TextColor(toneText), style.Background(toneText.Mix(albumBase, .87))).
+						OnClick(func() { s.Dispatch(state.Event{Kind: chip.Action}) })
+				}
+			}
+			if p.CanCancel && p.Preloading {
+				s.iconButton("home-download-cancel", Localize("取消任务"), "\uE8BB", 30, s.confirmDownloadCancel).Tooltip(Localize("取消当前任务"))
+			} else if p.CanCancel {
 				s.homeTransferCancelButton()
 			}
 		})
-		if p.ShowRate || p.ShowETA {
+		if !s.transferHistory.stale && (p.ShowRate || p.ShowETA) {
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
-				if p.ShowRate {
-					mono(formatRate(p.Rate), homeTransferSpeedSize).Style(style.FontWeight(600), style.TextColor(paper))
-				}
-				ui.Box().Style(style.Grow(1))
 				if p.ShowETA {
-					ui.Row().Style(style.Align(style.Center), style.Gap(3), style.TextColor(muted)).Children(func() {
-						glyph("\uE895", 11)
-						mono(Localize("剩 ")+formatDuration(p.ETA), homeTransferMetaSize)
-					})
+					ui.Text(Localize("剩余 ")).Style(style.Shrink(0), style.FontSize(homeTransferMetaSize), style.TextColor(muted), style.SingleLine(true))
+					mono(formatDuration(p.ETA), homeTransferTimeSize).Style(style.Shrink(0), style.FontWeight(700), style.LetterSpacing(0), style.TextColor(toneText))
+					ui.Box().Style(style.Grow(1))
+				}
+				if p.ShowRate {
+					s.transferHistory.chart(toneText)
+					mono(formatRate(p.Rate), homeTransferSpeedSize).Style(style.Shrink(0), style.LetterSpacing(0), style.FontWeight(600), style.TextColor(paper))
 				}
 			})
 		}
@@ -507,8 +478,8 @@ func (s *Shell) homeTransferSummary(p state.DownloadPresentation) {
 			fraction := min(max(float64(p.Downloaded)/float64(p.Total), 0), 1)
 			barValue := float32(fraction)
 			barFill := toneText
-			if d.Phase == state.DownloadSuspended {
-				barFill = muted.Alpha(.72)
+			if d.Phase == state.DownloadSuspended || p.PolicyPaused {
+				barFill = muted
 			}
 			ui.ProgressBar(fraction).Key("home-transfer-progress").Label(Localize("当前阶段进度")).
 				Style(style.Width(style.Fill), style.Height(homeTransferBarHeight), style.MinHeight(homeTransferBarHeight), style.Background(style.Transparent)).PassThrough(true).Draw(func(pt *ui.Painter, r ui.Rect) {
@@ -525,14 +496,17 @@ func (s *Shell) homeTransferSummary(p state.DownloadPresentation) {
 				}
 			})
 			bytes := formatSize(p.Downloaded, p.Total)
-			if d.Kind == state.DownloadInstall && d.Stage == state.StageNetwork {
+			if p.Total < 1<<20 || d.Kind == state.DownloadInstall && d.Stage == state.StageNetwork {
 				bytes = installSize(p.Downloaded) + " / " + installSize(p.Total)
 			}
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
-				mono(bytes, homeTransferMetaSize).Style(style.TextColor(paper))
+				mono(fmt.Sprintf("%.1f%%", fraction*100), homeTransferSpeedSize).Style(style.FontWeight(600), style.LetterSpacing(0), style.TextColor(barFill))
+				mono(bytes, homeTransferMetaSize).Style(style.LetterSpacing(0), style.TextColor(muted))
 				ui.Box().Style(style.Grow(1))
 				if (d.Stage == state.StageVerify || d.Stage == state.StageApply || d.Stage == state.StageCommit) && p.FilesTotal > 0 {
 					mono(fmt.Sprintf(Localize("%d / %d 文件"), p.FilesDone, p.FilesTotal), homeTransferMetaSize).Style(style.TextColor(muted))
+				} else if p.Preloading && d.PreloadVersion != "" {
+					mono(d.PreloadVersion, homeTransferMetaSize).Style(style.TextColor(muted), style.MinWidth(0)).Tooltip(d.PreloadVersion)
 				}
 			})
 		}

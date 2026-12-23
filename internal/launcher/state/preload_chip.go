@@ -10,8 +10,6 @@ type PreloadPresentation struct {
 	Visible       bool
 	Label         string
 	Detail        string
-	Percent       int
-	ShowBar       bool
 	Action        EventKind
 	Enabled       bool
 }
@@ -41,13 +39,8 @@ func PresentPreload(m Model) PreloadPresentation {
 		return PreloadPresentation{}
 	}
 	networkOK := DownloadNetworkBlocked(m) == ""
-	percent := 0
-	if d.Total > 0 {
-		percent = int(float64(d.Downloaded) / float64(d.Total) * 100)
-	}
-	showBar := d.Total > 0 && d.Kind == DownloadPreload && (d.Phase == DownloadRunning || d.Phase == DownloadSuspended)
 	chip := func(label, detail string, action EventKind, enabled bool) PreloadPresentation {
-		return PreloadPresentation{Visible: true, Label: label, Detail: detail, Percent: percent, ShowBar: showBar, Action: action, Enabled: enabled}
+		return PreloadPresentation{Visible: true, Label: label, Detail: detail, Action: action, Enabled: enabled}
 	}
 	offer := func() PreloadPresentation {
 		out := chip("预下载", "检测到可预下载的版本", PreloadRequest, p.CanCheckPreload)

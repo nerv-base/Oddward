@@ -10,8 +10,8 @@ import (
 )
 
 // appendCircularArc appends an exact cubic Bézier approximation of a circular
-// arc from startRad to endRad (<=90 deg per segment) and returns the endpoint.
-func appendCircularArc(p *ui.Path, cx, cy, rad float32, startRad, endRad float64) (float32, float32) {
+// arc from startRad to endRad (<=90 deg per segment).
+func appendCircularArc(p *ui.Path, cx, cy, rad float32, startRad, endRad float64) {
 	sweep := endRad - startRad
 	segs := int(math.Ceil(math.Abs(sweep) / (math.Pi / 2)))
 	if segs < 1 {
@@ -35,39 +35,6 @@ func appendCircularArc(p *ui.Path, cx, cy, rad float32, startRad, endRad float64
 		cp2y := y1 - float32(kr*c1)
 		p.CubeTo(cp1x, cp1y, cp2x, cp2y, x1, y1)
 		s0, c0, x0, y0 = s1, c1, x1, y1
-	}
-	return x0, y0
-}
-
-// paintOrbitalGauge draws a precision circular optical ring gauge starting at
-// 12 o'clock with a subtle colored glow halo and an optional bright tip bead.
-func paintOrbitalGauge(pt *ui.Painter, r ui.Rect, fraction, strokeWidth float32, trackColor, fillColor s.Color, glowHead bool) {
-	cx, cy := r.X+r.W/2, r.Y+r.H/2
-	rad := min(r.W, r.H)/2 - strokeWidth - 1
-	if rad <= 1 {
-		return
-	}
-	// Native analytic SDF circular stroke for the full ring track (zero trig/path).
-	outer := rad + strokeWidth/2
-	pt.Border(ui.Rect{X: cx - outer, Y: cy - outer, W: outer * 2, H: outer * 2}, trackColor, strokeWidth, outer)
-
-	f := min(max(fraction, 0), 1)
-	if f <= 0.005 {
-		return
-	}
-	var arc ui.Path
-	headX, headY := appendCircularArc(&arc, cx, cy, rad, -math.Pi/2, -math.Pi/2+2*math.Pi*float64(f))
-	// Soft outer optical bloom behind the active progress arc.
-	if !pt.Preferences().HighContrast {
-		pt.StrokePath(&arc, strokeWidth+3.2, fillColor.Alpha(.22))
-	}
-	pt.StrokePath(&arc, strokeWidth, fillColor)
-
-	if glowHead && !pt.Preferences().HighContrast {
-		halo := strokeWidth * 1.45
-		core := max(strokeWidth*0.62, 1.5)
-		pt.Fill(ui.Rect{X: headX - halo, Y: headY - halo, W: halo * 2, H: halo * 2}, fillColor.Alpha(.48), halo)
-		pt.Fill(ui.Rect{X: headX - core, Y: headY - core, W: core * 2, H: core * 2}, pureWhite.Alpha(.95), core)
 	}
 }
 

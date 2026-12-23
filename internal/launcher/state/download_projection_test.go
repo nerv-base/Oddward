@@ -219,3 +219,19 @@ func TestDownloadQuitConfirmsAndCancelsBeforeClose(t *testing.T) {
 		t.Fatalf("close must request checkpoint before close: %+v", fx)
 	}
 }
+
+func TestHomePreloadStageWhilePlaying(t *testing.T) {
+	m := downloadModel()
+	m.NormalMode = true
+	m.Managed.Phase = ManagedRunning
+	m.Download = DownloadState{Kind: DownloadPreload, Phase: DownloadRunning, Stage: StageNetwork, Preload: PreloadStateDownloading, GameRunning: true, Total: 100, Downloaded: 50, Rate: 25, ETA: 2}
+	p := PresentDownload(m)
+	if !p.ShowETA || p.StageText != "预下载中" {
+		t.Errorf("游戏中应显示实际预下载阶段和时间：%+v", p)
+	}
+	m.Station.PausePreload = true
+	p = PresentDownload(m)
+	if p.ShowETA || p.ShowRate || !p.ShowProgress || p.StageText != "预下载已暂停" {
+		t.Errorf("游戏期间暂停应保留进度并清除速率和剩余时间：%+v", p)
+	}
+}

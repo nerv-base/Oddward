@@ -7,12 +7,13 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/nerv-base/Oddward/internal/launcher/state"
 )
 
-func TestHomeTransferUsesCompactDockAndTemporaryDetails(t *testing.T) {
+func TestHomeTransferKeepsCompactActionsAndVisibleDetails(t *testing.T) {
 	for _, size := range [][2]int{{1024, 631}, {1280, 720}, {1600, 900}} {
 		m := downloadFixture(state.DownloadRunning, state.StageNetwork)
 		m.Download.Rate, m.Download.ETA = 3<<20, 442
@@ -26,8 +27,8 @@ func TestHomeTransferUsesCompactDockAndTemporaryDetails(t *testing.T) {
 		if _, ok := tt.AccessByRole(ui.RoleButton, "查看下载详情"); ok {
 			t.Fatal("a separate download details button must not exist")
 		}
-		if tt.HasText("MB/s") || !tt.HasText("07:22") {
-			t.Fatal("only reported remaining time belongs in the compact dock")
+		if !tt.HasText("3.0 MB/s") || !tt.HasText("07:22") {
+			t.Fatal("速率与剩余时间应同时可见")
 		}
 		tt.MoveTo(ui.Point{X: pause.Bounds.X + pause.Bounds.W/2, Y: pause.Bounds.Y + pause.Bounds.H/2})
 		tt.Frame()
@@ -48,8 +49,8 @@ func TestHomeTransferUsesCompactDockAndTemporaryDetails(t *testing.T) {
 		}
 		tt.MoveTo(ui.Point{X: 500, Y: 280})
 		tt.Frame()
-		if _, ok := tt.AccessByRole(ui.RoleGroup, "下载详情"); ok {
-			t.Fatal("hover details stayed open after leaving the dock")
+		if _, ok := tt.AccessByRole(ui.RoleGroup, "下载详情"); !ok {
+			t.Fatal("鼠标移出后下载详情应继续显示")
 		}
 		s.Dispose()
 	}
@@ -254,7 +255,7 @@ func TestHomeTransferSummaryShowsVerifyAndRebuildThroughput(t *testing.T) {
 	})
 }
 
-func TestHomeTransferPeekReplacesAccountSlotWithoutBlockingAccounts(t *testing.T) {
+func TestHomeTransferDoesNotDisplaceAccounts(t *testing.T) {
 	m := downloadFixture(state.DownloadRunning, state.StageNetwork)
 	m.Download.Rate, m.Download.ETA = 16<<20, 21
 	s := NewShell(m)
@@ -268,11 +269,10 @@ func TestHomeTransferPeekReplacesAccountSlotWithoutBlockingAccounts(t *testing.T
 	if !ok {
 		t.Fatal("account row missing at rest")
 	}
-	// Approaching the account row directly must keep it clickable without opening transfer details.
 	tt.MoveTo(ui.Point{X: acct.Bounds.X + acct.Bounds.W/2, Y: acct.Bounds.Y + acct.Bounds.H/2})
 	tt.Frame()
-	if _, ok := tt.AccessByRole(ui.RoleGroup, "下载详情"); ok {
-		t.Fatal("hovering account row directly must not hijack into transfer details")
+	if _, ok := tt.AccessByRole(ui.RoleGroup, "下载详情"); !ok {
+		t.Fatal("账号行与下载详情应同时显示")
 	}
 	if err := tt.Click("当前账号 138****0001"); err != nil {
 		t.Fatalf("account row not clickable while transfer runs: %v", err)
@@ -283,36 +283,174 @@ func TestHomeTransferPeekReplacesAccountSlotWithoutBlockingAccounts(t *testing.T
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
 
-	// Hovering the bottom capsule opens transfer details directly above it and hides the account row.
 	pause, ok := tt.AccessByRole(ui.RoleButton, "暂停下载")
 	if !ok {
-		t.Fatal("missing pause button")
+		t.Fatal("缺少暂停下载操作")
 	}
 	tt.MoveTo(ui.Point{X: pause.Bounds.X + pause.Bounds.W/2, Y: pause.Bounds.Y + pause.Bounds.H/2})
 	tt.Frame()
 	popup, ok := tt.AccessByRole(ui.RoleGroup, "下载详情")
-	if !ok {
-		t.Fatal("hovering capsule did not open transfer details")
+	restored, visible := tt.AccessByRole(ui.RoleButton, "当前账号 138****0001")
+	if !ok || !visible || restored.Bounds != acct.Bounds || popup.Bounds.Y+popup.Bounds.H > restored.Bounds.Y || restored.Bounds.Y+restored.Bounds.H > pause.Bounds.Y {
+		t.Fatalf("详情、账号与操作应分行且悬停时位置稳定：%v %v %v", popup.Bounds, restored.Bounds, pause.Bounds)
 	}
-	if _, acctVisible := tt.AccessByRole(ui.RoleButton, "当前账号 138****0001"); acctVisible {
-		t.Fatal("account row must yield to transfer details while peeking")
-	}
-	if gap := pause.Bounds.Y - (popup.Bounds.Y + popup.Bounds.H); gap < 4 || gap > 16 {
-		t.Fatalf("transfer card must sit directly above capsule, gap=%v popup=%+v pause=%+v", gap, popup.Bounds, pause.Bounds)
-	}
-	// Moving into the left side of the 236px summary card must keep it open.
-	tt.MoveTo(ui.Point{X: popup.Bounds.X + 16, Y: popup.Bounds.Y + popup.Bounds.H/2})
+}
+
+func TestHomeTransferSpeedHistory(t *testing.T) {
+	m := downloadFixture(state.DownloadRunning, state.StageNetwork)
+	m.AccentFollow = false
+	s := NewShell(m)
+	defer s.Dispose()
+	tt := ui.NewTester(s.View, 1280, 720)
 	tt.Frame()
-	if _, ok := tt.AccessByRole(ui.RoleGroup, "下载详情"); !ok {
-		t.Fatal("pointer on left side of transfer summary dismissed the card")
+	send := func(stage state.DownloadStage, done, rate int64) {
+		tt.Advance(time.Second)
+		s.Dispatch(state.Event{Kind: state.DownloadProgress, Token: m.Download.Request, Stage: stage, Downloaded: done, Total: 100, Rate: rate})
+		tt.Frame()
 	}
-	// Leaving the dock restores the account row and dismisses the card.
-	tt.MoveTo(ui.Point{X: 500, Y: 280})
+	send(state.StageNetwork, 10, 1<<20)
+	if tt.HasText("近 30 秒速率") {
+		t.Fatal("单点不能画出趋势")
+	}
+	send(state.StageNetwork, 20, 2<<20)
+	if !tt.HasText("近 30 秒速率") {
+		t.Fatal("有效样本应产生速率曲线")
+	}
+	send(state.StageVerify, 1, 100<<20)
+	if tt.HasText("近 30 秒速率") {
+		t.Fatal("切换阶段后不应混入下载速度")
+	}
+}
+
+func TestHomeTransferAlwaysVisible(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		phase state.DownloadPhase
+		stage state.DownloadStage
+		title string
+	}{
+		{"download", state.DownloadRunning, state.StageNetwork, "正在下载"},
+		{"preload", state.DownloadRunning, state.StageNetwork, "预下载中"},
+		{"verify", state.DownloadVerifying, state.StageVerify, "正在校验"},
+		{"rebuild", state.DownloadRebuilding, state.StageApply, "正在重建文件"},
+		{"commit", state.DownloadCommitting, state.StageCommit, "正在提交更新"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := downloadFixture(tc.phase, tc.stage)
+			m.AccentFollow = false
+			if tc.name == "preload" {
+				m.Download.Kind = state.DownloadPreload
+				m.Download.Preload = state.PreloadStateDownloading
+				m.Download.PreloadVersion = "1.6.8"
+			}
+			m.Download.Rate, m.Download.ETA = 8<<20, 71680
+			m.Download.Downloaded, m.Download.Total = 5520<<20, 12900<<20
+			s := NewShell(m)
+			defer s.Dispose()
+			tt := ui.NewTester(s.View, 1024, 631)
+			tt.Frame()
+			card, ok := tt.AccessByRole(ui.RoleGroup, "下载详情")
+			eta, hasTime := tt.Find("19:54:40")
+			if !ok || !hasTime || eta.H < 22 || eta.X < card.Bounds.X || eta.X+eta.W > card.Bounds.X+card.Bounds.W || !tt.HasText(tc.title) || !tt.HasText("8.0 MB/s") || !tt.HasText("42.8%") || !tt.HasText("5.4 / 12.6 GB") {
+				t.Fatalf("首页应常驻当前阶段及完整的长时间、进度、速率和数据量：%v %v %v", card.Bounds, eta, tt.Texts())
+			}
+			if tc.name == "preload" {
+				if !tt.HasText("1.6.8") {
+					t.Fatal("预下载开始后仍应能查看目标版本")
+				}
+				if _, ok := tt.AccessByRole(ui.RoleButton, "启动游戏"); !ok {
+					t.Fatal("预下载挤掉启动按钮")
+				}
+				if _, ok := tt.AccessByRole(ui.RoleButton, "暂停预下载"); !ok {
+					t.Fatal("缺少暂停预下载操作")
+				}
+			}
+		})
+	}
+}
+
+func TestHomeTransferDropsStaleFigures(t *testing.T) {
+	m := downloadFixture(state.DownloadRunning, state.StageNetwork)
+	m.AccentFollow = false
+	m.Download.Rate, m.Download.ETA = 8<<20, 369
+	s := NewShell(m)
+	defer s.Dispose()
+	tt := ui.NewTester(s.View, 1280, 720)
 	tt.Frame()
-	if _, ok := tt.AccessByRole(ui.RoleGroup, "下载详情"); ok {
-		t.Fatal("transfer summary stayed open after leaving dock")
+	if !tt.HasText("06:09") {
+		t.Fatal("未显示剩余时间")
 	}
-	if _, ok := tt.AccessByRole(ui.RoleButton, "当前账号 138****0001"); !ok {
-		t.Fatal("account row did not return after leaving dock")
+	s.Dispatch(state.Event{Kind: state.DownloadProgress, Token: m.Download.Request, Stage: state.StageVerify, Total: 100, Downloaded: 28})
+	tt.Frame()
+	if tt.HasText("06:09") || tt.HasText("MB/s") || !tt.HasText("正在校验") || !tt.HasText("28.0%") {
+		t.Fatalf("校验阶段应清除旧的速率和时间：%v", tt.Texts())
+	}
+}
+
+func TestHomeTransferSampleExpiry(t *testing.T) {
+	m := downloadFixture(state.DownloadRunning, state.StageNetwork)
+	s := NewShell(m)
+	defer s.Dispose()
+	tt := ui.NewTester(s.View, 1024, 631)
+	tt.Frame()
+	sample := state.Event{Kind: state.DownloadProgress, Token: m.Download.Request, Stage: state.StageNetwork, Downloaded: 512, Total: 1024, Rate: 1 << 20, ETASecs: 45}
+	s.Dispatch(sample)
+	tt.Advance(time.Second)
+	s.Dispatch(sample)
+	tt.Frame()
+	if !tt.HasText("近 30 秒速率") || !tt.HasText("512 B / 1024 B") {
+		t.Errorf("相同速率的两次上报应绘制平线并保留小文件字节数：%v", tt.Texts())
+	}
+	tt.Advance(4 * time.Second)
+	sample.Token++
+	s.Dispatch(sample)
+	tt.Advance(2 * time.Second)
+	if tt.HasText("00:45") || tt.HasText("1.0 MB/s") || tt.HasText("近 30 秒速率") || !tt.HasText("50.0%") {
+		t.Errorf("过期任务不能延长样本寿命，超时只保留进度：%v", tt.Texts())
+	}
+	sample.Token--
+	s.Dispatch(sample)
+	tt.Frame()
+	if !tt.HasText("00:45") || tt.HasText("近 30 秒速率") {
+		t.Fatal("恢复后的第一条样本只能显示实测数字")
+	}
+}
+
+func TestHomeTransferAutoPause(t *testing.T) {
+	m := downloadFixture(state.DownloadRunning, state.StageNetwork)
+	m.Download.Kind, m.Download.GameRunning, m.Station.PausePreload = state.DownloadPreload, true, true
+	s := NewShell(m)
+	defer s.Dispose()
+	tt := ui.NewTester(s.View, 1024, 631)
+	tt.Frame()
+	if tt.HasText("暂停预下载") || !tt.HasText("游戏运行中，预下载将在游戏退出后继续") {
+		t.Fatalf("自动暂停应显示恢复条件：%v", tt.Texts())
+	}
+}
+
+func TestHomeTransferSurface(t *testing.T) {
+	for _, prefs := range []ui.Preferences{{}, {ReduceTransparency: true}, {HighContrast: true}} {
+		m := downloadFixture(state.DownloadRunning, state.StageNetwork)
+		m.AccentFollow = false
+		m.Download.Rate, m.Download.ETA = 8<<20, 923
+		s := NewShell(m)
+		defer s.Dispose()
+		tt := ui.NewTester(s.View, 1280, 720)
+		tt.SetPreferences(prefs)
+		tt.Frame()
+		card, ok := tt.AccessByRole(ui.RoleGroup, "下载详情")
+		if !ok {
+			t.Fatal("缺少进度卡")
+		}
+		img := tt.Image()
+		x, y := int(card.Bounds.X+0.5), int(card.Bounds.Y+card.Bounds.H/2)
+		edge, inner := img.RGBAAt(x, y), img.RGBAAt(x+4, y)
+		if prefs.HighContrast {
+			if int(edge.R)-int(inner.R) < 100 {
+				t.Errorf("高对比度模式应有清晰轮廓：%v %v", edge, inner)
+			}
+		} else if edge != inner {
+			t.Errorf("常规进度卡应无描边：%v %v", edge, inner)
+		}
 	}
 }

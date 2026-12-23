@@ -99,6 +99,7 @@ type shellSignals struct {
 	mediaBarCancel      func()
 	bannerRotateCancel  func()
 	bannerWheelCancel   func()
+	transferCancel      func()
 	downloadProcCancel  func()
 	downloadOfferCancel func()
 	galleryVideoCancel  func()
@@ -412,7 +413,7 @@ func (s *Shell) notifyModelChange(prev, next state.Model) {
 		s.staminaOpen = false
 		s.playtimeOpen = false
 	}
-	if prev.Flow != next.Flow || prev.Progress != next.Progress || prev.Transfer != next.Transfer ||
+	if prev.Station.PausePreload != next.Station.PausePreload || prev.Flow != next.Flow || prev.Progress != next.Progress || prev.Transfer != next.Transfer ||
 		prev.Download != next.Download || prev.VoicePack != next.VoicePack || prev.Managed != next.Managed || prev.Login != next.Login ||
 		prev.HomeAccounts != next.HomeAccounts {
 		mask |= dirtyHomeDock | dirtyOverlay | dirtySettings
@@ -504,6 +505,7 @@ func (s *Shell) stopAllTimers() {
 	cancelTimer(&sig.mediaBarCancel)
 	cancelTimer(&sig.bannerRotateCancel)
 	cancelTimer(&sig.bannerWheelCancel)
+	cancelTimer(&sig.transferCancel)
 	cancelTimer(&sig.downloadProcCancel)
 	cancelTimer(&sig.downloadOfferCancel)
 	cancelTimer(&sig.galleryVideoCancel)
@@ -515,6 +517,21 @@ func (s *Shell) rescheduleTimers() {
 	if c == nil || sig == nil || s.ctx.Err() != nil {
 		return
 	}
+	// 仅在有实测值时排一次到期检查。连续采样延后期限，无需逐秒唤醒首页。
+	h := &s.transferHistory
+	if h.expires.IsZero() {
+		cancelTimer(&sig.transferCancel)
+	} else if sig.transferCancel == nil {
+		sig.transferCancel = c.After(max(0, h.expires.Sub(c.Now())), func() {
+			sig.transferCancel = nil
+			if !c.Now().Before(h.expires) {
+				*h = transferHistory{stale: true}
+				s.markDirty(dirtyHomeDock)
+			}
+			s.rescheduleTimers()
+		})
+	}
+
 	// Demo operation frame loop.
 	if s.pending != nil && !s.Model.DemoPaused {
 		if sig.demoLoop != nil && !sig.demoLoop.Running() {
