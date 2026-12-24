@@ -27,14 +27,27 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - name: Set up Go 1.27.3
+        shell: pwsh
+        run: |
+          # Extract once on the work drive, without copying into the hosted tool cache.
+          $zip = Join-Path $env:RUNNER_TEMP 'go.zip'
+          curl.exe -fsSL --retry 3 -o $zip https://go.dev/dl/go1.27.3.windows-amd64.zip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne 'f26081f438319757f8a1b46d7d0b2c5ec7583d4038e485e0aa725cfde7885fff') {
+            throw 'Go archive SHA256 mismatch'
+          }
+          [IO.Compression.ZipFile]::ExtractToDirectory($zip, $env:RUNNER_TEMP)
+          "$env:RUNNER_TEMP\go\bin" >> $env:GITHUB_PATH
+          "GOROOT=$env:RUNNER_TEMP\go" >> $env:GITHUB_ENV
+          "GOCACHE=$env:RUNNER_TEMP\go-build" >> $env:GITHUB_ENV
+          "GOMODCACHE=$env:RUNNER_TEMP\go-mod" >> $env:GITHUB_ENV
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          go-version: '1.27.3'
-          cache: true
-          # Keep test/vet objects separate from the installer's -trimpath build.
-          cache-dependency-path: |
-            go.mod
-            go.sum
+          path: |
+            ${{ runner.temp }}/go-build
+            ${{ runner.temp }}/go-mod
+          key: windows-amd64-test-go-1.27.3-${{ hashFiles('go.mod', 'go.sum') }}
       - name: Check formatting
         shell: pwsh
         run: |
@@ -53,7 +66,7 @@ jobs:
           TMP: ${{ runner.temp }}
           TEMP: ${{ runner.temp }}
         run: >-
-          pwsh -File scripts/go.ps1 test -count=1
+          pwsh -File scripts/go.ps1 test -count=1 -p 8 ./internal/launcher
           ./internal/gameinstall ./internal/launcher/system
           ./internal/gamedl ./internal/cnlogin/accounts ./...
       - name: Vet
