@@ -10,7 +10,7 @@ foreach ($key in $keys) { $old[$key] = [Environment]::GetEnvironmentVariable($ke
 $go = Join-Path $root '.tools\go1.27.3\go\bin\go.exe'
 $private = Test-Path -LiteralPath $go -PathType Leaf
 if (-not $private) {
-    # CI installs the same pinned release with actions/setup-go and owns its caches.
+    # CI installs the same pinned release and owns its caches.
     $onPath = (Get-Command go -ErrorAction SilentlyContinue).Source
     $env:GOTOOLCHAIN = 'local'
     if (-not $onPath -or (& $onPath env GOVERSION) -ne 'go1.27.3') {

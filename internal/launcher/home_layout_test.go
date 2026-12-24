@@ -187,6 +187,7 @@ func TestNativeWindowButtonsBlendWithBackdropAtRest(t *testing.T) {
 	tt := ui.NewTester(s.View, 1280, 720)
 	noticeBtn, _ := tt.AccessByRole(ui.RoleButton, "通知中心")
 	artX := max(int(noticeBtn.Bounds.X)-24, 0)
+	frame := tt.Image()
 	for _, label := range []string{"最小化", "最大化或还原", "关闭窗口"} {
 		b, ok := tt.AccessByRole(ui.RoleButton, label)
 		if !ok || b.Bounds.W < 32 || b.Bounds.H < 32 {
@@ -194,8 +195,8 @@ func TestNativeWindowButtonsBlendWithBackdropAtRest(t *testing.T) {
 		}
 		// 窗口按钮在亮色主视觉上也需要清晰可辨。
 		y := int(b.Bounds.Y + b.Bounds.H/2)
-		plate := tt.Image().RGBAAt(int(b.Bounds.X+5), y)
-		art := tt.Image().RGBAAt(artX, y)
+		plate := frame.RGBAAt(int(b.Bounds.X+5), y)
+		art := frame.RGBAAt(artX, y)
 		if int(plate.R)+int(plate.G)+int(plate.B) >= int(art.R)+int(art.G)+int(art.B) {
 			t.Fatalf("caption %s needs a darker background over bright art: plate=%v art=%v", label, plate, art)
 		}

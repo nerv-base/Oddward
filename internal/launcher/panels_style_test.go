@@ -113,6 +113,7 @@ func TestStationActionsUseSolidColors(t *testing.T) {
 		s.accentButton("main", "主要操作")
 	}, 360, 180)
 	tt.Advance(time.Second)
+	frame := tt.Image()
 	for _, item := range []struct {
 		label string
 		want  color.RGBA
@@ -125,7 +126,7 @@ func TestStationActionsUseSolidColors(t *testing.T) {
 			t.Fatal(item.label)
 		}
 		for _, y := range []float32{5, r.H / 2, r.H - 5} {
-			got := tt.Image().RGBAAt(int(r.X+18), int(r.Y+y))
+			got := frame.RGBAAt(int(r.X+18), int(r.Y+y))
 			if !sameColor(got, item.want, 2) {
 				t.Errorf("%s 表面应为实色，y=%.1f 得到 %+v，期望 %+v", item.label, y, got, item.want)
 			}

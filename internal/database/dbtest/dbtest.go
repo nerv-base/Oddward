@@ -8,16 +8,45 @@ package dbtest
 
 import (
 	"context"
+	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/nerv-base/Oddward/internal/database"
 )
 
+// Run the real migrations once per test binary. Close checkpoints the WAL
+// before we snapshot the main file, so the image needs no sidecar files.
+var emptyDatabase = sync.OnceValues(func() ([]byte, error) {
+	dir, err := os.MkdirTemp("", "oddward-dbtest-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, database.FileName)
+	db, err := database.Open(context.Background(), database.Options{Path: path, NoBackup: true})
+	if err != nil {
+		return nil, err
+	}
+	if err := db.Close(); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(path)
+})
+
 // Open returns a migrated database in a fresh temporary directory.
 func Open(tb testing.TB) *database.DB {
 	tb.Helper()
-	return OpenAt(tb, tb.TempDir())
+	image, err := emptyDatabase()
+	if err != nil {
+		tb.Fatalf("prepare test database: %v", err)
+	}
+	dir := tb.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, database.FileName), image, 0600); err != nil {
+		tb.Fatalf("copy test database: %v", err)
+	}
+	return OpenAt(tb, dir)
 }
 
 // OpenAt returns a migrated database at <dir>/oddward.db.

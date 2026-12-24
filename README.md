@@ -133,6 +133,7 @@ pwsh -File scripts/build-launcher.ps1
 反馈时请附上 Oddward 版本、Windows 版本和复现步骤，并隐去手机号、验证码和其他账号信息。账号文件和原始日志请留在本机。[问题反馈](https://github.com/nerv-base/Oddward/issues) · [安全问题报告](SECURITY.md)
 
 开发约定、测试命令和代码结构见[贡献指南](CONTRIBUTING.md)与[架构说明](docs/architecture.md)。
+Windows CI 并行执行全量检查和安装器构建，两项任务分别缓存 Go 编译产物。每次运行都会重新执行全部测试，优先运行耗时较长的 UI 等测试包。
 
 ## 许可与致谢
 
