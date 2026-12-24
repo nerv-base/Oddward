@@ -254,6 +254,8 @@ Go 模块固定在 `go.mod` / `go.sum`（其中 MyGo 固定到 `v1.0.0-beta.13`�
 
 ## 静态检查
 
+Windows CI 的测试与安装器构建分别缓存 Go 编译产物。测试用 runner 工作盘的临时目录，优先调度安装、系统适配、下载和账号包，再由 Go 对完整包列表去重。每个测试进程首次调用 `dbtest.Open` 时执行迁移、关闭空库并读取快照，之后每次调用都把快照写入独立的临时文件。验证首次迁移或重开已有数据库时使用 `dbtest.OpenAt`，直接走生产打开流程。
+
 仅在使用 `scripts/go.ps1 test -race` 时为 Windows 竞态检测开启 cgo，常规测试和发行构建保持纯 Go。
 
 常规测试命令见 [CONTRIBUTING.md](../CONTRIBUTING.md)。结构调整或删除代码时，使用固定工具版本补充检查：

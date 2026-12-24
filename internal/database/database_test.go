@@ -18,7 +18,7 @@ import (
 )
 
 func TestOpenCreatesMigratedSchema(t *testing.T) {
-	db := dbtest.Open(t)
+	db := dbtest.OpenAt(t, t.TempDir())
 	ctx := context.Background()
 
 	if got, want := db.Version(), database.SchemaVersion(); got != want {

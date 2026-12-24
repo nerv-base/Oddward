@@ -31,6 +31,10 @@ jobs:
         with:
           go-version: '1.27.3'
           cache: true
+          # Keep test/vet objects separate from the installer's -trimpath build.
+          cache-dependency-path: |
+            go.mod
+            go.sum
       - name: Check formatting
         shell: pwsh
         run: |
@@ -43,7 +47,15 @@ jobs:
           pwsh -File scripts/go.ps1 mod tidy -diff
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Test
-        run: pwsh -File scripts/go.ps1 test -count=1 ./...
+        # Put file-heavy fixtures on the runner's work drive. Go deduplicates
+        # the leading slow packages when it expands the full suite.
+        env:
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+        run: >-
+          pwsh -File scripts/go.ps1 test -count=1
+          ./internal/gameinstall ./internal/launcher/system
+          ./internal/gamedl ./internal/cnlogin/accounts ./...
       - name: Vet
         run: pwsh -File scripts/go.ps1 vet ./...
       - name: Build packages
