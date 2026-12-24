@@ -66,9 +66,9 @@ jobs:
           TMP: ${{ runner.temp }}
           TEMP: ${{ runner.temp }}
         run: >-
-          pwsh -File scripts/go.ps1 test -count=1 -p 8 ./internal/launcher
+          pwsh -File scripts/go.ps1 test -count=1
           ./internal/gameinstall ./internal/launcher/system
-          ./internal/gamedl ./internal/cnlogin/accounts ./...
+          ./internal/gamedl ./internal/launcher ./internal/cnlogin/accounts ./...
       - name: Vet
         run: pwsh -File scripts/go.ps1 vet ./...
       - name: Build packages
