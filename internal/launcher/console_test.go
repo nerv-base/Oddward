@@ -38,8 +38,9 @@ func TestSecondaryPageTintPreservesEdgesAndHasOpaqueFallback(t *testing.T) {
 		})
 	}
 	tt := ui.NewTester(view, 240, 100)
-	a, _, _, _ := tt.Image().At(100, 50).RGBA()
-	b, _, _, _ := tt.Image().At(108, 50).RGBA()
+	normal := tt.Image()
+	a, _, _, _ := normal.At(100, 50).RGBA()
+	b, _, _, _ := normal.At(108, 50).RGBA()
 	if math.Abs(float64(a)-float64(b)) < 4500 {
 		t.Fatalf("普通背景不应模糊相邻的条纹 %d/%d", a, b)
 	}

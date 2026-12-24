@@ -259,6 +259,7 @@ func TestBannerMediaSelectorUsesRealCountAndTransparentTargets(t *testing.T) {
 			if len(tabs) != int(count) {
 				t.Fatalf("selector count=%d, actual feed count=%d", len(tabs), count)
 			}
+			frame := tt.Image()
 			for i, item := range tabs {
 				if item.Bounds.W != 20 || item.Bounds.H != 16 || !item.Focusable || item.Selected != (i == 0) || item.Description != s.Model.NewsBanners.Titles[i] {
 					t.Fatalf("lost original 20x16 focus/selection/title contract: %+v", item)
@@ -266,7 +267,7 @@ func TestBannerMediaSelectorUsesRealCountAndTransparentTargets(t *testing.T) {
 				if item.Bounds.Y != 10 || item.Bounds.X < 10 || item.Bounds.X+item.Bounds.W > coverWidth-10 {
 					t.Fatalf("selector must stay in the cover's top-left corner: %+v", item.Bounds)
 				}
-				pixel := color.RGBAModel.Convert(tt.Image().At(int(item.Bounds.X+2), int(item.Bounds.Y+2))).(color.RGBA)
+				pixel := color.RGBAModel.Convert(frame.At(int(item.Bounds.X+2), int(item.Bounds.Y+2))).(color.RGBA)
 				if pixel != (color.RGBA{17, 21, 26, 255}) {
 					t.Fatalf("Selected() painted a backing plate: %v", pixel)
 				}

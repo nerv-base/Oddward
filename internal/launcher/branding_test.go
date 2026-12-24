@@ -20,10 +20,11 @@ func TestBrandMarkStaysInsideNavigationRail(t *testing.T) {
 	if mark.W != brandMarkSize || mark.H != brandMarkSize || !near(mark.X+mark.W/2, railWidth/2, 1) || mark.Y < 0 || mark.Y+mark.H > 84 {
 		t.Fatalf("brand mark leaves the top-left Oddward sky pill: %+v", mark)
 	}
+	frame := tt.Image()
 	bright := 0
 	for y := int(mark.Y); y < int(mark.Y+mark.H); y++ {
 		for x := int(mark.X); x < int(mark.X+mark.W); x++ {
-			p := tt.Image().RGBAAt(x, y)
+			p := frame.RGBAAt(x, y)
 			if max(p.R, p.G, p.B) > 170 {
 				bright++
 			}

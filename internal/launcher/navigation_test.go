@@ -167,8 +167,9 @@ func TestNativeSpineIsFullHeightAndMarksSelectionWithQuietFill(t *testing.T) {
 			})
 		})
 	}, 1024, 631)
+	initial := tt.Image()
 	for _, y := range []int{2, 120, 620} {
-		if px := tt.Image().RGBAAt(2, y); px.R != bezel.R || px.G != bezel.G || px.B != bezel.B {
+		if px := initial.RGBAAt(2, y); px.R != bezel.R || px.G != bezel.G || px.B != bezel.B {
 			t.Fatalf("导航栏未覆盖 y=%d: %v", y, px)
 		}
 	}
@@ -186,8 +187,9 @@ func TestNativeSpineIsFullHeightAndMarksSelectionWithQuietFill(t *testing.T) {
 		if tc.page == state.WishAnalysis {
 			other, _ = tt.Find("游戏主页")
 		}
-		selected := tt.Image().RGBAAt(int(r.X+6), int(r.Y+r.H/2))
-		idle := tt.Image().RGBAAt(int(other.X+6), int(other.Y+other.H/2))
+		frame := tt.Image()
+		selected := frame.RGBAAt(int(r.X+6), int(r.Y+r.H/2))
+		idle := frame.RGBAAt(int(other.X+6), int(other.Y+other.H/2))
 		if selected.R <= idle.R || selected.G <= idle.G || selected.B <= idle.B {
 			t.Fatalf("selected navigation %s needs the luminous inner lens: selected %+v idle %+v", tc.label, selected, idle)
 		}
