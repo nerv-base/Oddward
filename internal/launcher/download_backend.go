@@ -39,24 +39,26 @@ type downloadDelivery struct {
 }
 
 type downloadWork struct {
-	offer         downloadOfferWork
-	process       downloadProcessWork
-	out           chan downloadDelivery
-	progress      chan downloadDelivery
-	sequence      atomic.Uint64
-	workersMu     sync.Mutex
-	workers       map[uint64]context.CancelFunc
-	nextWorker    uint64
-	done          <-chan struct{}
-	recoveredRoot string
-	closing       bool
-	closeReady    chan struct{}
+	offer           downloadOfferWork
+	process         downloadProcessWork
+	out             chan downloadDelivery
+	progress        chan downloadDelivery
+	rebuildProgress chan downloadDelivery
+	sequence        atomic.Uint64
+	workersMu       sync.Mutex
+	workers         map[uint64]context.CancelFunc
+	nextWorker      uint64
+	done            <-chan struct{}
+	recoveredRoot   string
+	closing         bool
+	closeReady      chan struct{}
 }
 
 func (s *Shell) initDownloadWork() {
 	if s.download.out == nil {
 		s.download.out = make(chan downloadDelivery, 16)
 		s.download.progress = make(chan downloadDelivery, 1)
+		s.download.rebuildProgress = make(chan downloadDelivery, 1)
 		s.download.closeReady = make(chan struct{}, 1)
 	}
 }
@@ -142,7 +144,7 @@ func (s *Shell) startDownloadWork(req DownloadRequest, serial bool) {
 		s.download.workersMu.Unlock()
 	}
 	backend, lifetime, wake := s.GameDownloads, s.ctx, s.wake
-	out, progress, sequence := s.download.out, s.download.progress, &s.download.sequence
+	out, networkProgress, rebuildProgress, sequence := s.download.out, s.download.progress, s.download.rebuildProgress, &s.download.sequence
 	post := func(ev state.Event, reliable bool) {
 		if ev.Kind == 0 || lifetime.Err() != nil || ctx.Err() != nil {
 			return
@@ -160,6 +162,10 @@ func (s *Shell) startDownloadWork(req DownloadRequest, serial bool) {
 		} else {
 			if ctx.Err() != nil {
 				return
+			}
+			progress := networkProgress
+			if ev.Kind == state.ApplyProgress {
+				progress = rebuildProgress
 			}
 			select {
 			case <-progress:
@@ -234,12 +240,14 @@ func (s *Shell) syncDownloads() {
 		s.initDownloadWork()
 	}
 	// Bound each UI turn even when a worker continuously reports progress.
-	limit := len(s.download.out) + len(s.download.progress)
+	limit := len(s.download.out) + len(s.download.progress) + len(s.download.rebuildProgress)
 	events := make([]downloadDelivery, 0, limit)
 collect:
 	for range limit {
 		select {
 		case ev := <-s.download.out:
+			events = append(events, ev)
+		case ev := <-s.download.rebuildProgress:
 			events = append(events, ev)
 		case ev := <-s.download.progress:
 			events = append(events, ev)

@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"slices"
 	"sync"
+	"unsafe"
 
 	"github.com/nerv-base/Oddward/internal/gameres"
 	"golang.org/x/sys/windows"
@@ -42,6 +43,7 @@ type BlobStamp struct {
 	IndexHigh    uint32 `json:"indexHigh"`
 	IndexLow     uint32 `json:"indexLow"`
 	MtimeUnix    int64  `json:"mtimeUnix"`
+	ChangeTime   int64  `json:"changeTime,omitempty"`
 	SampleMD5    string `json:"sampleMD5"`
 }
 
@@ -51,7 +53,7 @@ type blobStampDoc struct {
 }
 
 func (s BlobStamp) validFor(obj gameres.Object) bool {
-	return validObject(obj) && s.MD5 == obj.MD5 && s.Size == obj.Size && validMD5(s.SampleMD5) &&
+	return s.ChangeTime != 0 && validObject(obj) && s.MD5 == obj.MD5 && s.Size == obj.Size && validMD5(s.SampleMD5) &&
 		(s.VolumeSerial != 0 || s.IndexHigh != 0 || s.IndexLow != 0)
 }
 
@@ -129,7 +131,15 @@ func computeBlobStamp(f *os.File, obj gameres.Object) (BlobStamp, error) {
 		before.LastWriteTime != after.LastWriteTime {
 		return BlobStamp{}, failure(ErrChecksum, "blob changed during stamp", obj.String(), nil)
 	}
+	// 恢复 mtime 不会还原 NTFS 的 ChangeTime。旧指纹缺少这一字段时重新验算。
+	var basic struct {
+		created, accessed, written, changed int64
+		attrs, padding                      uint32
+	}
+	_ = windows.GetFileInformationByHandleEx(windows.Handle(f.Fd()), windows.FileBasicInfo,
+		(*byte)(unsafe.Pointer(&basic)), uint32(unsafe.Sizeof(basic)))
 	return BlobStamp{
+		ChangeTime:   basic.changed,
 		MD5:          obj.MD5,
 		Size:         obj.Size,
 		VolumeSerial: before.VolumeSerialNumber,
@@ -413,8 +423,8 @@ func blobVerifyWorkerCount(n int) int {
 	if w < 2 {
 		w = 2
 	}
-	if w > 8 {
-		w = 8
+	if w > 4 {
+		w = 4
 	}
 	if n < w {
 		return n
@@ -544,6 +554,8 @@ func (e *Engine) adoptMoveSameVolume(src *Engine, obj gameres.Object, stamp Blob
 	}
 	after, err := computeBlobStamp(df, obj)
 	_ = df.Close()
+	// 受控的同卷重命名会更新 ChangeTime，其余文件身份仍须完全一致。
+	stamp.ChangeTime = after.ChangeTime
 	if err != nil || after != stamp {
 		return false, failure(ErrChecksum, "adopt verify after rename", obj.String(), err)
 	}

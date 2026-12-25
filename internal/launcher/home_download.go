@@ -428,7 +428,7 @@ func (s *Shell) homeTransferSummary(p state.DownloadPresentation) {
 	toneText := s.toneText()
 	isWarning := p.SpaceShort || p.Error != "" ||
 		d.Phase == state.DownloadError || d.Phase == state.DownloadRecoveryRequired || d.Phase == state.DownloadStale ||
-		d.Note == "disk-full" || d.Note == "disk-short" || d.Note == "official-running" || d.Note == "game-running" || d.Note == "login-running" || d.Note == "locked"
+		d.Note == "disk-full" || d.Note == "memory-low" || d.Note == "disk-short" || d.Note == "official-running" || d.Note == "game-running" || d.Note == "login-running" || d.Note == "locked"
 	stageColor := toneText
 	switch {
 	case isWarning:
@@ -510,6 +510,9 @@ func (s *Shell) homeTransferSummary(p state.DownloadPresentation) {
 				}
 			})
 		}
+		if d.Stage == state.StageNetwork && d.RebuildFiles > 0 {
+			ui.Text(rebuildSummary(d)).Style(style.FontSize(homeTransferMetaSize), style.TextColor(muted), style.SingleLine(true))
+		}
 		if p.NextAction != "" {
 			if isWarning {
 				ui.Box().Style(style.Width(style.Fill), style.Padding(5, 8), style.Radius(7), style.Background(homeTransferNoteFill), style.BorderWidth(1), style.BorderColor(warning.Alpha(.28))).Children(func() {
@@ -578,4 +581,8 @@ func (s *Shell) launchRecord(hovered *ui.Signal[bool], icon string, tone, fg sty
 			})
 		}
 	})
+}
+
+func rebuildSummary(d state.DownloadState) string {
+	return fmt.Sprintf(Localize("已重建 %d/%d · %s"), d.RebuiltFiles, d.RebuildFiles, installSize(d.RebuiltBytes))
 }

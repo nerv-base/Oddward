@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -199,10 +200,12 @@ func txnStageExternal(ctx context.Context, r *txnRoots, j *txnJournal, index int
 	if err := r.work.MkdirAll(tempParent, 0700); err != nil {
 		return err
 	}
+	start := time.Now()
 	temp, gotMD5, written, err := txnCopyExternalTemp(ctx, r.source, r.work, file.Source, tempParent, file.Size)
 	if err != nil {
 		return err
 	}
+	elapsed := time.Since(start)
 	defer r.work.Remove(tempParent)
 	defer r.work.Remove(temp)
 	if written != want.Size || gotMD5 != want.MD5 {
@@ -221,6 +224,9 @@ func txnStageExternal(ctx context.Context, r *txnRoots, j *txnJournal, index int
 	}
 	if err := r.work.Rename(temp, stage); err != nil {
 		return err
+	}
+	if in.ExternalCopied != nil {
+		in.ExternalCopied(written, elapsed)
 	}
 	return txnCheckpoint(in, "after-source-copy")
 }

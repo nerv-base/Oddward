@@ -24,6 +24,7 @@ import (
 
 // GameDownloadBackend connects the native launcher to verified game-resource storage.
 type GameDownloadBackend struct {
+	prebuild      prebuildState
 	preloadPolicy struct {
 		sync.RWMutex
 		limit int64
@@ -36,6 +37,7 @@ type GameDownloadBackend struct {
 	Version        string
 	roots          []string
 	processes      func(context.Context) (downloadProcesses, error)
+	patchSample    func() patchPressure
 	free           func(string) (int64, error)
 	downloadVolume func(string) (string, error)
 	preloadQuery   func(context.Context, string, string) (gameDelivery, error)
@@ -74,6 +76,11 @@ type downloadPlan struct {
 	// Used once by the verification following successful patch application.
 	// Access is serialized by the installation work lease; never persisted.
 	verifiedPatchToken uint64
+	supplemental       bool
+	networkLimited     bool
+	alternateFirst     bool
+	rebuildSample      activeWork
+	failedRoutes       map[gameres.Object]error
 }
 
 type downloadProcesses struct{ official, game bool }

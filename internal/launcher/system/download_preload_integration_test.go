@@ -175,6 +175,14 @@ func TestSystemPreloadSyntheticStageReconcileApply(t *testing.T) {
 }
 
 func TestSystemPreloadPatchStageReconcileApplyAndCleanup(t *testing.T) {
+	for _, early := range []bool{false, true} {
+		t.Run(fmt.Sprint(early), func(t *testing.T) { testPreloadPatch(t, early, false, false, false) })
+	}
+	t.Run("historical-migration", func(t *testing.T) { testPreloadPatch(t, true, true, false, false) })
+	t.Run("tight-volume", func(t *testing.T) { testPreloadPatch(t, true, false, true, false) })
+	t.Run("withdrawn-patch", func(t *testing.T) { testPreloadPatch(t, false, false, false, true) })
+}
+func testPreloadPatch(t *testing.T, early, historical, tight, withdrawn bool) {
 	ctx := context.Background()
 	oldBytes := bytes.Repeat([]byte("old-game-resource-payload-block-"), 1024)
 	newBytes := append(bytes.Clone(oldBytes), '!')
@@ -182,9 +190,22 @@ func TestSystemPreloadPatchStageReconcileApplyAndCleanup(t *testing.T) {
 	oldObj := adapterObject(oldBytes)
 	newObj := adapterObject(newBytes)
 	patchObj := adapterObject(patchBytes)
+	extra := bytes.Repeat([]byte("defer"), 1024)
+	extraObj := adapterObject(extra)
+	var patchPath, resultPath string
 
 	manifest := []byte(fmt.Sprintf(`<ResList version="1.1.0" tag="baseTag"><Res filename="HT/Content/Paks/a.pak" md5="%s" filesize="%d"/></ResList>`, newObj.MD5, newObj.Size))
+	if tight {
+		manifest = bytes.Replace(manifest, []byte("</ResList>"), []byte(fmt.Sprintf(`<Res filename="HT/Content/Paks/b.pak" md5="%s" filesize="%d"/></ResList>`, extraObj.MD5, extraObj.Size)), 1)
+	}
 	diffXML := []byte(fmt.Sprintf(`<PatchList><Patch oldfile="%s" newfile="%s" patch="%s" v="chk110"/></PatchList>`, oldObj, newObj, patchObj))
+	oldManifest := []byte(fmt.Sprintf(`<ResList version="1.0.0" tag="baseTag"><Res filename="HT/Content/Paks/a.pak" md5="%s" filesize="%d"/></ResList>`, oldObj.MD5, oldObj.Size))
+	oldZip := preloadSyntheticArchive(t, oldManifest)
+	branch := "PC_150"
+	if historical {
+		branch = "PC_140"
+		diffXML = bytes.Replace(diffXML, []byte("chk110"), []byte("oldhash"), 1)
+	}
 	listHash := fmt.Sprintf("%x", md5.Sum(manifest))
 	diffHash := fmt.Sprintf("%x", md5.Sum(diffXML))
 	cfgFormal := []byte(fmt.Sprintf(`<config><ResVersion>1.1.0</ResVersion><Hash>chk110</Hash><Extra><listHash>%s</listHash><diffHash>%s</diffHash></Extra></config>`, listHash, diffHash))
@@ -195,6 +216,17 @@ func TestSystemPreloadPatchStageReconcileApplyAndCleanup(t *testing.T) {
 	var rootURL string
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/clientRes/PC_140/Version/Windows/version/1.0.0/config.xml":
+			fmt.Fprintf(w, `<config><ResVersion>1.0.0</ResVersion><Extra><listHash>%x</listHash></Extra></config>`, md5.Sum(oldManifest))
+		case "/clientRes/PC_140/Version/Windows/version/1.0.0/ResList.bin.zip":
+			_, _ = w.Write(oldZip)
+		case "/clientRes/PC_140/Version/Windows/config.xml":
+			if released {
+				redirect := base64.StdEncoding.EncodeToString([]byte(`{"appId":"1289","branchName":"PC_150","updateBranchName":"publish_Updata"}`))
+				fmt.Fprintf(w, `<config><ResVersion>1.0.0</ResVersion><ResConfig>%s</ResConfig><Extra><listHash>%x</listHash></Extra></config>`, redirect, md5.Sum(oldManifest))
+				return
+			}
+			fallthrough
 		case "/clientRes/PC_150/Version/Windows/config.xml":
 			if released {
 				_, _ = w.Write(cfgFormal)
@@ -205,7 +237,24 @@ func TestSystemPreloadPatchStageReconcileApplyAndCleanup(t *testing.T) {
 			_, _ = w.Write(cfgFormal)
 		case "/clientRes/PC_150/Version/Windows/version/1.1.0/ResList.bin.zip":
 			_, _ = w.Write(zipData)
+		case fmt.Sprintf("/clientRes/PC_150/Res/%c/%s", extraObj.MD5[0], extraObj):
+			if r.Method == http.MethodGet {
+				if _, err := os.Stat(patchPath); !os.IsNotExist(err) {
+					t.Error("补丁尚未回收即下载无关全量文件")
+				}
+				if _, err := os.Stat(resultPath); err != nil {
+					t.Error("预重建产物尚未发布", err)
+				}
+			}
+			http.ServeContent(w, r, "extra", time.Time{}, bytes.NewReader(extra))
 		case fmt.Sprintf("/clientRes/PC_150/Res/%c/%s", patchObj.MD5[0], patchObj):
+			if withdrawn {
+				if r.Method != http.MethodHead {
+					t.Error("预下载请求了已撤回的补丁")
+				}
+				http.Error(w, "gone", http.StatusGone)
+				return
+			}
 			if r.Method == http.MethodGet {
 				patchGets++
 			}
@@ -238,9 +287,9 @@ func TestSystemPreloadPatchStageReconcileApplyAndCleanup(t *testing.T) {
 	binary.LittleEndian.PutUint16(pe[86:88], 2)
 	binary.LittleEndian.PutUint16(pe[88:90], 0x20b)
 	preloadSystemPut(t, root, "Client/WindowsNoEditor/HT/Binaries/Win64/HTGame.exe", pe)
-	preloadSystemPut(t, root, "Client/WindowsNoEditor/PatcherConfig/Patch_Windows.json", []byte(`{"appId":"1289","branchName":"PC_150"}`))
+	preloadSystemPut(t, root, "Client/WindowsNoEditor/PatcherConfig/Patch_Windows.json", []byte(fmt.Sprintf(`{"appId":"1289","branchName":"%s"}`, branch)))
 	preloadSystemPut(t, root, "Client/WindowsNoEditor/HT/Content/Paks/a.pak", oldBytes)
-	oldManifest := []byte(fmt.Sprintf(`<ResList version="1.0.0" tag="baseTag"><Res filename="HT/Content/Paks/a.pak" md5="%s" filesize="%d"/></ResList>`, oldObj.MD5, oldObj.Size))
+
 	preloadSystemPut(t, root, "NTELauncher/UserData/Patcher/PatcherSDK/ResList.xml", oldManifest)
 	preloadSystemPut(t, root, "NTELauncher/UserData/Patcher/PatcherSDK/config.xml", []byte(fmt.Sprintf(`<config><ResVersion>1.0.0</ResVersion><Extra><listHash>%x</listHash></Extra></config>`, md5.Sum(oldManifest))))
 	instStore, err := b.installStore()
@@ -254,18 +303,89 @@ func TestSystemPreloadPatchStageReconcileApplyAndCleanup(t *testing.T) {
 		t.Fatalf("verify: %+v %v", res, err)
 	}
 
+	b.SetPrebuild(early)
+	if tight {
+		b.free = func(string) (int64, error) {
+			free := int64(2<<30) + newObj.Size + extraObj.Size
+			for _, path := range []string{patchPath, resultPath} {
+				if info, err := os.Stat(path); err == nil {
+					free -= info.Size()
+				}
+			}
+			return free, nil
+		}
+	}
 	req := launcher.DownloadRequest{Root: root, Kind: state.DownloadPreload, Effect: state.Effect{Kind: state.EffectDownloadPlan}}
 	if ev := b.HandleDownload(ctx, req, nil); ev.Kind != state.DownloadPlanned {
 		t.Fatalf("plan = %+v", ev)
 	}
 	p := b.getPlan(root)
-	if p == nil || p.preload == nil || p.preload.Route != gameinstall.PreloadRoutePatch {
+	if withdrawn {
+		if p == nil || p.preload == nil || p.patchTargets() != 0 || p.plan.DownloadBytes != newObj.Size {
+			t.Fatal("预下载未排除所有节点都已撤回的补丁")
+		}
+		req.Effect.Kind = state.EffectPreloadRun
+		if ev := b.HandleDownload(ctx, req, nil); ev.Kind != state.PreloadStaged || fullGets != 1 {
+			t.Fatalf("撤回后未完整暂存 %v %d", ev.Kind, fullGets)
+		}
+		return
+	}
+	if p == nil || p.preload == nil || p.patchTargets() != 1 || !tight && p.preload.Route != gameinstall.PreloadRoutePatch {
 		t.Fatalf("expected patch preload route, got %+v", p)
 	}
 	workRoot := p.workRoot
+	patchPath = filepath.Join(workRoot, "cache", "blobs", patchObj.String())
+	resultPath = filepath.Join(workRoot, "cache", "blobs", newObj.String())
 	req.Effect.Kind = state.EffectPreloadRun
+	if early && !tight {
+		original := *p.preload
+		// 文件发布与成果登记已完成，但预下载引用转移事务回滚时，两个副本都必须保留。
+		if _, err := b.DB.Exec(ctx, "CREATE TRIGGER reject_prepared BEFORE UPDATE OF files ON preload_records WHEN NEW.files != OLD.files BEGIN SELECT RAISE(ABORT,'interrupted preload references'); END"); err != nil {
+			t.Fatal(err)
+		}
+		if ev := b.HandleDownload(ctx, req, nil); ev.Kind == state.PreloadStaged {
+			t.Fatal("引用写入失败仍标记完成")
+		}
+		if got, err := os.ReadFile(patchPath); err != nil || !bytes.Equal(got, patchBytes) {
+			t.Fatal("引用回滚丢失输入", err)
+		}
+		if got, err := os.ReadFile(resultPath); err != nil || !bytes.Equal(got, newBytes) {
+			t.Fatal("引用回滚丢失已验产物", err)
+		}
+		if _, err := b.DB.Exec(ctx, "DROP TRIGGER reject_prepared"); err != nil {
+			t.Fatal(err)
+		}
+		paused, cancel := context.WithCancel(ctx)
+		defer cancel()
+		ev := b.HandleDownload(paused, req, func(e state.Event) {
+			if e.Kind == state.ApplyProgress && e.FilesDone == 1 {
+				cancel()
+			}
+		})
+		if paused.Err() == nil || ev.Kind == state.PreloadStaged {
+			t.Fatalf("预重建后未暂停 %+v", ev)
+		}
+		store, err := b.preloadStore(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// 模拟产物已经发布，但重启时只读到引用转移前的记录。
+		recovered, err := store.Recover(ctx, original, time.Now().UTC())
+		if err != nil || recovered.State != gameinstall.PreloadWaitingRelease || len(recovered.Files) != 1 || recovered.Files[0].Object != newObj {
+			t.Errorf("恢复未接纳已验证产物 %+v %v", recovered, err)
+		}
+	}
 	if ev := b.HandleDownload(ctx, req, nil); ev.Kind != state.PreloadStaged {
 		t.Fatalf("stage = %+v", ev)
+	}
+	output, readErr := os.ReadFile(filepath.Join(workRoot, "cache", "blobs", newObj.String()))
+	if early {
+		if _, err := os.Stat(filepath.Join(workRoot, "cache", "blobs", patchObj.String())); !os.IsNotExist(err) {
+			t.Error("已完成的准备任务仍占用独立补丁")
+		}
+	}
+	if early && (readErr != nil || !bytes.Equal(output, newBytes)) || !early && !os.IsNotExist(readErr) {
+		t.Fatalf("预重建=%t 产物状态错误 %v", early, readErr)
 	}
 	if patchGets != 1 || fullGets != 0 {
 		t.Fatalf("stage downloads patch=%d full=%d", patchGets, fullGets)
@@ -295,7 +415,7 @@ func TestSystemPreloadPatchStageReconcileApplyAndCleanup(t *testing.T) {
 			progressed = progressed || report.Stage == state.StageApply
 		}
 	}
-	if !started || !progressed {
+	if started == early || progressed == early {
 		t.Fatalf("preload patch rebuild reported started=%t progress=%t: %+v", started, progressed, applyReports)
 	}
 	if got, err := os.ReadFile(installed); err != nil || !bytes.Equal(got, newBytes) {
@@ -310,10 +430,21 @@ func TestSystemPreloadPatchStageReconcileApplyAndCleanup(t *testing.T) {
 }
 
 func TestSystemPreloadCrossBranchPromotionDeltaReconcileApply(t *testing.T) {
+	for _, patch := range []bool{false, true} {
+		t.Run(fmt.Sprint(patch), func(t *testing.T) { testFormalSupplement(t, patch, false, false) })
+	}
+	t.Run("damaged-source", func(t *testing.T) { testFormalSupplement(t, true, true, false) })
+	t.Run("withdrawn-patch", func(t *testing.T) { testFormalSupplement(t, true, false, true) })
+}
+func testFormalSupplement(t *testing.T, patch, damage, withdrawn bool) {
 	ctx := context.Background()
 	sharedBytes := []byte("shared-between-150-and-153")
 	preDeltaBytes := []byte("delta-v150")
 	formalDeltaBytes := []byte("delta-v153-updated")
+	if patch {
+		preDeltaBytes = bytes.Repeat(preDeltaBytes, 1024)
+		formalDeltaBytes = append(bytes.Clone(preDeltaBytes), '!')
+	}
 	sharedObj := adapterObject(sharedBytes)
 	preDeltaObj := adapterObject(preDeltaBytes)
 	formalDeltaObj := adapterObject(formalDeltaBytes)
@@ -328,6 +459,17 @@ func TestSystemPreloadCrossBranchPromotionDeltaReconcileApply(t *testing.T) {
 	formalZip := preloadSyntheticArchive(t, formalManifest)
 	preCfg := []byte(fmt.Sprintf(`<config><ResVersion>1.5.0</ResVersion><Extra><listHash>%s</listHash></Extra></config>`, preHash))
 	formalCfg := []byte(fmt.Sprintf(`<config><ResVersion>1.5.3</ResVersion><UpdateBranchName>publish_Updata</UpdateBranchName><Extra><listHash>%s</listHash></Extra></config>`, formalHash))
+	delta := adapterAppendBytePatch(len(preDeltaBytes), '!')
+	patchID := adapterObject(delta)
+	expected := formalDeltaObj.Size
+	if patch {
+		diff := []byte(fmt.Sprintf(`<PatchList><Patch oldfile="%s" newfile="%s" patch="%s" v="formal"/></PatchList>`, preDeltaObj, formalDeltaObj, patchID))
+		formalZip = preloadSyntheticArchiveWithDiff(t, formalManifest, diff)
+		formalCfg = []byte(fmt.Sprintf(`<config><ResVersion>1.5.3</ResVersion><Hash>formal</Hash><UpdateBranchName>publish_Updata</UpdateBranchName><Extra><listHash>%s</listHash><diffHash>%x</diffHash></Extra></config>`, formalHash, md5.Sum(diff)))
+		if !withdrawn {
+			expected = patchID.Size
+		}
+	}
 	resCfg := base64.StdEncoding.EncodeToString([]byte(`{"appId":"1289","branchName":"PC_150","updateBranchName":"publish_Updata"}`))
 
 	released := false
@@ -355,7 +497,22 @@ func TestSystemPreloadCrossBranchPromotionDeltaReconcileApply(t *testing.T) {
 			http.ServeContent(w, r, "shared", time.Time{}, bytes.NewReader(sharedBytes))
 		case fmt.Sprintf("/clientRes/PC_150/Res/%c/%s", preDeltaObj.MD5[0], preDeltaObj):
 			http.ServeContent(w, r, "predelta", time.Time{}, bytes.NewReader(preDeltaBytes))
+		case fmt.Sprintf("/clientRes/PC_150/Res/%c/%s", patchID.MD5[0], patchID):
+			if withdrawn {
+				if r.Method != http.MethodHead {
+					t.Error("官方已撤回差分对象，仍发起下载")
+				}
+				http.NotFound(w, r)
+				return
+			}
+			if r.Method == http.MethodGet {
+				formalDeltaGets++
+			}
+			http.ServeContent(w, r, "patch", time.Time{}, bytes.NewReader(delta))
 		case fmt.Sprintf("/clientRes/PC_150/Res/%c/%s", formalDeltaObj.MD5[0], formalDeltaObj):
+			if patch && !damage && !withdrawn && r.Method == http.MethodGet {
+				t.Error("未利用预下载输入，回退了完整对象")
+			}
 			if r.Method == http.MethodGet {
 				formalDeltaGets++
 			}
@@ -419,10 +576,25 @@ func TestSystemPreloadCrossBranchPromotionDeltaReconcileApply(t *testing.T) {
 		t.Fatalf("offer after branch promotion = %+v err=%v", offer, err)
 	}
 
+	// 补下载次数用完时，再次核对仍有差异必须保留已验成果和原计划。
+	req.Effect = state.Effect{Kind: state.EffectPreloadCheck, Enabled: true, PreloadCheckOnly: true}
+	if ev := b.HandleDownload(ctx, req, nil); ev.Kind != state.PreloadChecked || ev.Body != "stale" {
+		t.Fatalf("只读核对生成新的补下载任务 %v %q", ev.Kind, ev.Body)
+	}
+	if kept, err := b.preloadLatest(ctx, root); err != nil || kept.State != gameinstall.PreloadWaitingRelease {
+		t.Fatalf("已暂存任务被覆盖 %v %v", kept.State, err)
+	}
+
 	// 3. First reconcile reuses a.pak and plans only b.pak delta.
 	req.Effect = state.Effect{Kind: state.EffectPreloadCheck, Enabled: true}
-	if ev := b.HandleDownload(ctx, req, nil); ev.Kind != state.DownloadPlanned || ev.Message != "1.5.3" || ev.Total != formalDeltaObj.Size {
-		t.Fatalf("delta reconcile = %+v, want total %d", ev, formalDeltaObj.Size)
+	if ev := b.HandleDownload(ctx, req, nil); ev.Kind != state.DownloadPlanned || ev.Message != "1.5.3" || ev.Total != expected || ev.Reused != sharedObj.Size {
+		t.Fatalf("delta reconcile = %+v, want total %d", ev, expected)
+	}
+	if damage {
+		path := filepath.Join(workRoot, "cache", "blobs", preDeltaObj.String())
+		if err := os.WriteFile(path, bytes.Repeat([]byte{'x'}, len(preDeltaBytes)), 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	req.Effect = state.Effect{Kind: state.EffectPreloadRun}
 	if ev := b.HandleDownload(ctx, req, nil); ev.Kind != state.PreloadStaged {
@@ -438,7 +610,11 @@ func TestSystemPreloadCrossBranchPromotionDeltaReconcileApply(t *testing.T) {
 	if ev := b.HandleDownload(ctx, req, nil); ev.Kind != state.PreloadApplied || ev.Message != "1.5.3" {
 		t.Fatalf("apply = %+v", ev)
 	}
-	if sharedGets != 1 || formalDeltaGets != 1 {
+	wantGets := 1
+	if damage {
+		wantGets++
+	}
+	if sharedGets != 1 || formalDeltaGets != wantGets {
 		t.Fatalf("reused file re-downloaded: shared=%d formalDelta=%d", sharedGets, formalDeltaGets)
 	}
 	if got, err := os.ReadFile(filepath.Join(root, "Client", "WindowsNoEditor", "HT", "Content", "Paks", "a.pak")); err != nil || !bytes.Equal(got, sharedBytes) {
@@ -1000,7 +1176,7 @@ func TestSystemOrdinaryUpdateAdoptsBlobsFromStalePreload(t *testing.T) {
 func TestSystemPreloadResumeAllowedWhenFreeSpaceFitsRemainingOnly(t *testing.T) {
 	ctx := context.Background()
 	cachedBytes := bytes.Repeat([]byte("C"), 64<<10)
-	remBytes := bytes.Repeat([]byte("R"), 16<<10)
+	remBytes := bytes.Repeat([]byte("R"), (8<<20)+(16<<10))
 	cachedObj := adapterObject(cachedBytes)
 	remObj := adapterObject(remBytes)
 
@@ -1036,7 +1212,7 @@ func TestSystemPreloadResumeAllowedWhenFreeSpaceFitsRemainingOnly(t *testing.T) 
 	}))
 	defer srv.Close()
 
-	// Free space = 2 GiB reserve + 32 KiB: enough for remaining 16 KiB, less than full 80 KiB.
+	// 只够续传剩余 16 KiB，已完成的 8 MiB 不能重复占用空间预算。
 	tightFree := int64(2<<30) + int64(32<<10)
 	b := NewGameDownloadBackend(dbtest.Open(t), t.TempDir(), nil, srv.Client(), "test")
 	b.roots = []string{srv.URL + "/clientRes"}
@@ -1053,6 +1229,26 @@ func TestSystemPreloadResumeAllowedWhenFreeSpaceFitsRemainingOnly(t *testing.T) 
 		t.Fatal(err)
 	}
 
+	// 通过真实分块下载产生续传位图，首块持久化后取消。
+	engine, err := gamedl.New(gamedl.Options{
+		DB: b.DB, WorkRoot: preWork, StateRoot: t.TempDir(), Client: srv.Client(),
+		Resolve: b.metadata().resolve("PC_150"), Parameters: gamedl.Parameters{ConnectionsPerFile: 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	partial, cancel := context.WithCancel(ctx)
+	defer cancel()
+	task := gamedl.Task{ID: "interrupted", Kind: gamedl.TaskPreloadFiles, ListHash: preHash, Transfers: []gamedl.Transfer{{Object: remObj, Source: adapterCAS(remObj)}}}
+	err = engine.Run(partial, task, func(p gamedl.Progress) {
+		if p.Downloaded == 8<<20 {
+			cancel()
+		}
+	})
+	if closeErr := engine.Close(); closeErr != nil || err == nil || partial.Err() == nil || remGets != 1 {
+		t.Fatalf("未在首块中断 %v %v 请求=%d", err, closeErr, remGets)
+	}
+
 	// 1. EffectPreloadCheck must evaluate against remaining bytes and succeed.
 	checkReq := launcher.DownloadRequest{Root: root, Kind: state.DownloadPreload, Effect: state.Effect{Kind: state.EffectPreloadCheck}}
 	checkEv := b.HandleDownload(ctx, checkReq, nil)
@@ -1063,8 +1259,8 @@ func TestSystemPreloadResumeAllowedWhenFreeSpaceFitsRemainingOnly(t *testing.T) 
 	// 2. EffectDownloadPlan must budget only the remaining 16 KiB and refresh free space.
 	planReq := launcher.DownloadRequest{Root: root, Kind: state.DownloadPreload, Effect: state.Effect{Kind: state.EffectDownloadPlan}}
 	planEv := b.HandleDownload(ctx, planReq, nil)
-	if planEv.Kind != state.DownloadPlanned || planEv.Enabled || planEv.Total != remObj.Size || planEv.Free != tightFree {
-		t.Fatalf("preload plan = %+v, want DownloadPlanned total=%d free=%d", planEv, remObj.Size, tightFree)
+	if planEv.Kind != state.DownloadPlanned || planEv.Enabled || planEv.Total != 16<<10 || planEv.Free != tightFree {
+		t.Fatalf("preload plan = %+v, want DownloadPlanned total=%d free=%d", planEv, 16<<10, tightFree)
 	}
 
 	// 3. Running the resumed preload must download only b.pak and reuse a.pak.
@@ -1072,7 +1268,7 @@ func TestSystemPreloadResumeAllowedWhenFreeSpaceFitsRemainingOnly(t *testing.T) 
 	if runEv := b.HandleDownload(ctx, runReq, nil); runEv.Kind != state.PreloadStaged {
 		t.Fatalf("resumed preload stage = %+v", runEv)
 	}
-	if cachedGets != 0 || remGets != 1 {
+	if cachedGets != 0 || remGets != 2 {
 		t.Fatalf("resumed preload failed to reuse staged blob: cachedGets=%d remGets=%d", cachedGets, remGets)
 	}
 }

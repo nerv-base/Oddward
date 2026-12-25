@@ -434,3 +434,39 @@ func TestTxnAllowExistingReplacesAndRollsBackUnownedTagFile(t *testing.T) {
 		})
 	}
 }
+
+func TestRollbackBlockedByOpenPlacementKeepsRecoveryEvidence(t *testing.T) {
+	s, in, old := txnFixture(t)
+	ctx := t.Context()
+	in.Checkpoint = func(point string) error {
+		if point == "after-all-placements" {
+			return os.ErrPermission
+		}
+		return nil
+	}
+	if _, err := s.Commit(ctx, in); !errors.Is(err, os.ErrPermission) {
+		t.Fatal("未命中提交中断点", err)
+	}
+	// 模拟其他程序占用已放置的新文件，回滚只能在句柄释放后完成。
+	f, err := os.Open(filepath.Join(in.Root, txnName("a.bin")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err := s.Recover(ctx, in.Root, in.WorkRoot, in.Guard)
+	if closeErr := f.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	if !errors.Is(err, ErrRecoveryRequired) || !status.LaunchBlocked {
+		t.Fatalf("回滚受阻时未保留恢复状态 %+v %v", status, err)
+	}
+	for range 2 {
+		if _, err = s.Recover(ctx, in.Root, in.WorkRoot, in.Guard); err != nil {
+			t.Fatal(err)
+		}
+		txnAssertOld(t, in.Root)
+		got, err := s.ReadInstall(in.Root)
+		if err != nil || got.TxnID != old.TxnID {
+			t.Fatal("回滚后安装身份变化", err)
+		}
+	}
+}

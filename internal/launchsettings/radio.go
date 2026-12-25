@@ -43,6 +43,7 @@ type Radio struct {
 	HideTime       bool
 	HideEnergy     bool
 	PausePreload   bool
+	Prebuild       bool
 	Telemetry      bool
 	Notifications  bool
 	GameQuiet      bool
@@ -146,6 +147,7 @@ func (r *Radio) fields() map[string]any {
 		"hideNews":       &r.HideNews,
 		"hideTime":       &r.HideTime,
 		"hideEnergy":     &r.HideEnergy,
+		"prebuild":       &r.Prebuild,
 		"pausePreload":   &r.PausePreload,
 		"welcomeVersion": &r.WelcomeVersion,
 		"telemetry":      &r.Telemetry,

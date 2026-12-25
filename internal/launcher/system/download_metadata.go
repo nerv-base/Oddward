@@ -38,6 +38,7 @@ type downloadResponse struct {
 }
 
 type gameDelivery struct {
+	MigratedFrom   string
 	Config         gameres.Config
 	Manifest       gameres.ResList
 	Graph          *gameres.PatchGraph
@@ -234,7 +235,11 @@ func (m remoteDownloads) formalDeliveryAt(ctx context.Context, root, branch stri
 	if err != nil {
 		return gameDelivery{}, err
 	}
-	return m.manifestAt(ctx, root, resolved, cfg, provenance)
+	d, err := m.manifestAt(ctx, root, resolved, cfg, provenance)
+	if err == nil && resolved != branch {
+		d.MigratedFrom = branch
+	}
+	return d, err
 }
 
 func (m remoteDownloads) manifestAt(ctx context.Context, root, branch string, cfg gameres.Config, provenance downloadResponse) (gameDelivery, error) {

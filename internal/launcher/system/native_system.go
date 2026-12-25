@@ -153,6 +153,11 @@ func (p nativePlan) Close() error { return p.plan.Close() }
 
 func (p nativePlan) Start(ctx context.Context) (launcher.GameSession, error) {
 	if p.downloads != nil {
+		resume, err := p.downloads.suspendPrebuild(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer resume()
 		lock, err := acquireDownloadMutation(p.root)
 		if err != nil {
 			return nil, err

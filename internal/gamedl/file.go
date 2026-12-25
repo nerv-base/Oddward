@@ -63,7 +63,9 @@ func (e *Engine) download(ctx context.Context, tr Transfer, progress *progressSt
 	f := &fileTransfer{engine: e, transfer: tr, file: file, bm: bm, save: save, progressSave: progressSave, progress: progress, approved: map[int]bool{}}
 	f.httpClient = f.newClient()
 	f.transfer.BytesDone = bm.downloaded()
-	progress.addDownloaded(f.transfer.BytesDone)
+	if delta := f.transfer.BytesDone - tr.BytesDone; delta != 0 {
+		progress.addDownloaded(delta)
+	}
 	if tr.Object.Size > 0 {
 		f.urls, err = e.options.Resolve(ctx, tr.Source)
 		if err != nil {
@@ -108,9 +110,11 @@ func (e *Engine) download(ctx context.Context, tr Transfer, progress *progressSt
 			continue
 		}
 		if err == nil {
+			syncStart := time.Now()
 			if err = file.Sync(); err != nil {
 				return f.snapshot(), classify("sync part", tr.Object.String(), err)
 			}
+			progress.recordWrite(time.Since(syncStart))
 			progress.emit("verifying")
 			err = f.verifyCompleted(ctx)
 		}
@@ -277,6 +281,7 @@ func (f *fileTransfer) chunk(ctx context.Context, index uint32) error {
 			f.engine.hostMu.Unlock()
 			return nil
 		}
+		f.progress.recordFailure()
 		last = err
 		if ctx.Err() != nil {
 			return classify("range get", f.transfer.Object.String(), ctx.Err())
@@ -395,6 +400,7 @@ func (f *fileTransfer) sequential(ctx context.Context) error {
 			f.progress.addDownloaded(f.transfer.Object.Size)
 			return f.progressSave(done)
 		}
+		f.progress.recordFailure()
 		last = err
 		if !retryable(err) || ctx.Err() != nil {
 			return classify("sequential get", f.transfer.Object.String(), err)

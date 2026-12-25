@@ -197,24 +197,27 @@ func (b *GameDownloadBackend) applyDownloadPatches(ctx context.Context, p *downl
 		var lastWritten int64
 		var lastReport time.Time
 		meter.Start()
-		err = b.applyOneDownloadPatch(ctx, p, e, target, func(step int, n, _ int64) {
-			if step != lastStep {
-				lastStep = step
-				lastWritten = 0
-			}
-			if n <= lastWritten {
-				return
-			}
-			delta := n - lastWritten
-			written += delta
-			lastWritten = n
-			meter.Record(delta)
-			now := time.Now()
-			if now.Sub(lastReport) >= 125*time.Millisecond {
-				lastReport = now
-				progress()
-			}
-		})
+		err = p.failedRoutes[id]
+		if err == nil {
+			err = b.applyOneDownloadPatch(ctx, p, e, target, func(step int, n, _ int64) {
+				if step != lastStep {
+					lastStep = step
+					lastWritten = 0
+				}
+				if n <= lastWritten {
+					return
+				}
+				delta := n - lastWritten
+				written += delta
+				lastWritten = n
+				meter.Record(delta)
+				now := time.Now()
+				if now.Sub(lastReport) >= 125*time.Millisecond {
+					lastReport = now
+					progress()
+				}
+			})
+		}
 		if err == nil {
 			done++
 			progress()
@@ -248,6 +251,10 @@ func (b *GameDownloadBackend) applyDownloadPatches(ctx context.Context, p *downl
 }
 
 func (b *GameDownloadBackend) applyOneDownloadPatch(ctx context.Context, p *downloadPlan, e *gamedl.Engine, target gameres.Target, report func(step int, written, total int64)) (result error) {
+	return b.rebuildTarget(ctx, p, e, target, report, e.PublishVerified)
+}
+
+func (b *GameDownloadBackend) rebuildTarget(ctx context.Context, p *downloadPlan, e *gamedl.Engine, target gameres.Target, report func(int, int64, int64), publish func(context.Context, gameres.Object, string) error) (result error) {
 	if target.Route == nil {
 		return gameres.ErrNoViableAction
 	}
@@ -266,10 +273,21 @@ func (b *GameDownloadBackend) applyOneDownloadPatch(ctx context.Context, p *down
 		}
 		if i == 0 {
 			step.OldPath = filepath.Join(p.root, filepath.FromSlash(target.Path))
+			if target.CacheSource {
+				if s.Old != target.Route.Source {
+					return gamepatch.ErrInvalidChain
+				}
+				source, err := e.BlobSource(ctx, s.Old)
+				if err != nil {
+					return err
+				}
+				step.OldPath = filepath.Join(p.engineRoot(), filepath.FromSlash(source))
+			}
 			// gamepatch always checks oldSize before decoding and verifies the
 			// full output MD5; on any decode or output mismatch it falls back to
 			// full source MD5 verification to distinguish ErrSourceMismatch.
-			step.OldVerified = true
+			// 历史直达边即使旧安装有元数据指纹，也先完整验源。
+			step.OldVerified = target.CacheSource || s.Section != "" || s.Version == p.delivery.Config.CheckHash || len(target.Route.Steps) > 1
 		}
 		steps = append(steps, step)
 	}
@@ -284,16 +302,15 @@ func (b *GameDownloadBackend) applyOneDownloadPatch(ctx context.Context, p *down
 	if err = b.checkDownloadSpace(p, need); err != nil {
 		return err
 	}
-	started := time.Now()
+	p.rebuildSample.start(time.Now())
 	output, measured, err := gamepatch.ApplyChainMeasured(ctx, steps, filepath.Join(p.engineRoot(), "cache", "tmp"), report)
-	elapsed := time.Since(started)
+	n, countErr := patchAddBytes(measured.SourceVerifiedBytes, measured.WrittenBytes)
+	if countErr != nil || err != nil {
+		n = 0
+	}
+	p.rebuildSample.finishChain(time.Now(), n, &measured)
 	if err != nil {
 		return err
-	}
-	if ioBytes, countErr := patchAddBytes(measured.SourceVerifiedBytes, measured.WrittenBytes); countErr == nil && ioBytes > 0 {
-		// The planner estimates source plus output bytes. Decoder rereads,
-		// patch reads and step checks are reflected in the measured wall time.
-		_ = b.recordDownloadPerf(ctx, p.engineRoot(), PerfSample{RebuildIOBytes: ioBytes, RebuildDuration: elapsed})
 	}
 	defer func() {
 		if err := os.Remove(output); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -312,7 +329,20 @@ func (b *GameDownloadBackend) applyOneDownloadPatch(ctx context.Context, p *down
 	if len(steps) == 0 || steps[len(steps)-1].New != want {
 		return gamepatch.ErrOutputMismatch
 	}
-	return e.PublishVerified(ctx, want, filepath.ToSlash(relative))
+	return publish(ctx, want, filepath.ToSlash(relative))
+}
+
+func (w *activeWork) finishChain(now time.Time, n int64, measured *gamepatch.IOStats) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.readBytes += measured.ReadBytes
+	w.writtenBytes += measured.WrittenBytes
+	w.writeP95 = max(w.writeP95, measured.WriteP95)
+	w.syncP95 = max(w.syncP95, measured.SyncP95)
+	w.lastWrite = now
+	// 文件末尾的单次同步单列，避免把整个稳定写入窗口误判为持续拥塞。
+	w.lastDelay = measured.WriteP95
+	w.finishLocked(now, n)
 }
 
 // runPatchDownload gives each object/source pair a stable child task identity.
@@ -437,14 +467,25 @@ func patchChainWorking(route *gameres.Route) (int64, error) {
 	return peak, nil
 }
 func patchFutureWorking(ctx context.Context, p *downloadPlan, e *gamedl.Engine, full map[gameres.Object]bool) (int64, error) {
-	var peak, retained int64
+	var peak, retained, copies int64
 	seen := map[gameres.Object]bool{}
 	for _, target := range p.plan.Targets {
+		if target.Action == gameres.ActionReuseInstalled {
+			continue
+		}
 		id := gameres.Object{MD5: target.MD5, Size: target.Size}
-		if target.Action != gameres.ActionPatch || full[id] || seen[id] {
+		if seen[id] {
+			var err error
+			copies, err = patchAddBytes(copies, id.Size)
+			if err != nil {
+				return 0, err
+			}
 			continue
 		}
 		seen[id] = true
+		if target.Action != gameres.ActionPatch || full[id] {
+			continue
+		}
 		ready, err := patchBlobAvailable(ctx, e, id)
 		if err != nil {
 			return 0, err
@@ -466,7 +507,9 @@ func patchFutureWorking(ctx context.Context, p *downloadPlan, e *gamedl.Engine, 
 			return 0, err
 		}
 	}
-	return max(peak, retained), nil
+	// 多路径副本只在提交时产生，不与链内中间文件叠加。
+	commit, err := patchAddBytes(retained, copies)
+	return max(peak, commit), err
 }
 func patchAddBytes(values ...int64) (int64, error) {
 	var total int64
@@ -478,11 +521,16 @@ func patchAddBytes(values ...int64) (int64, error) {
 	}
 	return total, nil
 }
+func patchDiskFull(err error) bool {
+	var taskErr *gamedl.TaskError
+	return errors.Is(err, windows.ERROR_DISK_FULL) || errors.Is(err, windows.ERROR_HANDLE_DISK_FULL) || errors.Is(err, gameres.ErrInsufficientSpace) || errors.As(err, &taskErr) && taskErr.Kind == gamedl.ErrDiskFull
+}
+
 func patchFailureFatal(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrPermission) || errors.Is(err, windows.ERROR_DISK_FULL) || errors.Is(err, windows.ERROR_HANDLE_DISK_FULL) || errors.Is(err, gameres.ErrInsufficientSpace) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrPermission) || patchDiskFull(err) {
 		return true
 	}
 	var taskErr *gamedl.TaskError

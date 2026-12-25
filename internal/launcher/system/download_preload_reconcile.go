@@ -17,7 +17,7 @@ import (
 
 // Caller holds the installation lease. The engine takes the subordinate stage
 // lease, so neither snapshots nor a cache writer can bypass the installation lock.
-func (b *GameDownloadBackend) preloadReconcileLocked(ctx context.Context, root string, r gameinstall.PreloadRecord) (gameinstall.ReconcileResult, *downloadPlan, error) {
+func (b *GameDownloadBackend) preloadReconcileLocked(ctx context.Context, root string, r gameinstall.PreloadRecord, checkOnly bool) (gameinstall.ReconcileResult, *downloadPlan, error) {
 	root, base, local, err := b.preloadBase(ctx, root)
 	if err != nil {
 		return gameinstall.ReconcileResult{}, nil, err
@@ -81,6 +81,7 @@ func (b *GameDownloadBackend) preloadReconcileLocked(ctx context.Context, root s
 		}
 		return gameinstall.ReconcileResult{}, nil, err
 	}
+	var availability gameres.AvailabilitySnapshot
 	verified := map[gameres.Object]bool{}
 	// Skip blob checks when a staged preload is waiting for a formal version
 	// that has not caught up yet. Incomplete/paused records still run the
@@ -93,9 +94,15 @@ func (b *GameDownloadBackend) preloadReconcileLocked(ctx context.Context, root s
 			return gameinstall.ReconcileResult{}, nil, err
 		}
 		defer engine.Close()
+		availability.PartialBytes = engine.PartialBytes(ctx, downloadCacheCandidates(formal.Manifest, formal.Graph))
 		objects := make([]gameres.Object, 0, len(r.Files))
 		for _, file := range r.Files {
 			objects = append(objects, file.Object)
+		}
+		for _, target := range r.Targets {
+			if target.Action == gameres.ActionPatch {
+				objects = append(objects, target.Object)
+			}
 		}
 		stamps, err := engine.VerifyBlobsFast(ctx, objects)
 		if err != nil {
@@ -120,7 +127,19 @@ func (b *GameDownloadBackend) preloadReconcileLocked(ctx context.Context, root s
 		scanExistingTagTargets(ctx, root, p.syncedTags, local)
 	}
 	budget := gameres.BudgetInput{VolumeFreeBytes: free, CacheFreeBytes: free, ReserveBytes: max(2<<30, (formal.Config.ResSize+tagGroupBytes(p.syncedTags))/50), NetBytesPerSecond: rates.NetBytesPerSecond, VerifyBytesPerSecond: rates.HashBytesPerSecond, IOBytesPerSecond: rates.IOBytesPerSecond}
-	result, err := gameinstall.Reconcile(ctx, gameinstall.ReconcileInput{Record: r, ResourcePolicy: policy, Formal: formalSnapshot, PreRelease: preSnapshot, CurrentBranch: base.Branch, CurrentVersion: base.Version, BaselineVerified: true, Local: local, Capabilities: gameres.Capabilities{PatchApply: patchApplyAdmitted}, Budget: budget, Now: time.Now().UTC(), NewerFormalVersions: len(r.ObservedFormalVersions), VerifiedBlobs: verified, GameRunning: processes.game, OfficialRunning: processes.official, LockAvailable: true})
+	budget.RebuildRates = b.rebuildRates(root, false)
+	input := gameinstall.ReconcileInput{
+		Record: r, Availability: availability, ResourcePolicy: policy, Formal: formalSnapshot, PreRelease: preSnapshot,
+		CurrentBranch: base.Branch, CurrentVersion: base.Version, BaselineVerified: true, Local: local,
+		Capabilities: b.patchCapabilities(ctx, base, formal), Budget: budget, Now: time.Now().UTC(),
+		NewerFormalVersions: len(r.ObservedFormalVersions), VerifiedBlobs: verified,
+		GameRunning: processes.game, OfficialRunning: processes.official, LockAvailable: true,
+	}
+	result, err := gameinstall.Reconcile(ctx, input)
+	if err == nil && !checkOnly && result.State == gameinstall.PreloadPlanning && b.preloadPatchWithdrawn(ctx, result.Plan.Record, &input.Availability) {
+		input.Now = time.Now().UTC()
+		result, err = gameinstall.Reconcile(ctx, input)
+	}
 	if err != nil {
 		return result, nil, err
 	}
@@ -131,6 +150,11 @@ func (b *GameDownloadBackend) preloadReconcileLocked(ctx context.Context, root s
 	// A supplemental formal plan keeps the original preload identity/age and
 	// cache subtree. Only content-compatible blobs are marked cached by Reconcile.
 	if result.State == gameinstall.PreloadPlanning && len(result.Plan.Record.Targets) > 0 {
+		if checkOnly {
+			// 只保存看过的正式版本，不替换现有完整引用。
+			result.Reason = "stale"
+			return result, nil, nil
+		}
 		replacement := result.Plan.Record
 		replacement.Branch = r.Branch
 		replacement.Version = r.Version
@@ -139,6 +163,7 @@ func (b *GameDownloadBackend) preloadReconcileLocked(ctx context.Context, root s
 		replacement.TaskID = p.id
 		replacement.ObservedFormalVersions = append([]string(nil), r.ObservedFormalVersions...)
 		p.preload = &replacement
+		p.supplemental = true
 	} else {
 		r.State = result.State
 		r.UpdatedAt = time.Now().UTC()
@@ -175,7 +200,7 @@ func (b *GameDownloadBackend) preloadReconcile(ctx context.Context, req launcher
 		return fail(err)
 	}
 	defer lease.Close()
-	result, p, err := b.preloadReconcileLocked(ctx, req.Root, r)
+	result, p, err := b.preloadReconcileLocked(ctx, req.Root, r, req.Effect.PreloadCheckOnly)
 	if err != nil {
 		return fail(err)
 	}
@@ -235,7 +260,7 @@ func (b *GameDownloadBackend) preloadBeforeApply(ctx context.Context, p *downloa
 	if r.State != gameinstall.PreloadApplicable {
 		return gameinstall.ErrPreloadBlocked
 	}
-	result, fresh, err := b.preloadReconcileLocked(ctx, p.root, r)
+	result, fresh, err := b.preloadReconcileLocked(ctx, p.root, r, true)
 	if err != nil {
 		return err
 	}

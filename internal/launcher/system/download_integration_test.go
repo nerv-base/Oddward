@@ -89,6 +89,10 @@ func testGameDownloadFirstInstall(t *testing.T, external bool) {
 	ctx := context.Background()
 	root := filepath.Join(t.TempDir(), "new-game")
 	content := bytes.Repeat([]byte("fixture: verified game resource\n"), 2048)
+	realVolumes := external && os.Getenv("ODDWARD_TEST_CACHE_VOLUME") != ""
+	if realVolumes {
+		content = bytes.Repeat([]byte("cross-volume-cas"), 4<<20)
+	}
 	replacement := append(bytes.Clone(content), '!')
 	replacementPatch := adapterAppendBytePatch(len(content), '!')
 	nextContent := []byte("fixture: newly added game resource")
@@ -112,6 +116,8 @@ func testGameDownloadFirstInstall(t *testing.T, external bool) {
 	casPath := func(o gameres.Object) string { return fmt.Sprintf("/%s/Res/%c/%s", bootstrapBranch, o.MD5[0], o) }
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/" + bootstrapBranch + "/Version/Windows/config.xml":
+			fmt.Fprintf(w, `<config><ResVersion>1.5.7</ResVersion><Hash>%s</Hash><Extra><listHash>%s</listHash></Extra></config>`, strings.Repeat("a", 32), strings.Repeat("a", 32))
 		case casPath(object):
 			http.ServeContent(w, r, "old", time.Time{}, bytes.NewReader(content))
 		case casPath(nextObject):
@@ -144,7 +150,19 @@ func testGameDownloadFirstInstall(t *testing.T, external bool) {
 		}},
 	}
 	cache := ""
-	if external {
+	if dir := os.Getenv("ODDWARD_TEST_CACHE_VOLUME"); external && dir != "" {
+		// 可选的真实跨卷路径。只在指定卷新建一次性缓存，保留系统卷识别。
+		var err error
+		cache, err = os.MkdirTemp(dir, "Oddward-validation-cache-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := os.RemoveAll(cache); err != nil {
+				t.Error(err)
+			}
+		})
+	} else if external {
 		cache = t.TempDir()
 		backend.downloadVolume = func(path string) (string, error) {
 			if path == cache {
@@ -197,15 +215,37 @@ func testGameDownloadFirstInstall(t *testing.T, external bool) {
 	if got := backend.HandleDownload(ctx, req, nil); got.Kind != state.DownloadCommitted || got.Message != "1.5.6" {
 		t.Fatalf("commit = %+v", got)
 	}
+	if realVolumes {
+		dir, err := os.OpenRoot(filepath.Join(backend.StateRoot, "download-perf"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		history, err := loadHistory(dir)
+		dir.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var copied int64
+		for _, entry := range history.Entries {
+			if entry.Key == operationHistoryKey("copy", p) {
+				for _, sample := range entry.Samples {
+					copied += sample.Bytes
+				}
+			}
+		}
+		if copied != object.Size+image.Size {
+			t.Fatalf("跨卷复制统计 %d，预期 %d", copied, object.Size+image.Size)
+		}
+	}
 	if external {
 		cacheBlob := filepath.Join(p.engineRoot(), "cache", "blobs", object.String())
 		if data, err := os.ReadFile(cacheBlob); err != nil || !bytes.Equal(data, content) {
-			t.Fatalf("external cache after commit = %q: %v", data, err)
+			t.Fatalf("external cache after commit = %d bytes: %v", len(data), err)
 		}
 	}
 	payload, err := os.ReadFile(target)
 	if err != nil || string(payload) != string(content) {
-		t.Fatalf("installed payload = %q, %v", payload, err)
+		t.Fatalf("installed payload = %d bytes, %v", len(payload), err)
 	}
 	for _, name := range []string{"Patch_Windows.json", "Patch_Windows.source.json"} {
 		if _, err := os.Stat(filepath.Join(root, "Client", "WindowsNoEditor", "PatcherConfig", name)); err != nil {
@@ -309,7 +349,16 @@ func testGameDownloadFirstInstall(t *testing.T, external bool) {
 	// A delayed commit must still detect any modification after verification,
 	// including same-size corruption in a previously rebuilt target.
 	blob := filepath.Join(p.engineRoot(), "cache", "blobs", replacementObject.String())
-	if err := os.WriteFile(blob, bytes.Repeat([]byte{'x'}, len(replacement)), 0600); err != nil {
+	before, err := os.Stat(blob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	corrupt := bytes.Clone(replacement)
+	corrupt[len(corrupt)/2] ^= 1
+	if err := os.WriteFile(blob, corrupt, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(blob, before.ModTime(), before.ModTime()); err != nil {
 		t.Fatal(err)
 	}
 	started := false

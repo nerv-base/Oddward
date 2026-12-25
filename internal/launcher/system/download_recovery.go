@@ -286,6 +286,12 @@ func (b *GameDownloadBackend) revalidateResumedDownload(ctx context.Context, p *
 		b.putPlan(p.root, nil)
 		return nil, errors.Join(gameinstall.ErrStaleState, staleErr)
 	}
+	// 跨分支续传只有在安装分支仍明确迁移至该目标时才能复用历史边。
+	if p.base.Branch != "" && p.base.Branch != delivery.Branch && delivery.Graph != nil {
+		if cfg, _, resolved, err := b.metadata().formalConfig(ctx, p.base.Branch); err == nil && resolved == delivery.Branch && cfg.ListHash == delivery.Config.ListHash && cfg.DiffHash == delivery.Config.DiffHash {
+			delivery.MigratedFrom = p.base.Branch
+		}
+	}
 	next, err := b.buildDownloadPlan(ctx, p.root, p.kind, delivery, p.base, task.CacheRoot)
 	if err != nil {
 		return nil, err

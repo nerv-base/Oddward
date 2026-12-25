@@ -130,6 +130,13 @@ func (s *Shell) downloadMaintenance() {
 		})
 	})
 
+	s.settingRow("prebuild", "", Localize("提前准备游戏文件"), Localize("预下载时在游戏关闭后重建文件，可缩短开服等待，但会增加磁盘读写和临时空间占用。"), s.Model.Station.Prebuild, false, state.StationPrebuild)
+	if (d.Stage == state.StageNetwork || d.Stage == state.StagePlanning) && d.Reused > 0 {
+		ui.Textf(Localize("复用 %s · 还需下载 %s"), installSize(d.Reused), installSize(max(0, d.Total-d.Downloaded))).Style(style.FontSize(downloadCaptionSize), style.TextColor(muted))
+	}
+	if d.Stage == state.StageNetwork && d.RebuildFiles > 0 {
+		ui.Text(rebuildSummary(d)).Style(style.FontSize(downloadCaptionSize), style.TextColor(muted))
+	}
 	if p.PreloadOfferVersion != "" {
 		ui.Text(Localize("可预下载版本：")+p.PreloadOfferVersion).Style(style.FontSize(downloadCaptionSize), style.TextColor(toneText))
 	}

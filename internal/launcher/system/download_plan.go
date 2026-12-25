@@ -74,6 +74,9 @@ func (b *GameDownloadBackend) newDownloadEngine(ctx context.Context, p *download
 		return nil, err
 	}
 	metadata := b.metadata()
+	if p.alternateFirst && len(b.roots) == 0 {
+		metadata.roots = []string{officialDownloadRoots[1], officialDownloadRoots[0]}
+	}
 	params := gamedl.Parameters{FilesInFlight: defaultFilesInFlight, ConnectionsPerFile: defaultConnectionsPerFile, RateLimitKiB: int64(prefs.RateLimitKiB)}
 	return gamedl.New(gamedl.Options{
 		DB: b.DB, WorkRoot: p.engineRoot(), StateRoot: b.taskRoot(p.key), Client: metadata.client, Resolve: metadata.resolve(p.delivery.Branch), Lease: lease,
@@ -289,11 +292,12 @@ func (b *GameDownloadBackend) buildDownloadPlan(ctx context.Context, root string
 			scanExistingTagTargets(ctx, root, selectedTags, local)
 		}
 	}
-	caps := gameres.Capabilities{PatchApply: patchApplyAdmitted}
+	caps := b.patchCapabilities(ctx, base, delivery)
 	var cacheGraph *gameres.PatchGraph
 	if caps.PatchApply && len(local.installed) > 0 {
 		cacheGraph = delivery.Graph
 	}
+	var partial map[gameres.Object]int64
 	if _, err = os.Lstat(p.engineRoot()); err == nil {
 		engine, err := b.newDownloadEngine(ctx, p, nil)
 		if err != nil {
@@ -301,6 +305,7 @@ func (b *GameDownloadBackend) buildDownloadPlan(ctx context.Context, root string
 		}
 		defer engine.Close()
 		candidates := downloadCacheCandidates(manifest, cacheGraph)
+		partial = engine.PartialBytes(ctx, candidates)
 		var present []gameres.Object
 		for object := range candidates {
 			if err = ctx.Err(); err != nil {
@@ -338,8 +343,12 @@ func (b *GameDownloadBackend) buildDownloadPlan(ctx context.Context, root string
 		VolumeFreeBytes: space, CacheFreeBytes: space, ReserveBytes: margin, BackupRetention: 0,
 		NetBytesPerSecond: rates.NetBytesPerSecond, VerifyBytesPerSecond: rates.HashBytesPerSecond, IOBytesPerSecond: rates.IOBytesPerSecond,
 	}
+	if delivery.Graph != nil && kind == state.DownloadUpdate {
+		budget.RebuildRates = b.rebuildRates(root, false)
+	}
 	objects := downloadProbeCandidates(manifest, delivery.Graph, local, caps.PatchApply)
 	availability := b.downloadAvailability(ctx, delivery.Branch, objects, time.Now())
+	availability.PartialBytes = partial
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -376,10 +385,11 @@ func (b *GameDownloadBackend) presentDownloadPlan(p *downloadPlan, event state.E
 	case full:
 		route = state.RouteFull
 	}
-	report(state.Event{Kind: state.DownloadRoutePlanned, Index: uint8(route), Total: p.plan.DownloadBytes, PatchBytes: p.plan.PatchBytes, Reused: p.plan.ReusedBytes})
+	reused := p.plan.ReusedBytes + p.plan.CachedBytes
+	report(state.Event{Kind: state.DownloadRoutePlanned, Index: uint8(route), Total: p.plan.DownloadBytes, PatchBytes: p.plan.PatchBytes, Reused: reused})
 	event.Kind = state.DownloadPlanned
 	event.Message = p.delivery.Config.ResVersion
-	event.Total, event.Reused, event.FilesTotal = p.plan.DownloadBytes, p.plan.ReusedBytes, uint16(len(p.plan.Targets))
+	event.Total, event.Reused, event.FilesTotal = p.plan.DownloadBytes, reused, uint16(len(p.plan.Targets))
 	event.Needed, event.Free, event.Enabled = p.need, p.free, p.need > p.free
 	if p.externalCache != "" {
 		event.Body, event.Focused = "cross-volume", p.cacheBudget
@@ -563,4 +573,38 @@ func (b *GameDownloadBackend) adoptStalePreloadBlobs(ctx context.Context, p *dow
 			}
 		}
 	}
+}
+
+// 历史边需要两端的官方清单和明确的分支迁移。没有旧清单时仍可用当前版本补丁。
+func (b *GameDownloadBackend) patchCapabilities(ctx context.Context, base gameinstall.InstallRecord, next gameDelivery) gameres.Capabilities {
+	caps := gameres.Capabilities{PatchApply: patchApplyAdmitted}
+	if !caps.PatchApply || next.Graph == nil || base.Branch == "" || base.Branch == next.Branch ||
+		next.MigratedFrom != base.Branch || !downloadVersionNewer(next.Config.ResVersion, base.Version) {
+		return caps
+	}
+	historical := false
+	for _, edge := range next.Graph.Edges {
+		if edge.Section == "" && edge.Version != next.Config.CheckHash {
+			historical = true
+			break
+		}
+	}
+	if !historical {
+		return caps
+	}
+	probe, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	old, err := b.metadata().delivery(probe, base.Branch, base.Version)
+	if err != nil || old.Config.ListHash != base.ListHash {
+		return caps
+	}
+	m, err := canonicalDownloadManifest(old.Manifest)
+	if err != nil {
+		return caps
+	}
+	caps.MigrationBase = make(map[string]gameres.Object, len(m.Files))
+	for _, f := range m.Files {
+		caps.MigrationBase[f.Path] = gameres.Object{MD5: f.MD5, Size: f.Size}
+	}
+	return caps
 }

@@ -63,6 +63,7 @@ type VerifiedBlobStamp struct {
 	IndexHigh    uint32
 	IndexLow     uint32
 	MtimeUnix    int64
+	ChangeTime   int64
 }
 
 // TxnInput requires the caller to hold the same gamedl.Acquire(WorkRoot) lease
@@ -110,8 +111,10 @@ type TxnInput struct {
 	// pass and before any source blob is moved or journal/install state mutates.
 	OnCommitStart func() error
 	// Progress reports live candidate verification progress during Commit.
-	Progress   func(TxnProgress)
-	Checkpoint func(string) error
+	Progress func(TxnProgress)
+	// ExternalCopied 只上报已经校验并移入暂存区的独立副本。
+	ExternalCopied func(int64, time.Duration)
+	Checkpoint     func(string) error
 }
 
 // RecoveryStatus is a truthful launch gate. Published identifies positive
@@ -469,11 +472,12 @@ func (s *Store) txnPrepare(ctx context.Context, r *txnRoots, j *txnJournal, in T
 			sourceRoot = r.source
 		}
 		for _, tb := range in.TrustedBlobs {
-			if tb.Source == "" || !stateValidMD5(tb.MD5) || tb.Size <= 0 || tb.MtimeUnix == 0 || txnSourceValid(tb.Source) != nil {
+			if tb.Source == "" || !stateValidMD5(tb.MD5) || tb.Size <= 0 || tb.MtimeUnix == 0 || tb.ChangeTime == 0 || txnSourceValid(tb.Source) != nil {
 				continue
 			}
-			st, serr := txnStatStampLedger(sourceRoot, tb.Source, ledger)
-			if serr != nil || !st.valid() {
+			var changeTime int64
+			st, serr := txnStatSource(sourceRoot, tb.Source, ledger, &changeTime)
+			if serr != nil || changeTime != tb.ChangeTime || !st.valid() {
 				continue
 			}
 			if st.VolumeSerial == tb.VolumeSerial && st.IndexHigh == tb.IndexHigh && st.IndexLow == tb.IndexLow && st.Size == tb.Size && st.MtimeUnix == tb.MtimeUnix {

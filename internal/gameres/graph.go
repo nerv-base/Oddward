@@ -16,8 +16,9 @@ const (
 
 // PatchGraph holds patch edges in document order. Treat Edges as read-only.
 type PatchGraph struct {
-	Edges []PatchEntry
-	byOld map[Object][]int
+	Edges             []PatchEntry
+	byOld             map[Object][]int
+	verifiedCheckHash string
 }
 
 func indexPatchEdges(edges []PatchEntry) map[Object][]int {

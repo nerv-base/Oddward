@@ -19,6 +19,9 @@ func TestApplyChainMeasuredCountsConcreteIO(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.RemoveAll(filepath.Dir(path))
+	if stats.Writes != 1 || stats.Syncs != 1 || stats.WriteP95 < 0 || stats.SyncP95 < 0 {
+		t.Errorf("未记录重建输出写入和同步的延迟 %v/%v", stats.WriteP95, stats.SyncP95)
+	}
 	// Output MD5 is streamed during decode without reading back the written file.
 	wantRead := int64(len(old) + 2*len(patch) + 1 + len(next))
 	if stats.ReadBytes != wantRead || stats.WrittenBytes != int64(len(next)) || stats.SourceVerifiedBytes != int64(len(old)) {

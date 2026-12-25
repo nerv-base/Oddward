@@ -20,6 +20,7 @@ import (
 
 	"github.com/nerv-base/Oddward/internal/database/dbtest"
 	"github.com/nerv-base/Oddward/internal/gamedl"
+	"github.com/nerv-base/Oddward/internal/gamepatch"
 	"github.com/nerv-base/Oddward/internal/gameres"
 	"github.com/nerv-base/Oddward/internal/launcher/state"
 	"golang.org/x/sys/windows"
@@ -39,6 +40,7 @@ type patchAdapterHarness struct {
 	mu       sync.Mutex
 	data     map[string][]byte
 	requests []string
+	block    func(*http.Request)
 }
 
 func newPatchAdapterHarness(t *testing.T) *patchAdapterHarness {
@@ -48,7 +50,11 @@ func newPatchAdapterHarness(t *testing.T) *patchAdapterHarness {
 		h.mu.Lock()
 		h.requests = append(h.requests, r.URL.Path)
 		data, ok := h.data[strings.TrimPrefix(r.URL.Path, "/")]
+		block := h.block
 		h.mu.Unlock()
+		if block != nil {
+			block(r)
+		}
 		if !ok {
 			http.NotFound(w, r)
 			return
@@ -62,6 +68,10 @@ func newPatchAdapterHarness(t *testing.T) *patchAdapterHarness {
 	h.p.delivery.Config.ListHash = strings.Repeat("b", 32)
 	db := dbtest.Open(t)
 	h.b = &GameDownloadBackend{DB: db, free: func(string) (int64, error) { return math.MaxInt64, nil }}
+	// 依赖屏障只测试任务顺序，避免并行 race 测试的内存峰值触发真实暂停。
+	h.b.patchSample = func() patchPressure {
+		return patchPressure{total: 16 << 30, available: 3 << 30, commit: 4 << 30}
+	}
 	var err error
 	h.e, err = gamedl.New(gamedl.Options{DB: db, WorkRoot: h.p.engineRoot(), StateRoot: t.TempDir(), Client: server.Client(), Resolve: func(_ context.Context, s gameres.Source) ([]string, error) {
 		return []string{server.URL + "/" + s.Object.MD5}, nil
@@ -285,6 +295,10 @@ func TestApplyDownloadPatchesProgressAndReuse(t *testing.T) {
 	if written != int64(len(mid)+len(newData)) || done != 2 {
 		t.Fatalf("written=%d done=%d events=%+v", written, done, events)
 	}
+	w := &h.p.rebuildSample
+	if w.readBytes < secondBlob.Size || w.writtenBytes != written {
+		t.Fatalf("未独立记录实际 I/O：读 %d 写 %d 写入与同步延迟 %v/%v", w.readBytes, w.writtenBytes, w.writeP95, w.syncP95)
+	}
 	entries, err := os.ReadDir(filepath.Join(h.p.engineRoot(), "cache", "tmp"))
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("rebuild leftovers: %v %v", entries, err)
@@ -361,7 +375,13 @@ func TestPatchDownloadFallbackSharedFullObjectAvoidsDuplicateRebuildBudget(t *te
 	id := h.serve(data)
 	patch := h.seed(t, []byte("verified patch blob"))
 	h.p.plan.Targets = []gameres.Target{adapterTarget("Client/patch", adapterObject([]byte("old")), patch, id), {Path: "Client/full", MD5: id.MD5, Size: id.Size, Action: gameres.ActionFull, Full: adapterCAS(id)}}
-	h.b.free = func(string) (int64, error) { return h.p.margin + id.Size, nil }
+	// 只下载一个对象，提交前还需一份独立副本。
+	need := h.p.margin + 2*id.Size
+	h.b.free = func(string) (int64, error) { return need - 1, nil }
+	if _, err := h.b.patchDownloadFallback(t.Context(), h.p, h.e, nil, &gamedl.TaskError{Kind: gamedl.ErrNetwork}); !errors.Is(err, gameres.ErrInsufficientSpace) || h.requestCount() != 0 {
+		t.Fatalf("err=%v requests=%d", err, h.requestCount())
+	}
+	h.b.free = func(string) (int64, error) { return need, nil }
 	fallback, err := h.b.patchDownloadFallback(context.Background(), h.p, h.e, nil, &gamedl.TaskError{Kind: gamedl.ErrNetwork})
 	if err != nil || fallback {
 		t.Fatalf("fallback=%v err=%v", fallback, err)
@@ -515,6 +535,608 @@ func TestRetirePatchDownloadsUsesParentAndPurpose(t *testing.T) {
 	for _, id := range keep {
 		if _, err := h.e.Store().Load(ctx, id); err != nil {
 			t.Fatalf("unrelated task removed: %s: %v", id, err)
+		}
+	}
+}
+
+func TestPatchPipelineBeforeLastResponse(t *testing.T) {
+	for _, cached := range []bool{false, true} {
+		t.Run(fmt.Sprint(cached), func(t *testing.T) {
+			h := newPatchAdapterHarness(t)
+			old, newData := []byte("old"), []byte("patched A")
+			a := h.patchTarget(t, "Client/A", old, newData)
+			if !cached {
+				patch := adapterAppendBytePatch(len(old), '!')
+				newData = []byte("old!")
+				a = adapterTarget(a.Path, adapterObject(old), h.serve(patch), adapterObject(newData))
+			}
+			b := h.serve([]byte("delayed B"))
+			h.p.plan.Targets = []gameres.Target{a, {Path: "Client/B", MD5: b.MD5, Size: b.Size, Action: gameres.ActionFull, Full: adapterCAS(b)}}
+			h.b.processes = func(context.Context) (downloadProcesses, error) { return downloadProcesses{}, nil }
+			release, blocked := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			unblock := sync.OnceFunc(func() { close(release) })
+			defer unblock()
+			h.block = func(r *http.Request) {
+				if r.URL.Path == "/"+b.MD5 {
+					once.Do(func() { close(blocked) })
+					select {
+					case <-release:
+					case <-r.Context().Done():
+					}
+				}
+			}
+			started := make(chan struct{}, 1)
+			report := func(ev state.Event) {
+				if ev.Kind == state.ApplyProgress && ev.FilesDone == 1 {
+					select {
+					case started <- struct{}{}:
+					default:
+					}
+				}
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				err := h.b.transferWithPatches(ctx, h.p, h.e, h.p.transferTask(), 100, report, nil)
+				if err == nil {
+					_, err = h.b.applyDownloadPatches(ctx, h.p, h.e, nil)
+				}
+				done <- err
+			}()
+			select {
+			case <-blocked:
+			case err := <-done:
+				t.Fatalf("提前结束 %v", err)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			select {
+			case <-started:
+				stored, err := h.e.Store().Load(ctx, h.p.id)
+				if err != nil || len(stored.Rebuilds) != 1 || stored.Rebuilds[0].State != gamedl.RebuildVerified || stored.Rebuilds[0].Output == "" {
+					t.Errorf("发布后未持久化产物 %v %v", stored.Rebuilds, err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Error("B 阻塞期间 A 未开始重建")
+			}
+			unblock()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			h.assertBlob(t, newData)
+		})
+	}
+}
+
+func TestPatchPipelineNeedsWholeChainAndCancels(t *testing.T) {
+	h := newPatchAdapterHarness(t)
+	old, mid, end := []byte("old"), []byte("mid"), []byte("end")
+	a := h.patchTarget(t, "Client/a", old, mid)
+	last := h.serve(adapterLiteral(mid, end))
+	a.Route.Steps = append(a.Route.Steps, gameres.PatchEntry{Old: adapterObject(mid), Blob: last, New: adapterObject(end)})
+	a.Route.Target = adapterObject(end)
+	a.MD5, a.Size = a.Route.Target.MD5, a.Route.Target.Size
+	h.p.plan.Targets = []gameres.Target{a}
+	h.b.processes = func(context.Context) (downloadProcesses, error) { return downloadProcesses{}, nil }
+	blocked := make(chan struct{})
+	var once sync.Once
+	h.block = func(r *http.Request) {
+		once.Do(func() { close(blocked) })
+		<-r.Context().Done()
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- h.b.transferWithPatches(ctx, h.p, h.e, h.p.transferTask(), last.Size, func(ev state.Event) {
+			if ev.Kind == state.ApplyProgress {
+				t.Error("缺少末步时开始重建")
+			}
+		}, nil)
+	}()
+	select {
+	case <-blocked:
+		cancel()
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("取消未生效")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("取消时死锁")
+	}
+	h.assertBlob(t, adapterLiteral(old, mid))
+	if _, err := h.e.OpenBlob(t.Context(), adapterObject(end)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+}
+
+func TestPipelinePreloadLaunchStopsAdmission(t *testing.T) {
+	b := &GameDownloadBackend{}
+	b.SetPrebuild(true)
+	child, finish := b.beginPrebuild(t.Context())
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	go func() { <-child.Done(); finish() }()
+	resume, err := b.suspendPrebuild(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if active, _ := b.beginPrebuild(ctx); active != nil {
+		t.Fatal("启动期间仍允许重建")
+	}
+	resume()
+	child, finish = b.beginPrebuild(ctx)
+	b.SetPrebuild(false)
+	if child.Err() == nil {
+		t.Fatal("关停未取消在途任务")
+	}
+	finish()
+}
+
+func TestRunCloseCancelsBlockedTransfer(t *testing.T) {
+	h := newPatchAdapterHarness(t)
+	id := h.serve([]byte("response waiting"))
+	h.p.plan.Targets = []gameres.Target{{Path: "Client/blocked", Size: id.Size, MD5: id.MD5, Action: gameres.ActionFull, Full: adapterCAS(id)}}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	entered := make(chan struct{})
+	var once sync.Once
+	h.block = func(r *http.Request) { once.Do(func() { close(entered) }); <-r.Context().Done() }
+	done := make(chan error, 1)
+	go func() { done <- h.e.Run(ctx, h.p.transferTask(), nil) }()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if err := h.e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if ctx.Err() != nil {
+		t.Fatal("关闭等待了外部超时")
+	}
+	if err := <-done; err == nil {
+		t.Fatal("关闭期间任务成功")
+	}
+}
+
+func TestPrebuildContinuesAfterGameExitDuringTransfer(t *testing.T) {
+	h := newPatchAdapterHarness(t)
+	h.p.kind = state.DownloadPreload
+	h.b.SetPrebuild(true)
+	data := []byte("prepared")
+	a := h.patchTarget(t, "Client/ready.pak", []byte("old"), data)
+	b := h.serve([]byte("still downloading"))
+	h.p.plan.Targets = []gameres.Target{a, {Path: "Client/b", MD5: b.MD5, Size: b.Size, Action: gameres.ActionFull, Full: adapterCAS(b)}}
+	stop := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(stop) })
+	defer unblock()
+	h.block = func(r *http.Request) {
+		select {
+		case <-stop:
+		case <-r.Context().Done():
+		}
+	}
+	var first sync.Once
+	h.b.processes = func(context.Context) (downloadProcesses, error) {
+		game := false
+		first.Do(func() { game = true })
+		return downloadProcesses{game: game}, nil
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	err := h.b.transferWithPatches(ctx, h.p, h.e, h.p.transferTask(), b.Size, func(ev state.Event) {
+		if ev.Kind == state.ApplyProgress && ev.FilesDone == 1 {
+			unblock()
+		}
+	}, nil)
+	if err != nil {
+		t.Fatalf("游戏退出后未恢复 %v", err)
+	}
+	h.assertBlob(t, data)
+}
+
+func TestPatchRecoveryOnlyRemovesPrivateOutputs(t *testing.T) {
+	h := newPatchAdapterHarness(t)
+	temp := filepath.Join(h.p.engineRoot(), "cache", "tmp")
+	work := filepath.Join(temp, ".gamepatch-"+strings.Repeat("a", 32)+".partial")
+	if err := os.Mkdir(work, 0700); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(temp, ".gamepatch-unknown.partial")
+	for _, path := range []string{other, filepath.Join(work, "step-000.new"), filepath.Join(work, ".gamepatch-"+strings.Repeat("b", 32)+".partial")} {
+		if err := os.WriteFile(path, []byte("private"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := h.e.Recover(t.Context(), ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(work); !os.IsNotExist(err) {
+		t.Errorf("已中断的私有输出仍占用空间 %v", err)
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Fatal("误删无关文件")
+	}
+}
+
+func TestPipelineRejectsReplacedRebuildGeneration(t *testing.T) {
+	h := newPatchAdapterHarness(t)
+	a := h.patchTarget(t, "Client/a", []byte("old"), []byte("new"))
+	h.p.plan.Targets = []gameres.Target{a}
+	if err := h.e.Run(t.Context(), h.p.transferTask(), nil); err != nil {
+		t.Fatal(err)
+	}
+	changed := h.p.transferTask()
+	changed.Rebuilds[0].Steps[0].Old = adapterObject([]byte("different source"))
+	var rejected *gamedl.TaskError
+	if err := h.e.Run(t.Context(), changed, nil); !errors.As(err, &rejected) || rejected.Kind != gamedl.ErrStaleTask {
+		t.Fatalf("旧任务接受不同的源身份 %v", err)
+	}
+}
+
+func TestPipelineSharedPatchAndDuplicateOutput(t *testing.T) {
+	h := newPatchAdapterHarness(t)
+	h.b.processes = func(context.Context) (downloadProcesses, error) { return downloadProcesses{}, nil }
+	data := []byte("old!")
+	one := h.patchTarget(t, "Client/a", []byte("old"), data)
+	patch := h.serve(adapterAppendBytePatch(3, '!'))
+	one = adapterTarget(one.Path, adapterObject([]byte("old")), patch, adapterObject(data))
+	other := h.patchTarget(t, "Client/b", []byte("two"), []byte("two!"))
+	other = adapterTarget(other.Path, adapterObject([]byte("two")), patch, adapterObject([]byte("two!")))
+	dup := one
+	dup.Path = "Client/alias"
+	h.p.plan.Targets = []gameres.Target{one, other, dup}
+	maxDone := uint16(0)
+	err := h.b.transferWithPatches(t.Context(), h.p, h.e, h.p.transferTask(), patch.Size, func(ev state.Event) { maxDone = max(maxDone, ev.FilesDone) }, nil)
+	if err != nil || h.requestCount() != 1 || maxDone != 2 {
+		t.Fatalf("未去重 %v 请求=%d 产物=%d", err, h.requestCount(), maxDone)
+	}
+	h.assertBlob(t, data)
+	h.assertBlob(t, []byte("two!"))
+}
+
+func TestPipelineRetryRepairsInterruptedPublication(t *testing.T) {
+	h := newPatchAdapterHarness(t)
+	ctx := t.Context()
+	old, output := []byte("baseline"), []byte("verified output")
+	target := h.patchTarget(t, "Client/test.pak", old, output)
+	h.p.plan.Targets = []gameres.Target{target}
+	h.b.processes = func(context.Context) (downloadProcesses, error) { return downloadProcesses{}, nil }
+	run := func() error {
+		return h.b.transferWithPatches(ctx, h.p, h.e, h.p.transferTask(), 0, nil, nil)
+	}
+	// 模拟文件已经发布、成果事务写入失败。重试必须依据磁盘身份修复记录。
+	if _, err := h.b.DB.Exec(ctx, `CREATE TRIGGER interrupt_publish BEFORE UPDATE OF output ON download_rebuilds BEGIN SELECT RAISE(ABORT, 'publication interrupted'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(); err == nil || !strings.Contains(err.Error(), "publication interrupted") {
+		t.Fatalf("未命中事务中断点 %v", err)
+	}
+	h.assertBlob(t, output)
+	h.assertBlob(t, adapterLiteral(old, output))
+	if _, err := h.b.DB.Exec(ctx, "DROP TRIGGER interrupt_publish"); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(); err != nil {
+		t.Fatal(err)
+	}
+	task, err := h.e.Store().Load(ctx, h.p.id)
+	if err != nil || len(task.Rebuilds) != 1 || task.Rebuilds[0].State != gamedl.RebuildVerified || task.Rebuilds[0].Output == "" {
+		t.Fatalf("重试后成果状态未修复 %v %v", task.Rebuilds, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(h.p.root, target.Path)); err != nil || !bytes.Equal(got, old) || h.requestCount() != 0 {
+		t.Fatal("重试改动了旧文件或发起了重复下载", err)
+	}
+}
+
+func TestPipelinePrefersLargestReadyChain(t *testing.T) {
+	h := newPatchAdapterHarness(t)
+	h.b.processes = func(context.Context) (downloadProcesses, error) { return downloadProcesses{}, nil }
+	for _, name := range []string{"a", "longer"} {
+		target := h.patchTarget(t, "Client/"+name, []byte("old"), []byte(name))
+		h.p.plan.Targets = append(h.p.plan.Targets, target)
+	}
+	task := h.p.transferTask()
+	waiting, jobs := patchJobs(h.p, task, false)
+	var first int64
+	err := h.e.RunWithReady(t.Context(), task, nil, func(ctx context.Context, cache *gamedl.RunCache, events <-chan gamedl.Ready) error {
+		for range events {
+		}
+		// 按小文件在前的顺序重放这一批已经验证的依赖。
+		ready := make(chan gamedl.Ready, len(jobs))
+		for _, job := range jobs {
+			ready <- gamedl.Ready{TaskID: task.ID, ListHash: task.ListHash, Object: job.target.Route.Steps[0].Blob}
+		}
+		close(ready)
+		var control patchControl
+		control.init(true)
+		return h.b.rebuildReady(ctx, h.p, h.e, cache, ready, waiting, jobs, false, control, nil, func(e state.Event) {
+			if e.Kind == state.ApplyProgress && e.FilesDone == 1 && first == 0 {
+				first = e.Downloaded
+			}
+		})
+	})
+	if err != nil || first != jobs[1].id.Size {
+		t.Fatalf("就绪队列未优先处理大目标，首个完成 %d 字节，错误 %v", first, err)
+	}
+}
+
+func TestPipelineUsesProvenConcurrencyOnReadyBacklog(t *testing.T) {
+	h := newPatchAdapterHarness(t)
+	h.b.processes = func(context.Context) (downloadProcesses, error) { return downloadProcesses{}, nil }
+	for _, name := range []string{"a", "b"} {
+		target := h.patchTarget(t, "Client/"+name, []byte("base"), []byte("new"+name))
+		h.p.plan.Targets = append(h.p.plan.Targets, target)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	entered := make(chan struct{}, 2)
+	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	// 两个独立目标都已就绪，首次准入无需等待两秒定时器。
+	h.b.free = func(string) (int64, error) {
+		entered <- struct{}{}
+		select {
+		case <-release:
+			return math.MaxInt64, nil
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
+	}
+	var control patchControl
+	control.init(false)
+	control.ceiling = 2
+	for range 3 {
+		for n := 1; n <= 2; n++ {
+			control.history = append(control.history, patchObservation{At: time.Now().Unix(), Workers: n, Rate: int64(n) * 128 << 20})
+		}
+	}
+	task := h.p.transferTask()
+	waiting, jobs := patchJobs(h.p, task, false)
+	done := make(chan error, 1)
+	go func() {
+		done <- h.e.RunWithReady(ctx, task, nil, func(run context.Context, cache *gamedl.RunCache, events <-chan gamedl.Ready) error {
+			return h.b.rebuildReady(run, h.p, h.e, cache, events, waiting, jobs, false, control, func() patchPressure {
+				return patchPressure{total: 32 << 30, available: 8 << 30, commit: 8 << 30}
+			}, nil)
+		})
+	}()
+	deadline := time.NewTimer(time.Second)
+	defer deadline.Stop()
+	for range 2 {
+		select {
+		case <-entered:
+		case <-deadline.C:
+			unblock()
+			t.Fatalf("可信历史未在短任务中生效，运行结果 %v", <-done)
+		case err := <-done:
+			t.Fatal("提前结束", err)
+		}
+	}
+	unblock()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRetirementRequiresIntactOutputAndReleasesOnlyUnownedInputs(t *testing.T) {
+	h := newPatchAdapterHarness(t)
+	ctx := t.Context()
+	input := []byte("retire after verification")
+	id := h.seed(t, input)
+	output := h.seed(t, []byte("complete output"))
+	protected := map[gameres.Object]bool{id: true}
+	retire := func() error {
+		return h.e.RetireInputs(ctx, []gameres.Object{id}, []gameres.Object{output}, protected)
+	}
+	if err := retire(); err != nil {
+		t.Fatal(err)
+	}
+	h.assertBlob(t, input)
+	delete(protected, id)
+	path, err := h.e.BlobPath(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(h.p.engineRoot(), path), []byte("tampered output"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := retire(); err == nil {
+		t.Fatal("产物损坏后仍然回收")
+	}
+	h.assertBlob(t, input)
+}
+
+func TestRetireInputsRetriesAfterReaderReleasesFile(t *testing.T) {
+	h := newPatchAdapterHarness(t)
+	ctx := t.Context()
+	input, output := []byte("owned input"), []byte("replacement")
+	id, out := h.seed(t, input), h.seed(t, output)
+	retire := func() error {
+		return h.e.RetireInputs(ctx, []gameres.Object{id}, []gameres.Object{out}, nil)
+	}
+	// 以没有删除共享权限的 Windows 句柄模拟其他读者拒绝回收。
+	rel, err := h.e.BlobPath(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(h.p.engineRoot(), rel)
+	ptr, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, err := windows.CreateFile(ptr, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := retire()
+	if err := windows.CloseHandle(reader); err != nil {
+		t.Fatal(err)
+	}
+	if first == nil {
+		t.Fatal("读者持有文件时发生删除")
+	}
+	h.assertBlob(t, input)
+	h.assertBlob(t, output)
+	if err := retire(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("释放读者后未回收 %v", err)
+	}
+	h.assertBlob(t, output)
+}
+
+func TestBackgroundSecondWorkerDrainsBeforeLaunch(t *testing.T) {
+	b := &GameDownloadBackend{}
+	b.SetPrebuild(true)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	a, endA := b.beginPrebuild(ctx)
+	second, endB := b.beginPrebuild(ctx)
+	if second == nil {
+		endA()
+		t.Fatal("空闲接电时无法接纳第二个后台任务")
+	}
+	if third, _ := b.beginPrebuild(ctx); third != nil {
+		t.Fatal("后台超过两个任务")
+	}
+	done := make(chan error, 1)
+	go func() {
+		resume, err := b.suspendPrebuild(ctx)
+		if err == nil {
+			resume()
+		}
+		done <- err
+	}()
+	<-a.Done()
+	<-second.Done()
+	endA()
+	b.prebuild.Lock()
+	waiting := b.prebuild.done != nil && b.prebuild.launching
+	b.prebuild.Unlock()
+	endB()
+	if err := <-done; err != nil || !waiting {
+		t.Fatal("游戏启动未等待最后一个源文件句柄释放", err)
+	}
+}
+
+func TestBackgroundOnlyGrowsWhileIdle(t *testing.T) {
+	var c patchControl
+	c.init(true)
+	c.last = time.Unix(100, 0)
+	s := patchPressure{total: 16 << 30, available: 4 << 30, commit: 4 << 30, cpu: 100, idle: 50}
+	c.prior = s
+	for i := range 3 {
+		s.cpu += 100
+		if i == 1 {
+			s.idle += 90
+		} else {
+			s.idle += 30
+		}
+		c.update(c.last.Add(2*time.Second), c.bytes+128<<20, 5, s)
+		if (i == 1) != (c.slots == 2) {
+			t.Fatalf("后台准入与空闲率不符 %d %d", i, c.slots)
+		}
+	}
+}
+
+func TestSyncLatencyDoesNotInvalidateSteadyWrites(t *testing.T) {
+	var w activeWork
+	now := time.Unix(100, 0)
+	w.start(now)
+	w.finishChain(now.Add(3*time.Second), 256<<20, &gamepatch.IOStats{WrittenBytes: 128 << 20, WriteP95: time.Millisecond, SyncP95: 70 * time.Millisecond})
+	if w.lastDelay != time.Millisecond || w.writeP95 != time.Millisecond || w.syncP95 != 70*time.Millisecond {
+		t.Fatalf("单次同步混入连续写入延迟 %v", w.lastDelay)
+	}
+}
+
+func TestPipelinePreservesCallerLimits(t *testing.T) {
+	h := newPatchAdapterHarness(t)
+	h.b.processes = func(context.Context) (downloadProcesses, error) { return downloadProcesses{}, nil }
+	h.p.plan.Targets = []gameres.Target{h.patchTarget(t, "Client/target", []byte("old"), []byte("new"))}
+	if err := h.e.SetConcurrencyLimits(1, 2); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.b.transferWithPatches(t.Context(), h.p, h.e, h.p.transferTask(), 0, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if files, requests := h.e.ConcurrencyLimits(); files != 1 || requests != 2 {
+		t.Fatalf("调度器覆盖调用方的下载限制 %d/%d", files, requests)
+	}
+}
+
+func TestPipelineCriticalMemoryPausesBeforeWritingAndResumes(t *testing.T) {
+	h := newPatchAdapterHarness(t)
+	h.b.processes = func(context.Context) (downloadProcesses, error) { return downloadProcesses{}, nil }
+	want := []byte("new")
+	h.p.plan.Targets = []gameres.Target{h.patchTarget(t, "Client/target", []byte("old"), want)}
+	task := h.p.transferTask()
+	run := func(pressure patchPressure) error {
+		h.b.patchSample = func() patchPressure { return pressure }
+		return h.b.transferWithPatches(t.Context(), h.p, h.e, task, 0, nil, nil)
+	}
+	err := run(patchPressure{total: 16 << 30, available: 1 << 30, commit: 32 << 20})
+	ev, ok := downloadResourcePause(state.Event{}, err)
+	if !ok || ev.Kind != state.DownloadPaused || ev.Body != "memory-low" || h.p.rebuildSample.peak != 0 {
+		t.Fatalf("提交余量告急时仍准入或未安全暂停: %v %v %q", err, ev.Kind, ev.Body)
+	}
+	if err := run(patchPressure{total: 16 << 30, available: 3 << 30, commit: 4 << 30}); err != nil {
+		t.Fatal(err)
+	}
+	h.assertBlob(t, want)
+	if h.requestCount() != 0 {
+		t.Fatal("内存压力解除后重复下载补丁")
+	}
+}
+
+func TestPipelineRechecksVolumeBeforeAdmittingAnyOutput(t *testing.T) {
+	h := newPatchAdapterHarness(t)
+	h.b.processes = func(context.Context) (downloadProcesses, error) { return downloadProcesses{}, nil }
+	for _, name := range []string{"one", "two"} {
+		target := h.patchTarget(t, "Client/"+name, []byte("old"), []byte(name))
+		h.p.plan.Targets = append(h.p.plan.Targets, target)
+	}
+	// 初审空间足够，第一条链准入前外部写入占用了第二份产物的余量。
+	var first sync.Once
+	h.b.free = func(string) (int64, error) {
+		free := h.p.margin + 3
+		first.Do(func() { free += 3 })
+		return free, nil
+	}
+	err := h.b.transferWithPatches(t.Context(), h.p, h.e, h.p.transferTask(), 0, nil, nil)
+	if !errors.Is(err, gameres.ErrInsufficientSpace) {
+		t.Fatalf("仅按单个任务放行，未保护剩余产物的空间 %v", err)
+	}
+	if h.p.rebuildSample.peak != 0 {
+		t.Fatal("失去可完成的执行顺序后仍开始写入")
+	}
+}
+
+func TestPrivateWriteFailuresPauseOnlyOnSpaceExhaustion(t *testing.T) {
+	for _, tc := range []struct {
+		cause error
+		pause bool
+	}{
+		{windows.ERROR_DISK_FULL, true}, {windows.ERROR_HANDLE_DISK_FULL, true}, {windows.ERROR_ACCESS_DENIED, false},
+	} {
+		err := &os.PathError{Op: "write", Path: "private-output", Err: tc.cause}
+		event, ok := downloadResourcePause(state.Event{}, err)
+		if !patchFailureFatal(err) || ok != tc.pause || ok && (event.Kind != state.DownloadPaused || event.Body != "disk-full") {
+			t.Errorf("私有写入错误错误地回退或没有暂停 %v", err)
 		}
 	}
 }

@@ -127,7 +127,42 @@ func Reconcile(ctx context.Context, i ReconcileInput) (ReconcileResult, error) {
 			}
 		}
 	}
+	sources := map[string]preloadSource{}
+	if i.PreRelease.Branch == i.Formal.Branch && i.PreRelease.Config.ResVersion == i.Record.Version {
+		// 路径与资源组来自重新校验的官方清单，记录只用于定位独立缓存。
+		add := func(path, tag string, obj gameres.Object) {
+			if i.VerifiedBlobs[obj] && formalTargets[path] != (gameres.Object{}) && formalTargets[path] != obj {
+				sources[path] = preloadSource{tag: tag, object: obj}
+			}
+		}
+		group := func(tag string, files []gameres.File, packages []gameres.Package) {
+			for _, f := range files {
+				add(f.Path, tag, gameres.Object{MD5: f.MD5, Size: f.Size})
+			}
+			for _, p := range packages {
+				for _, f := range p.Entries {
+					add(f.Path, tag, gameres.Object{MD5: f.MD5, Size: f.Size})
+				}
+			}
+		}
+		group("", i.PreRelease.Manifest.Files, i.PreRelease.Manifest.Packages)
+		for _, tg := range i.ResourcePolicy.FilterTags(i.PreRelease.Manifest.Tags) {
+			group(tg.Tag, tg.Files, tg.Packages)
+		}
+	}
+	owned := map[string]preloadSource{}
 	allowed := map[gameres.Object]bool{}
+	for _, t := range i.Record.Targets {
+		if t.Action != gameres.ActionPatch || !i.VerifiedBlobs[t.Object] {
+			continue
+		}
+		if formalTargets[t.Path] == t.Object {
+			allowed[t.Object] = true
+		}
+		if src, ok := sources[t.Path]; ok && src.object == t.Object {
+			owned[t.Path] = src
+		}
+	}
 	for _, f := range i.Record.Files {
 		if err := ctx.Err(); err != nil {
 			return out, err
@@ -136,6 +171,12 @@ func Reconcile(ctx context.Context, i ReconcileInput) (ReconcileResult, error) {
 		// edge, even when a prior preload or supplemental download exited before
 		// transitioning every file entry to PreloadFileStaged.
 		keep := i.VerifiedBlobs[f.Object] && (f.Kind == PreloadBlobFull && formalTargets[f.Path] == f.Object || f.Kind == PreloadBlobPatch && patches[f.Object])
+		if src, ok := sources[f.Path]; ok && f.Kind == PreloadBlobFull && f.Object == src.object {
+			owned[f.Path] = src
+			// 差分源只按原路径开放，不能通过全局 Cached 命中其他目标。
+			out.Reusable = append(out.Reusable, f)
+			continue
+		}
 		if keep {
 			allowed[f.Object] = true
 			out.Reusable = append(out.Reusable, f)
@@ -151,7 +192,7 @@ func Reconcile(ctx context.Context, i ReconcileInput) (ReconcileResult, error) {
 			blocked[f.Object] = true
 		}
 	}
-	local := preloadReconcileLocal{local: i.Local, allowed: allowed, blocked: blocked}
+	local := preloadReconcileLocal{local: i.Local, sources: owned, allowed: allowed, blocked: blocked}
 	in := PreloadInput{Advertisement: gameres.Config{PreReleaseStatus: "start", PreReleaseBranch: i.Formal.Branch, PreReleaseVersion: i.Formal.Config.ResVersion}, Snapshot: i.Formal, CurrentBranch: i.CurrentBranch, CurrentVersion: i.CurrentVersion, BaselineTrusted: true, Local: local, Capabilities: i.Capabilities, Availability: i.Availability, Budget: i.Budget, ResourcePolicy: i.ResourcePolicy, Now: i.Now}
 	// Planning must run even with low space, so return a content result and a
 	// separate disk gate. The original budget is used again for the Apply gate.
@@ -163,6 +204,13 @@ func Reconcile(ctx context.Context, i ReconcileInput) (ReconcileResult, error) {
 	}
 	out.Plan = p
 	changed := p.Plan.DownloadBytes > 0
+	// 位图覆盖全部分块时网络成本可以为零，但尚未校验发布的文件仍须经过引擎。
+	for _, file := range p.Record.Files {
+		if file.State != PreloadFileStaged {
+			changed = true
+			break
+		}
+	}
 	oldTargets := map[string]PreloadTarget{}
 	for _, t := range i.Record.Targets {
 		oldTargets[t.Path] = t
@@ -172,7 +220,7 @@ func Reconcile(ctx context.Context, i ReconcileInput) (ReconcileResult, error) {
 		if !exists || old.Object != t.Object {
 			changed = true
 		}
-		if old.Action == gameres.ActionPatch && (t.Action != gameres.ActionPatch || !preloadSameSteps(old.Steps, t.Steps)) {
+		if old.Action == gameres.ActionPatch && t.Action != gameres.ActionInstallCached && (t.Action != gameres.ActionPatch || !preloadSameSteps(old.Steps, t.Steps)) {
 			changed = true
 		}
 	}
@@ -212,7 +260,18 @@ func Reconcile(ctx context.Context, i ReconcileInput) (ReconcileResult, error) {
 	return out, nil
 }
 
+type preloadSource struct {
+	tag    string
+	object gameres.Object
+}
+
+func (l preloadReconcileLocal) PreloadSource(path, tag string) (gameres.Object, bool) {
+	s, ok := l.sources[path]
+	return s.object, ok && s.tag == tag
+}
+
 type preloadReconcileLocal struct {
+	sources          map[string]preloadSource
 	local            gameres.Local
 	allowed, blocked map[gameres.Object]bool
 }

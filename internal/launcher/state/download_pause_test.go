@@ -57,3 +57,26 @@ func TestDownloadPauseAcknowledgementCannotInventUnsolicitedOrMutationPause(t *t
 		}
 	}
 }
+
+func TestLowMemoryCheckpointDuringPrebuild(t *testing.T) {
+	m := plannedDownload(t, DownloadPreload)
+	m, _ = Reduce(m, downloadEvent(m, PreloadStarted))
+	m, _ = Reduce(m, downloadEvent(m, ApplyStarted))
+	m, _ = Reduce(m, Event{Kind: DownloadPaused, Stage: StageApply, Token: m.Download.Request, Enabled: true, Body: "memory-low"})
+	if p := PresentDownload(m); !p.CanResume || p.Note != "可用内存不足，任务已暂停，请关闭其他程序后继续" || m.Download.Preload != PreloadStatePaused {
+		t.Fatalf("预重建未保留内存暂停原因 %v %q", p.CanResume, p.Note)
+	}
+	m, fx := Reduce(m, Event{Kind: DownloadResume})
+	requireDownloadEffect(t, m, fx, EffectPreloadRun)
+}
+
+func TestDiskFullAfterPipelineDrainedCanResumeBeforeCommit(t *testing.T) {
+	m := runningDownload(t)
+	m, _ = Reduce(m, Event{Kind: ApplyStarted, Token: m.Download.Request, FilesTotal: 3})
+	m, _ = Reduce(m, Event{Kind: DownloadPaused, Stage: StageApply, Token: m.Download.Request, Enabled: true, Body: "disk-full"})
+	if m.Download.Phase != DownloadSuspended || !PresentDownload(m).CanResume {
+		t.Fatal("重建已收敛，空间不足后无法从已验产物恢复")
+	}
+	m, fx := Reduce(m, Event{Kind: DownloadResume})
+	requireDownloadEffect(t, m, fx, EffectDownloadRun)
+}

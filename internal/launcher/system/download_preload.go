@@ -103,10 +103,20 @@ func (b *GameDownloadBackend) preloadFromAdvertisement(ctx context.Context, root
 	if d.Branch != ad.PreReleaseBranch || d.Config.ResVersion != ad.PreReleaseVersion {
 		return input, gameDelivery{}, base, errDownloadMetadata
 	}
+	// 预发布公告已绑定目标分支及版本，手动画质切换不具备这一证据。
+	if base.Branch != d.Branch && ad.PreReleaseBranch == d.Branch {
+		d.MigratedFrom = base.Branch
+	}
+	input.Capabilities = b.patchCapabilities(ctx, base, d)
+	input.Capabilities.Background = true
+	input.Budget.RebuildRates = b.rebuildRates(root, true)
+	b.prebuild.Lock()
+	input.Capabilities.Prebuild = b.prebuild.enabled && !processes.game && !b.prebuild.launching
+	b.prebuild.Unlock()
 	input.ResourcePolicy = gameinstall.ResourcePolicy(root)
 	d.Manifest.Tags = input.ResourcePolicy.FilterTags(d.Manifest.Tags)
 	input.Budget.ReserveBytes = max(2<<30, (d.Config.ResSize+tagGroupBytes(d.Manifest.Tags))/50)
-	b.probePreloadCached(ctx, root, d, local)
+	input.Availability.PartialBytes = b.probePreloadCached(ctx, root, d, local)
 	if freshFree, ferr := b.space(root); ferr == nil {
 		input.Budget.VolumeFreeBytes = freshFree
 		input.Budget.CacheFreeBytes = freshFree
@@ -155,56 +165,75 @@ func preloadProtectedFromAdoption(r gameinstall.PreloadRecord, formalVersion str
 // it acquires the installation lease and subordinate stage lease briefly to
 // verify them via cache/stamps.json so EvaluatePreload and StartPreload budget
 // only the remaining uncached bytes.
-func (b *GameDownloadBackend) probePreloadCached(ctx context.Context, root string, d gameDelivery, local downloadLocal) {
+func (b *GameDownloadBackend) probePreloadCached(ctx context.Context, root string, d gameDelivery, local downloadLocal) map[gameres.Object]int64 {
 	for _, part := range []string{d.Branch, d.Config.ResVersion} {
 		if part == "" || strings.ContainsAny(part, `/\`) || part == "." || part == ".." {
-			return
+			return nil
 		}
 		if _, err := gameres.NormalizePath("X/" + part); err != nil {
-			return
+			return nil
 		}
 	}
 	if _, err := downloadDirectory(downloadWork(root), false); err != nil {
-		return
+		return nil
 	}
 	workDir := preloadSystemWork(root, gameinstall.PreloadRecord{Branch: d.Branch, Version: d.Config.ResVersion})
 	if _, err := downloadDirectory(workDir, false); err != nil {
-		return
+		return nil
 	}
 	blobsDir := filepath.Join(workDir, "cache", "blobs")
 	if fi, err := os.Lstat(blobsDir); err != nil || !fi.IsDir() || downloadReparse(fi) {
-		return
+		return nil
 	}
 	var cacheGraph *gameres.PatchGraph
 	if patchApplyAdmitted && len(local.installed) > 0 {
 		cacheGraph = d.Graph
 	}
 	matching := preloadMatchingBlobs(d.Manifest, cacheGraph, local, blobsDir)
-	if len(matching) == 0 {
-		return
-	}
 	key, err := gameinstall.InstallKey(root)
 	if err != nil {
-		return
+		return nil
 	}
 	rootLease, err := gamedl.Acquire(downloadWork(root))
 	if err != nil {
-		return
+		return nil
 	}
 	defer rootLease.Close()
 	subPlan := &downloadPlan{root: root, key: key, delivery: d, workRoot: workDir}
 	engine, err := b.newDownloadEngine(ctx, subPlan, nil)
 	if err != nil {
-		return
+		return nil
 	}
 	defer engine.Close()
+	partial := engine.PartialBytes(ctx, downloadCacheCandidates(d.Manifest, cacheGraph))
 	verified, err := engine.VerifyBlobsFast(ctx, matching)
 	if err != nil {
-		return
+		return nil
 	}
 	for obj := range verified {
 		local.cached[obj] = true
 	}
+	return partial
+}
+
+// 只探测计划实际选中的缺失补丁。所有官方节点均明确撤回时重新选路，
+// 暂时不可达不否决候选，已验缓存和只差本地校验的断点也不依赖远端。
+func (b *GameDownloadBackend) preloadPatchWithdrawn(ctx context.Context, record gameinstall.PreloadRecord, availability *gameres.AvailabilitySnapshot) bool {
+	var missing []gameres.Object
+	for _, f := range record.Files {
+		if f.Kind == gameinstall.PreloadBlobPatch && f.State != gameinstall.PreloadFileStaged && availability.PartialBytes[f.Object] < f.Object.Size {
+			missing = append(missing, f.Object)
+		}
+	}
+	snapshot := b.downloadAvailability(ctx, record.Branch, missing, time.Now().UTC())
+	for _, status := range snapshot.Objects {
+		if status == gameres.StatusGone {
+			snapshot.PartialBytes = availability.PartialBytes
+			*availability = snapshot
+			return true
+		}
+	}
+	return false
 }
 
 func (b *GameDownloadBackend) planPreload(ctx context.Context, req launcher.DownloadRequest, event state.Event, report func(state.Event)) (state.Event, error) {
@@ -262,6 +291,7 @@ func (b *GameDownloadBackend) planPreload(ctx context.Context, req launcher.Down
 	if patchApplyAdmitted && len(local.installed) > 0 {
 		cacheGraph = delivery.Graph
 	}
+	input.Availability.PartialBytes = engine.PartialBytes(ctx, downloadCacheCandidates(delivery.Manifest, cacheGraph))
 	candidates := preloadMatchingBlobs(delivery.Manifest, cacheGraph, local, filepath.Join(p.workRoot, "cache", "blobs"))
 	if len(candidates) > 0 {
 		verified, err := engine.VerifyBlobsFast(ctx, candidates)
@@ -281,6 +311,10 @@ func (b *GameDownloadBackend) planPreload(ctx context.Context, req launcher.Down
 	input.Budget.CacheFreeBytes = free
 	input.Local = local
 	planned, err := gameinstall.StartPreload(ctx, input)
+	if err == nil && b.preloadPatchWithdrawn(ctx, planned.Record, &input.Availability) {
+		input.Now = time.Now().UTC()
+		planned, err = gameinstall.StartPreload(ctx, input)
+	}
 	if err != nil {
 		if planned.Verdict.State != gameinstall.PreloadAvailable && planned.Verdict.Reason != "" {
 			return event, errors.New(planned.Verdict.Reason)
@@ -330,15 +364,22 @@ func (b *GameDownloadBackend) preloadStaged(ctx context.Context, p *downloadPlan
 	}
 	r := *p.preload
 	r.TaskID = p.id
+	original := r.Files
 	r.Files = append([]gameinstall.PreloadFile(nil), r.Files...)
 	objects := make([]gameres.Object, 0, len(r.Files))
 	for _, file := range r.Files {
 		objects = append(objects, file.Object)
 	}
+	for _, target := range r.Targets {
+		if target.Action == gameres.ActionPatch {
+			objects = append(objects, target.Object)
+		}
+	}
 	verified, err := engine.VerifyBlobsFast(ctx, objects)
 	if err != nil {
 		return err
 	}
+	prepared := r.PromotePrepared(func(id gameres.Object) bool { _, ok := verified[id]; return ok })
 	for i, file := range r.Files {
 		if _, ok := verified[file.Object]; !ok {
 			if _, _, err = engine.VerifyBlobFast(ctx, file.Object, nil); err != nil {
@@ -368,12 +409,42 @@ func (b *GameDownloadBackend) preloadStaged(ctx context.Context, p *downloadPlan
 	p.preload = &r
 	// The preload record now owns these verified blobs; a resumable transfer task
 	// must not survive as a second independent reference after staging.
-	err = engine.Retire(ctx, p.id)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
+	if err = engine.Retire(ctx, p.id); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
-	return err
+	if prepared {
+		b.retirePreparedInputs(ctx, p, engine, original)
+	}
+	return nil
 }
+
+// 回收失败时保留占用，后续核对或提交清理。只有已持久化的新记录才能走到这里。
+type inputRetirer interface {
+	RetireInputs(context.Context, []gameres.Object, []gameres.Object, map[gameres.Object]bool) error
+}
+
+func (b *GameDownloadBackend) retirePreparedInputs(ctx context.Context, p *downloadPlan, e inputRetirer, original []gameinstall.PreloadFile) {
+	refs, err := b.preloadReferenceScan(ctx, p.root, *p.preload)
+	if err != nil {
+		return
+	}
+	var outputs, inputs []gameres.Object
+	for _, f := range p.preload.Files {
+		refs[f.Object] = true
+		if f.Kind == gameinstall.PreloadBlobFull && f.State == gameinstall.PreloadFileStaged {
+			outputs = append(outputs, f.Object)
+		}
+	}
+	for _, f := range original {
+		if !refs[f.Object] {
+			inputs = append(inputs, f.Object)
+		}
+	}
+	if len(inputs) > 0 {
+		_ = e.RetireInputs(ctx, inputs, outputs, refs)
+	}
+}
+
 func (b *GameDownloadBackend) preloadCommitted(ctx context.Context, p *downloadPlan) error {
 	if p.preload == nil {
 		return nil
@@ -657,4 +728,50 @@ func (b *GameDownloadBackend) cleanupPreloadWork(root string, r gameinstall.Prel
 	_ = anchor.RemoveAll(filepath.Join("preload", r.Branch, r.Version))
 	_ = anchor.Remove(filepath.Join("preload", r.Branch))
 	_ = anchor.Remove("preload")
+}
+
+// 每次完成一条独立链后，先将完整文件引用写入预下载记录，再定向回收补丁。
+func (b *GameDownloadBackend) checkpointPrepared(ctx context.Context, p *downloadPlan, cache *gamedl.RunCache, id gameres.Object) error {
+	r := *p.preload
+	if !r.PromotePrepared(func(o gameres.Object) bool { return o == id }) {
+		return nil
+	}
+	store, err := b.preloadStore(p.root)
+	if err != nil {
+		return err
+	}
+	r.UpdatedAt = time.Now().UTC()
+	if err = store.Save(ctx, r); err != nil {
+		return err
+	}
+	original := p.preload.Files
+	p.preload = &r
+	b.retirePreparedInputs(ctx, p, cache, original)
+	return nil
+}
+
+// 暂停时旧任务仍描述补丁依赖。持久化的完整引用替代这些依赖，
+// 其余断点按对象保留，完整对象在 Run 中照常复核。
+func resumePrepared(ctx context.Context, p *downloadPlan, e *gamedl.Engine) error {
+	prepared := make(map[string]gameres.Object)
+	for _, t := range p.preload.Targets {
+		if t.Action == gameres.ActionInstallCached {
+			prepared[t.Path] = t.Object
+		}
+	}
+	retired := false
+	for i, t := range p.plan.Targets {
+		if t.Action != gameres.ActionPatch || prepared[t.Path] != (gameres.Object{MD5: t.MD5, Size: t.Size}) {
+			continue
+		}
+		if !retired {
+			if err := e.Retire(ctx, p.id); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			retired = true
+		}
+		t.Action, t.Route, t.CacheSource = gameres.ActionInstallCached, nil, false
+		p.plan.Targets[i] = t
+	}
+	return nil
 }

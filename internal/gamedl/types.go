@@ -144,7 +144,23 @@ type Task struct {
 }
 type Counters struct{ NetworkBytes, WrittenBytes, ReusedBytes, CachedBytes int64 }
 
+// TransferTimings 只含请求和写入的聚合统计，不保留地址或原始跟踪。
+type TransferTimings struct {
+	Requests, Ranges, Failures uint64
+	Headers, WriteP95          time.Duration
+	// 只在最终快照中按解析器给出的顺序携带分节点统计。
+	Mirrors *[8]MirrorTiming
+}
+
+// MirrorTiming 只计 GET。连接时间可相加，任务总吞吐另用活跃时间并集。
+type MirrorTiming struct {
+	Requests, Ranges, Failures, Timeouts uint64
+	Bytes                                int64
+	Headers, Busy                        time.Duration
+}
+
 type Progress struct {
+	Timings                                                                 TransferTimings
 	TaskID, Stage                                                           string
 	Downloaded, Total, NetworkBytes, WrittenBytes, ReusedBytes, CachedBytes int64
 	BytesPerSecond                                                          float64
