@@ -41,7 +41,8 @@ const (
 	StationWelcomeCheck
 	StationWelcomeConfirm
 	StationWelcomeDecline
-	StationLast = StationWelcomeDecline
+	StationPrebuild
+	StationLast = StationPrebuild
 )
 const (
 	PersistStation EffectKind = 1200 + iota
@@ -61,7 +62,7 @@ type StationPreferences struct {
 	Favorites                               [16]string
 	Privacy, HideNews, HideTime, HideEnergy bool
 	HideOnLaunch, RestoreOnExit             bool
-	PausePreload, Telemetry                 bool
+	Prebuild, PausePreload, Telemetry       bool
 	GameLimitKiB                            int64
 	Brightness                              int
 }
@@ -272,6 +273,8 @@ func reduceStation(m Model, e Event) (Model, []Effect) {
 		s.HideOnLaunch = !s.HideOnLaunch
 	case StationRestore:
 		s.RestoreOnExit = !s.RestoreOnExit
+	case StationPrebuild:
+		s.Prebuild = !s.Prebuild
 	case StationPause:
 		s.PausePreload = !s.PausePreload
 	case StationLimit:

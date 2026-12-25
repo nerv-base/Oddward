@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nerv-base/Oddward/internal/database"
 	"github.com/nerv-base/Oddward/internal/gamedl"
 	"github.com/nerv-base/Oddward/internal/gameinstall"
 	"github.com/nerv-base/Oddward/internal/gameres"
@@ -84,9 +85,28 @@ func historicalCrashInput(f historicalCrashFixture, checkpoint func(string) erro
 		Guard: func(ctx context.Context) error { return b.guard(ctx, true) }, BackupRetention: 24 * time.Hour, Checkpoint: checkpoint}
 }
 
+// 进程崩溃前后都从隔离目录重开同一个安装数据库。
+func crashBackend(t *testing.T, root string) *GameDownloadBackend {
+	t.Helper()
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := database.Open(t.Context(), database.Options{Path: filepath.Join(root, "oddward.db")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return &GameDownloadBackend{DB: db, StateRoot: root}
+}
+
 func historicalCrashSeed(t *testing.T, ctx context.Context, f historicalCrashFixture) gameinstall.InstallRecord {
 	t.Helper()
-	b := &GameDownloadBackend{StateRoot: f.StateRoot}
+	b := crashBackend(t, f.StateRoot)
+	defer b.DB.Close()
 	store, err := b.installStore()
 	if err != nil {
 		t.Fatal(err)
@@ -169,7 +189,7 @@ func historicalCrashExercise(t *testing.T, ctx context.Context, f historicalCras
 		t.Fatalf("expected abrupt checkpoint exit %d; got %v output=%s", historicalCrashExit, err, output.String())
 	}
 	result := historicalCrashResult{ExitCode: exited.ExitCode()}
-	b := &GameDownloadBackend{StateRoot: f.StateRoot}
+	b := crashBackend(t, f.StateRoot)
 	store, err := b.installStore()
 	if err != nil {
 		t.Fatal(err)
@@ -283,7 +303,7 @@ func TestHistoricalCrashWorker(t *testing.T) {
 	if f.Checkpoint != "after-placement-rename" && f.Checkpoint != "before-install-rename" {
 		t.Fatal("unsupported crash checkpoint")
 	}
-	b := &GameDownloadBackend{StateRoot: f.StateRoot}
+	b := crashBackend(t, f.StateRoot)
 	store, err := b.installStore()
 	if err != nil {
 		t.Fatal(err)

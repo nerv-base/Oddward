@@ -188,6 +188,24 @@ func TestSystemResumeReportsCumulativeCachedAndRemainingProgress(t *testing.T) {
 	if len(fx) != 1 || fx[0].Kind != state.EffectDownloadRun {
 		t.Fatalf("resume effects = %+v", fx)
 	}
+	// 恢复时空间不足，释放空间后应能再次继续，并沿用已经校验的缓存。
+	free := b.free
+	b.free = func(string) (int64, error) { return 0, nil }
+	paused := b.HandleDownload(ctx, launcher.DownloadRequest{Root: root, Kind: m.Download.Kind, Effect: fx[0]}, func(progress state.Event) {
+		if progress.Kind == state.DownloadStarted {
+			t.Error("空间检查未通过就开始了下载")
+		}
+		m, _ = state.Reduce(m, progress)
+	})
+	b.free = free
+	m, fx = state.Reduce(m, paused)
+	if paused.Kind != state.DownloadPaused || len(fx) != 0 || m.Download.Note != "disk-full" || !state.PresentDownload(m).CanResume {
+		t.Fatalf("恢复时空间不足未提示可重试：event=%v note=%q", paused.Kind, m.Download.Note)
+	}
+	m, fx = state.Reduce(m, state.Event{Kind: state.DownloadResume})
+	if len(fx) != 1 || fx[0].Kind != state.EffectDownloadRun {
+		t.Fatalf("释放空间后未能继续下载：%+v", fx)
+	}
 	wantTotal := cachedObj.Size + remainingObj.Size
 	var sawInitialCached, sawCompleted bool
 	_ = base

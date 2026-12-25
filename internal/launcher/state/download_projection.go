@@ -37,6 +37,9 @@ func PresentDownload(m Model) DownloadPresentation {
 			!downloadUnfinished(d) && !ManagedBusy(m.Managed.Phase) && !ManagedActive(m.Managed.Phase) &&
 			DownloadWriteBlocked(m) == ""
 	}
+	if d.Stage == StageNetwork && d.RebuildFiles > 0 {
+		p.FilesDone, p.FilesTotal = d.RebuiltFiles, d.RebuildFiles
+	}
 	p.CacheRoot, p.CanSelectCache, p.BudgetVolume = cacheRoot, canSelectDownloadCache(m), "安装卷"
 	if d.CrossVolume {
 		p.StorageNote = "跨卷安装：下载暂存位于另一磁盘；校验后复制到安装卷，仍需预留完整安装空间"
@@ -110,7 +113,7 @@ func PresentDownload(m Model) DownloadPresentation {
 	activeThroughput := (d.Stage == StageNetwork && d.Phase == DownloadRunning) ||
 		(d.Stage == StageComponents && d.Phase == DownloadRunning) ||
 		(d.Stage == StageVerify && d.Phase == DownloadVerifying) ||
-		(d.Stage == StageApply && d.Phase == DownloadRebuilding) ||
+		(d.Stage == StageApply && (d.Phase == DownloadRebuilding || d.Kind == DownloadPreload && d.Phase == DownloadRunning)) ||
 		(d.Stage == StageCommit && d.Phase == DownloadCommitting)
 	// 为当前阶段保留固定位置。暂停时只显示已确认的进度。
 	p.ShowTransfer = !d.AwaitingConfirmation && (activeThroughput || d.Phase == DownloadSuspended)
@@ -131,6 +134,16 @@ func PresentDownload(m Model) DownloadPresentation {
 		activeThroughput = false
 		p.StageText = "预下载已暂停"
 		p.NextAction = "游戏运行中，预下载将在游戏退出后继续"
+	}
+	if p.Preloading && d.Phase == DownloadRunning && (d.Stage == StageNetwork || d.Stage == StageApply) && m.Station.Prebuild && d.RebuildFiles > 0 && d.RebuiltFiles < d.RebuildFiles {
+		if d.GameRunning {
+			p.NextAction = "游戏运行中，文件准备已暂停"
+			if d.Stage == StageApply {
+				activeThroughput = false
+			}
+		} else {
+			p.StageText = "正在提前准备游戏文件"
+		}
 	}
 	if d.pausePending {
 		p.StageText = "正在暂停"
@@ -181,6 +194,9 @@ func PresentDownload(m Model) DownloadPresentation {
 	}
 	if d.Preload == PreloadStateWaitingRelease {
 		p.StageText = "预下载已完成，更新时自动使用"
+		if d.RebuildFiles > 0 && d.RebuiltFiles == d.RebuildFiles && d.Kind == DownloadPreload {
+			p.StageText = "已准备就绪，等待版本开放"
+		}
 	}
 	if d.Preload == PreloadStateApplicable {
 		p.StageText = "预下载已就绪，可以应用"

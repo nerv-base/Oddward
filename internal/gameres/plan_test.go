@@ -63,6 +63,25 @@ func TestBuildPlanCountsCASOnceAndStagesBothTargets(t *testing.T) {
 	}
 }
 
+func TestPlanSharedRangeCountsOnlyOneTransfer(t *testing.T) {
+	pak := Object{midHash, 90}
+	id := Object{newHash, 15}
+	m := &ResList{Tag: "baseTag", Packages: []Package{{Pak: pak, Entries: []Entry{
+		{Path: "Game/A", MD5: id.MD5, Size: id.Size, Offset: 0, Pak: pak},
+		{Path: "Game/B", MD5: id.MD5, Size: id.Size, Offset: 30, Pak: pak},
+	}}}}
+	avail := AvailabilitySnapshot{PartialBytes: map[Object]int64{id: 5}}
+	for _, mix := range []bool{false, true} {
+		if mix {
+			m.Files = []File{{Path: "Game/C", MD5: id.MD5, Size: id.Size}}
+		}
+		p, err := BuildPlan(m, nil, nil, Capabilities{}, avail, roomyBudget())
+		if err != nil || p.DownloadBytes != 10 || p.PeakAllocBytes != int64(len(p.Targets))*id.Size-5 {
+			t.Fatalf("共享包内文件的网络或留存预算错误，混合来源=%v 网络=%d 峰值=%d err=%v", mix, p.DownloadBytes, p.PeakAllocBytes, err)
+		}
+	}
+}
+
 func TestBuildPlanGatesPatchAndKeepsPerTargetFallback(t *testing.T) {
 	old := Object{oldHash, 1000}
 	target := Object{newHash, 2000}
@@ -283,4 +302,116 @@ func TestBuildPlanPreservesFullAlternateAfterPatch(t *testing.T) {
 
 func roomyBudget() BudgetInput {
 	return BudgetInput{VolumeFreeBytes: 100 << 30, CacheFreeBytes: 100 << 30, ReserveBytes: 1}
+}
+
+func TestDeltaBlobAndChainCeilings(t *testing.T) {
+	old, goal := Object{oldHash, 1 << 30}, Object{newHash, 24 << 30}
+	m := &ResList{Tag: "baseTag", CheckHash: "v", Files: []File{{Path: "a", MD5: goal.MD5, Size: goal.Size}}}
+	l := planLocal{installed: map[string]Object{"a": old}, trusted: map[Object]bool{old: true}}
+	for _, delta := range []int64{-1, 0, 1} {
+		mid := Object{patchHash, 2 << 30}
+		graph := &PatchGraph{Edges: []PatchEntry{
+			{Old: old, New: mid, Blob: Object{oldHash, 8 << 30}, Version: "old"},
+			{Old: mid, New: goal, Blob: Object{patchHash, 8<<30 + delta}, Version: "v"},
+		}}
+		plan, err := BuildPlan(m, graph, l, Capabilities{PatchApply: true}, AvailabilitySnapshot{}, roomyBudget())
+		if err != nil || (plan.Targets[0].Action == ActionPatch) != (delta <= 0) {
+			t.Errorf("默认整链上限 %d %+v %v", delta, plan, err)
+		}
+	}
+	for _, limit := range []int64{4 << 30, 8 << 30, 16 << 30} {
+		for _, delta := range []int64{-1, 0, 1} {
+			blob := Object{patchHash, limit + delta}
+			graph := &PatchGraph{Edges: []PatchEntry{{Old: old, New: goal, Blob: blob, Version: "v"}}}
+			for _, caps := range []Capabilities{{PatchApply: true, MaxPatchBlob: limit, MaxPatchChain: 16 << 30}, {PatchApply: true, MaxPatchBlob: 16 << 30, MaxPatchChain: limit}} {
+				plan, err := BuildPlan(m, graph, l, caps, AvailabilitySnapshot{}, BudgetInput{VolumeFreeBytes: 1 << 40, CacheFreeBytes: 1 << 40})
+				if err != nil || (plan.Targets[0].Action == ActionPatch) != (delta <= 0) {
+					t.Fatalf("边界 %d 限制 %+v 计划 %+v %v", blob.Size, caps, plan, err)
+				}
+			}
+		}
+	}
+}
+
+func TestOverlapMakesSharedPatchFaster(t *testing.T) {
+	old, a, b := Object{oldHash, 3200}, Object{newHash, 1000}, Object{midHash, 1000}
+	blob := Object{patchHash, 800}
+	m := &ResList{Tag: "baseTag", CheckHash: "current", Files: []File{{Path: "A", MD5: a.MD5, Size: a.Size}, {Path: "B", MD5: b.MD5, Size: b.Size}}}
+	g := &PatchGraph{Edges: []PatchEntry{{Old: old, New: a, Blob: blob, Version: "current"}, {Old: old, New: b, Blob: blob, Version: "current"}}}
+	local := planLocal{installed: map[string]Object{"A": old, "B": old}, trusted: map[Object]bool{old: true}}
+	budget := roomyBudget()
+	budget.NetBytesPerSecond, budget.IOBytesPerSecond, budget.VerifyBytesPerSecond = 100, 1000, 1000
+	plan, err := BuildPlan(m, g, local, Capabilities{PatchApply: true}, AvailabilitySnapshot{}, budget)
+	if err != nil || plan.DownloadBytes != blob.Size {
+		t.Fatalf("共享补丁选择 %+v %v", plan, err)
+	}
+}
+
+func TestRemainingTransferCostDoesNotTrustPartial(t *testing.T) {
+	old, goal, patch := Object{oldHash, 100}, Object{newHash, 1000}, Object{patchHash, 300}
+	m := &ResList{Tag: "baseTag", CheckHash: "current", Files: []File{{Path: "A", MD5: goal.MD5, Size: goal.Size}}}
+	g := &PatchGraph{Edges: []PatchEntry{{Old: old, New: goal, Blob: patch, Version: "current"}}}
+	local := planLocal{installed: map[string]Object{"A": old}, trusted: map[Object]bool{old: true}}
+	a := AvailabilitySnapshot{PartialBytes: map[Object]int64{goal: 990}}
+	p, err := BuildPlan(m, g, local, Capabilities{PatchApply: true}, a, roomyBudget())
+	if err != nil || p.DownloadBytes != 10 || p.Targets[0].Action != ActionFull {
+		t.Fatalf("未采用已下载的断点 %+v %v", p, err)
+	}
+}
+
+func TestPlanUsesParallelThroughputOnlyWithIndependentWork(t *testing.T) {
+	old, a, b := Object{oldHash, 1800}, Object{newHash, 1000}, Object{midHash, 1000}
+	blob := Object{patchHash, 600}
+	m := &ResList{Tag: "baseTag", CheckHash: "now", Files: []File{{Path: "A", MD5: a.MD5, Size: a.Size}, {Path: "B", MD5: b.MD5, Size: b.Size}}}
+	g := &PatchGraph{Edges: []PatchEntry{{Old: old, New: a, Blob: blob, Version: "now"}, {Old: old, New: b, Blob: blob, Version: "now"}}}
+	l := planLocal{installed: map[string]Object{"A": old, "B": old}, trusted: map[Object]bool{old: true}}
+	budget := roomyBudget()
+	budget.NetBytesPerSecond, budget.IOBytesPerSecond, budget.VerifyBytesPerSecond = 100, 300, 1000
+	for _, rate := range []int64{0, 220} {
+		budget.RebuildRates = [4]int64{110, rate}
+		p, err := BuildPlan(m, g, l, Capabilities{PatchApply: true}, AvailabilitySnapshot{}, budget)
+		if err != nil || (p.DownloadBytes == blob.Size) != (rate > 0) {
+			t.Fatalf("双槽速率 %d 时选路下载 %d，错误 %v", rate, p.DownloadBytes, err)
+		}
+	}
+	m.Files = m.Files[:1]
+	p, err := BuildPlan(m, g, l, Capabilities{PatchApply: true}, AvailabilitySnapshot{}, budget)
+	if err != nil || p.DownloadBytes != a.Size {
+		t.Fatalf("单链错误借用并行速率 %d %v", p.DownloadBytes, err)
+	}
+}
+
+func TestPipelineSpaceIncludesSharedCopiesAndAdjacentSteps(t *testing.T) {
+	var plan Plan
+	for i, n := range []int64{5, 19, 11, 7, 30} {
+		id := graphObject(i+1, 10)
+		route := &Route{Steps: []PatchEntry{{New: Object{Size: n}}, {Old: Object{Size: n}, New: id}}}
+		plan.Targets = append(plan.Targets, Target{MD5: id.MD5, Size: 10, Action: ActionPatch, Route: route})
+	}
+	plan.Targets = append(plan.Targets, plan.Targets[4])
+	if got, _ := plan.PipelineWorking(); got != [4]int64{90, 109, 120, 127} {
+		t.Fatalf("峰值 %v", got)
+	}
+}
+
+func TestPartialSpaceCountedOnceAcrossSharedTargets(t *testing.T) {
+	old, goal, patch := Object{oldHash, 100}, Object{newHash, 1000}, Object{patchHash, 300}
+	m := &ResList{Tag: "baseTag", CheckHash: "current", Files: []File{{Path: "A", MD5: goal.MD5, Size: goal.Size}, {Path: "B", MD5: goal.MD5, Size: goal.Size}}}
+	g := &PatchGraph{Edges: []PatchEntry{{Old: old, New: goal, Blob: patch, Version: "current"}}}
+	local := planLocal{installed: map[string]Object{"A": old, "B": old}, trusted: map[Object]bool{old: true}}
+	for _, tc := range []struct {
+		obj    Object
+		peak   int64
+		action ActionKind
+	}{
+		{goal, 1010, ActionFull},
+		{patch, 2010, ActionPatch},
+	} {
+		a := AvailabilitySnapshot{PartialBytes: map[Object]int64{tc.obj: tc.obj.Size - 10}}
+		b := BudgetInput{VolumeFreeBytes: tc.peak + 1, CacheFreeBytes: tc.peak + 1, ReserveBytes: 1}
+		p, err := BuildPlan(m, g, local, Capabilities{PatchApply: true, Background: true}, a, b)
+		if err != nil || p.PeakAllocBytes != tc.peak || p.DownloadBytes != 10 || p.Targets[0].Action != tc.action || p.Targets[1].Action != tc.action {
+			t.Errorf("已落盘部分重复预留或漏算第二份输出 %v %+v %v", tc, p, err)
+		}
+	}
 }

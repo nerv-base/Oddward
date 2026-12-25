@@ -5,9 +5,12 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"slices"
 	"sync"
+
+	"github.com/nerv-base/Oddward/internal/gameres"
 )
 
 // Remaining conservatively counts bytes that are not in verified cache blobs or
@@ -129,39 +132,87 @@ func (e *Engine) Remaining(ctx context.Context, transfers []Transfer) (int64, er
 			return 0, err
 		}
 		remaining += tr.Object.Size
-		chunk := tr.ChunkSize
-		if chunk == 0 {
-			chunk = e.options.Parameters.ChunkSize
-		}
-		part, err := openSafe(e.root, partPath(tr.Object), os.O_RDONLY)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
+		done, err := e.partialBytes(tr)
 		if err != nil {
 			return 0, err
 		}
-		info, err := part.Stat()
-		part.Close()
-		if err != nil {
-			return 0, err
-		}
-		if info.Size() != tr.Object.Size {
-			continue
-		}
-		data, err := readBounded(e.root, bitmapPath(tr.Object), 1<<20)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			if errors.As(err, &te) && te.Kind == ErrRecoveryRequired {
-				continue
-			}
-			return 0, err
-		}
-		bm := newBitmap(tr.Object, chunk)
-		if bm.restore(data) {
-			remaining -= bm.downloaded()
-		}
+		remaining -= done
 	}
 	return remaining, nil
+}
+
+func (e *Engine) partialBytes(tr Transfer) (int64, error) {
+	var te *TaskError
+	chunk := tr.ChunkSize
+	if chunk == 0 {
+		chunk = e.options.Parameters.ChunkSize
+	}
+	part, err := openSafe(e.root, partPath(tr.Object), os.O_RDONLY)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	info, err := part.Stat()
+	part.Close()
+	if err != nil {
+		return 0, err
+	}
+	if info.Size() != tr.Object.Size {
+		return 0, nil
+	}
+	data, err := readBounded(e.root, bitmapPath(tr.Object), 1<<20)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		if errors.As(err, &te) && te.Kind == ErrRecoveryRequired {
+			return 0, nil
+		}
+		return 0, err
+	}
+	bm := newBitmap(tr.Object, chunk)
+	if bm.restore(data) {
+		return bm.downloaded(), nil
+	}
+
+	return 0, nil
+}
+
+// PartialBytes 只对现有断点读取位图。部分字节用于估算，不构成可信输入。
+func (e *Engine) PartialBytes(ctx context.Context, candidates map[gameres.Object]bool) map[gameres.Object]int64 {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	if e.closed || len(candidates) == 0 {
+		return nil
+	}
+	dir, err := e.root.Open("cache/tmp")
+	if err != nil {
+		return nil
+	}
+	defer dir.Close()
+	entries, err := dir.ReadDir(4096)
+	if len(entries) == 0 || err != nil && !errors.Is(err, io.EOF) {
+		return nil
+	}
+	exists := make(map[string]bool, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() {
+			exists["cache/tmp/"+entry.Name()] = true
+		}
+	}
+	out := map[gameres.Object]int64{}
+	for id := range candidates {
+		if ctx.Err() != nil {
+			return nil
+		}
+		if !validObject(id) || !exists[objectDir(id)] {
+			continue
+		}
+		if n, err := e.partialBytes(Transfer{Object: id}); err == nil && n > 0 {
+			out[id] = n
+		}
+	}
+	return out
 }

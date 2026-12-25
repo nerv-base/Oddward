@@ -754,6 +754,9 @@ func TestStationNetworkSections(t *testing.T) {
 	if _, ok := tt.AccessByRole(ui.RoleTabList, "下载与网络"); ok || !tt.HasText("不限速") || !tt.HasText("更新与预下载") {
 		t.Fatal("网络配置应全部位于同一页，预下载可不限速")
 	}
+	if sw, ok := tt.AccessByRole(ui.RoleSwitch, "提前准备游戏文件"); !ok || sw.Checked {
+		t.Fatal("缺少默认关闭的准备开关")
+	}
 	scrollNetworkTo(t, tt, "不限速")
 	if s.Model.Station.GameLimitKiB != 0 || clickFailed(tt, "512 KiB/s") || s.Model.Station.GameLimitKiB != 512 || clickFailed(tt, "不限速") || s.Model.Station.GameLimitKiB != 0 {
 		t.Fatal("预下载应能从默认不限速切到自选上限并取消")

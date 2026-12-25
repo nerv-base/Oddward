@@ -4,6 +4,7 @@ package gamedl_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -49,8 +50,20 @@ func TestMirrorSwitchChecksLengthAndDoesNotBorrowIfRange(t *testing.T) {
 	}
 	defer e.Close()
 	task := gamedl.Task{ID: "mirrors", Kind: gamedl.TaskPreloadFiles, ListHash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Transfers: []gamedl.Transfer{{Object: obj, Source: gameres.Source{Kind: gameres.SourceCAS, Object: obj}}}}
-	if err = e.Run(context.Background(), task, nil); err != nil {
+	var final gamedl.Progress
+	if err = e.Run(context.Background(), task, func(p gamedl.Progress) { final = p }); err != nil {
 		t.Fatal(err)
+	}
+	var stats struct {
+		Mirrors []struct{ Bytes, Requests, Ranges, Failures int64 }
+	}
+	aggregates, err := json.Marshal(final.Timings)
+	if err != nil || bytes.Contains(aggregates, []byte("127.0.0.1")) || json.Unmarshal(aggregates, &stats) != nil || len(stats.Mirrors) < 2 {
+		t.Fatalf("没有匿名节点统计 %s", aggregates)
+	}
+	a, b := stats.Mirrors[0], stats.Mirrors[1]
+	if a.Bytes != 1<<20 || a.Failures != 3 || b.Bytes != 2<<20 || b.Ranges != 2 || b.Requests != 2 || b.Failures != 0 {
+		t.Fatalf("重试和成功传输没有分开计量 %+v %+v", a, b)
 	}
 	if aFailures.Load() != 3 || bHeads.Load() != 1 || bGets.Load() != 2 {
 		t.Fatalf("A failures=%d B HEAD=%d B GET=%d", aFailures.Load(), bHeads.Load(), bGets.Load())
@@ -110,8 +123,24 @@ func TestConditionalResumeAndChangedValidatorResetProgress(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer e.Close()
-	if err = e.Run(context.Background(), task, nil); err != nil {
+	var first, last, restart *gamedl.Progress
+	if err = e.RunWithReady(t.Context(), task, func(p gamedl.Progress) {
+		if first == nil {
+			first = &p
+		}
+		if p.Stage == "restarting" {
+			restart = &p
+		}
+		last = &p
+	}, func(ctx context.Context, _ *gamedl.RunCache, events <-chan gamedl.Ready) error {
+		for range events {
+		}
+		return ctx.Err()
+	}); err != nil {
 		t.Fatal(err)
+	}
+	if first == nil || first.Downloaded != 1<<20 || restart == nil || restart.Downloaded != 0 || last.Downloaded != obj.Size {
+		t.Fatalf("首次、重置、完成时已落盘量应分别为 1 MiB、0 和对象长度，实际 %v %v %v", first, restart, last)
 	}
 	if conditional.Load() != 1 || full.Load() != 1 {
 		t.Fatalf("conditional=%d sequential=%d", conditional.Load(), full.Load())

@@ -4,6 +4,7 @@ package launcher
 
 import (
 	"context"
+	"fmt"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -472,6 +473,7 @@ func TestHomeTransferSurface(t *testing.T) {
 		m := downloadFixture(state.DownloadRunning, state.StageNetwork)
 		m.AccentFollow = false
 		m.Download.Rate, m.Download.ETA = 8<<20, 923
+		m.Download.RebuiltFiles, m.Download.RebuildFiles, m.Download.RebuiltBytes = 1, 3, 512<<20
 		s := NewShell(m)
 		defer s.Dispose()
 		tt := ui.NewTester(s.View, 1280, 720)
@@ -480,6 +482,10 @@ func TestHomeTransferSurface(t *testing.T) {
 		card, ok := tt.AccessByRole(ui.RoleGroup, "下载详情")
 		if !ok {
 			t.Fatal("缺少进度卡")
+		}
+		label := fmt.Sprintf("已重建 %d/%d · %s", 1, 3, installSize(512<<20))
+		if r, ok := tt.Find(label); !ok || r.X < card.Bounds.X || r.X+r.W > card.Bounds.X+card.Bounds.W+1 {
+			t.Fatalf("并行进度超出卡片 %v", r)
 		}
 		img := tt.Image()
 		x, y := int(card.Bounds.X+0.5), int(card.Bounds.Y+card.Bounds.H/2)

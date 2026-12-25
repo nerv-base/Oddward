@@ -48,22 +48,29 @@ type Fallback struct {
 }
 
 type Target struct {
-	Path     string
-	Tag      string
-	MD5      string
-	Size     int64
-	Action   ActionKind
-	Full     Source
-	Route    *Route
-	Current  Object
-	Fallback *Fallback
-	Reason   string
+	Path    string
+	Tag     string
+	MD5     string
+	Size    int64
+	Action  ActionKind
+	Full    Source
+	Route   *Route
+	Current Object
+	// CacheSource 只引用本次工作根中按内容寻址、已核验的差分输入。
+	CacheSource bool
+	Fallback    *Fallback
+	Reason      string
 }
 
 type Capabilities struct {
 	PatchApply    bool
 	MaxChainSteps int
 	MaxPatchBlob  int64
+	MaxPatchChain int64
+	// MigrationBase 仅由官方跨分支迁移提供，路径来自核验过的旧版 baseTag 清单。
+	MigrationBase map[string]Object
+	Background    bool
+	Prebuild      bool
 }
 
 // Local reports an immutable snapshot. Trusted must bind verification to the
@@ -72,6 +79,11 @@ type Local interface {
 	Identity(path string) (Object, bool)
 	Trusted(path string, object Object) bool
 	Cached(Object) bool
+}
+
+// PatchSources 由预下载核对提供。安装身份与缓存来源各自独立。
+type PatchSources interface {
+	PreloadSource(path, tag string) (Object, bool)
 }
 
 type Plan struct {
@@ -99,9 +111,10 @@ const (
 // AvailabilitySnapshot is refreshed by the caller before planning. A missing
 // object is unknown. BuildPlan does not sample the clock or probe the CDN.
 type AvailabilitySnapshot struct {
-	At      time.Time
-	TTL     time.Duration
-	Objects map[Object]ObjectStatus
+	At           time.Time
+	TTL          time.Duration
+	Objects      map[Object]ObjectStatus
+	PartialBytes map[Object]int64
 }
 
 // BudgetInput describes available space and measured rates. Planning models
@@ -115,21 +128,24 @@ type BudgetInput struct {
 	NetBytesPerSecond    int64
 	IOBytesPerSecond     int64
 	VerifyBytesPerSecond int64
+	// 仅用于全局排程，分别为一至四个重建任务的实测聚合产出速率。
+	RebuildRates [4]int64
 }
 
 const (
-	defaultMaxPatchBlob = 8 << 30
+	defaultMaxPatchBlob = 16 << 30
 	defaultNetRate      = 900_000
 	defaultIORate       = 939 << 20
 	defaultVerifyRate   = 367 << 20
 )
 
 type planResource struct {
-	path    string
-	tag     string
-	section string
-	id      Object
-	full    Source
+	path      string
+	tag       string
+	section   string
+	id        Object
+	full      Source
+	duplicate bool
 }
 
 type actionCost struct {
@@ -149,6 +165,7 @@ type candidate struct {
 
 type actionChoice struct {
 	preferred, compact candidate
+	alternatives       *schedulePair
 	searchLimited      bool
 }
 
@@ -170,7 +187,7 @@ func BuildPlanWithPolicy(m *ResList, g *PatchGraph, local Local, caps Capabiliti
 	}
 	if budget.VolumeFreeBytes < 0 || budget.CacheFreeBytes < 0 || budget.ReserveBytes < 0 || budget.ReclaimableNowBytes < 0 ||
 		budget.NetBytesPerSecond < 0 || budget.IOBytesPerSecond < 0 || budget.VerifyBytesPerSecond < 0 ||
-		caps.MaxChainSteps < 0 || caps.MaxPatchBlob < 0 {
+		caps.MaxChainSteps < 0 || caps.MaxPatchBlob < 0 || caps.MaxPatchChain < 0 {
 		return Plan{}, fmt.Errorf("%w: invalid planning inputs", ErrNoViableAction)
 	}
 	if budget.ReserveBytes == 0 {
@@ -188,13 +205,15 @@ func BuildPlanWithPolicy(m *ResList, g *PatchGraph, local Local, caps Capabiliti
 	}
 	choices := make([]actionChoice, 0, len(resources))
 	selected := make([]candidate, 0, len(resources))
-	cachedTargets := make(map[Object]bool)
+	allocatedTargets := make(map[Object]bool)
 	remainingVisits := 4 * maxEdgeVisits
 	if caps.PatchApply && g != nil && g.byOld == nil && len(g.Edges) <= maxPatchEdges {
 		// Index synthetic graphs once, without changing the caller's graph.
 		g = &PatchGraph{Edges: g.Edges, byOld: indexPatchEdges(g.Edges)}
 	}
 	for _, r := range resources {
+		// 同一断点文件只能抵扣一次。其余路径仍需完整的提交副本。
+		r.duplicate = allocatedTargets[r.id]
 		choice, err := chooseResource(r, m.CheckHash, g, local, caps, avail, budget, space, &remainingVisits)
 		if err != nil {
 			return Plan{}, fmt.Errorf("%s: %w", r.path, err)
@@ -204,18 +223,28 @@ func BuildPlanWithPolicy(m *ResList, g *PatchGraph, local Local, caps Capabiliti
 		}
 		if choice.preferred.target.Action == ActionInstallCached {
 			// Only the first target can take the cached allocation by rename.
-			if cachedTargets[r.id] {
+			if r.duplicate {
 				choice.preferred.cost.peak = r.id.Size
 				choice.compact = choice.preferred
 			}
-			cachedTargets[r.id] = true
+		}
+		if choice.preferred.target.Action != ActionReuseInstalled {
+			allocatedTargets[r.id] = true
 		}
 		choices = append(choices, choice)
 		selected = append(selected, choice.preferred)
 	}
 	blobs := make(map[Object]bool)
-	peak := peakAllocation(selected, local, blobs)
+	peak := peakAllocation(selected, local, blobs, avail)
+	if caps.Background && caps.Prebuild && peak > space {
+		preferred := summarizePlan(selected, notes, local, avail, peak)
+		if rolling := preferred.PrebuildPeak(local, avail); rolling <= space {
+			preferred.PeakAllocBytes = rolling
+			return preferred, nil
+		}
+	}
 	if peak <= space {
+		peak = improveSchedule(choices, selected, local, avail, budget, caps.Background, space, peak)
 		return summarizePlan(selected, notes, local, avail, peak), nil
 	}
 	notes = append(notes, "space budget: reconsidered per-target actions")
@@ -270,7 +299,7 @@ func BuildPlanWithPolicy(m *ResList, g *PatchGraph, local Local, caps Capabiliti
 				continue
 			}
 			if blobCounts[step.Blob] == 0 {
-				retained += step.Blob.Size
+				retained += step.Blob.Size - avail.partial(step.Blob)
 			}
 			blobCounts[step.Blob]++
 		}
@@ -294,7 +323,7 @@ func BuildPlanWithPolicy(m *ResList, g *PatchGraph, local Local, caps Capabiliti
 			}
 			blobCounts[step.Blob]--
 			if blobCounts[step.Blob] == 0 {
-				retained -= step.Blob.Size
+				retained -= step.Blob.Size - avail.partial(step.Blob)
 			}
 		}
 	}
@@ -338,7 +367,7 @@ func BuildPlanWithPolicy(m *ResList, g *PatchGraph, local Local, caps Capabiliti
 		}
 	}
 	if peak > space {
-		peak = tryMixedActions(choices, selected, local, blobs, space, peak)
+		peak = tryMixedActions(choices, selected, local, blobs, avail, space, peak)
 	}
 	if peak > space {
 		return Plan{}, spaceError(uint64(peak)+uint64(budget.ReserveBytes), uint64(free))
@@ -348,7 +377,7 @@ func BuildPlanWithPolicy(m *ResList, g *PatchGraph, local Local, caps Capabiliti
 
 // When neither an individual switch nor the compact plan fits, a group may
 // still share a blob or rebuild slot. Try combinations for small groups only.
-func tryMixedActions(choices []actionChoice, selected []candidate, local Local, blobs map[Object]bool, space, peak int64) int64 {
+func tryMixedActions(choices []actionChoice, selected []candidate, local Local, blobs map[Object]bool, avail AvailabilitySnapshot, space, peak int64) int64 {
 	const maxMixedChoices = 8
 	var varying []int
 	for i, choice := range choices {
@@ -366,7 +395,7 @@ func tryMixedActions(choices []actionChoice, selected []candidate, local Local, 
 				selected[i] = choices[i].preferred
 			}
 		}
-		updated := peakAllocation(selected, local, blobs)
+		updated := peakAllocation(selected, local, blobs, avail)
 		if updated <= space {
 			return updated
 		}
@@ -377,7 +406,7 @@ func tryMixedActions(choices []actionChoice, selected []candidate, local Local, 
 
 // All downloaded blobs can coexist with staged files. Final outputs persist
 // while the intermediates for one chain at a time share the rebuild slot.
-func peakAllocation(selected []candidate, local Local, blobs map[Object]bool) int64 {
+func peakAllocation(selected []candidate, local Local, blobs map[Object]bool, avail AvailabilitySnapshot) int64 {
 	clear(blobs)
 	var retained, finalPatchBytes, peakPatchBytes int64
 	for _, c := range selected {
@@ -390,7 +419,7 @@ func peakAllocation(selected []candidate, local Local, blobs map[Object]bool) in
 		finalPatchBytes += c.target.Size
 		for _, step := range route.Steps {
 			if !blobs[step.Blob] && !isCached(local, step.Blob) {
-				retained += step.Blob.Size
+				retained += step.Blob.Size - avail.partial(step.Blob)
 				blobs[step.Blob] = true
 			}
 		}
@@ -404,7 +433,7 @@ func summarizePlan(selected []candidate, notes []string, local Local, avail Avai
 		PeakAllocBytes: peak,
 		Notes:          append([]string(nil), notes...),
 	}
-	patchBlobs, downloadedCAS, noted := map[Object]bool{}, map[Object]bool{}, map[Object]bool{}
+	patchBlobs, downloadedFull, noted := map[Object]bool{}, map[Object]bool{}, map[Object]bool{}
 	for _, chosen := range selected {
 		t, cost := chosen.target, chosen.cost
 		id := Object{MD5: t.MD5, Size: t.Size}
@@ -419,10 +448,9 @@ func summarizePlan(selected []candidate, notes []string, local Local, avail Avai
 			t.Reason = fmt.Sprintf("Full: current=%s target=%s source=%s download=%d peak=%d estimate=%.3fs",
 				chosen.fullCurrent, id, t.Full, cost.network, cost.peak, cost.seconds)
 			p.FullBytes += t.Size
-			if t.Full.Kind == SourcePakRange {
-				p.DownloadBytes += cost.network
-			} else if !downloadedCAS[t.Full.Object] {
-				downloadedCAS[t.Full.Object] = true
+			// 下载器按目标身份保存断点和发布对象，包内 Range 与 CAS 也可共享。
+			if !downloadedFull[id] {
+				downloadedFull[id] = true
 				p.DownloadBytes += cost.network
 			}
 			p.noteUnknown(t.Full.Object, avail, noted)
@@ -440,14 +468,14 @@ func summarizePlan(selected []candidate, notes []string, local Local, avail Avai
 				chain.WriteString(step.Blob.String())
 			}
 			t.Reason = fmt.Sprintf("Patch: current=%s target=%s steps=[%s] patch=%d full=%d cached=%d old-read=%d rebuild=%d peak=%d estimate=%.3fs fallback=Full %s (%s)",
-				t.Current, id, chain.String(), cost.network, t.Size, chosen.allBlobs-cost.network, cost.reads, cost.rebuild, cost.peak, cost.seconds, chosen.fallbackFull, chosen.fallbackWhy)
+				t.Route.Source, id, chain.String(), cost.network, t.Size, chosen.allBlobs-t.Route.PatchBytes, cost.reads, cost.rebuild, cost.peak, cost.seconds, chosen.fallbackFull, chosen.fallbackWhy)
 			p.FullBytes += t.Size
 			p.OldReadBytes += cost.reads
 			p.RebuildBytes += cost.rebuild
 			for _, step := range t.Route.Steps {
 				if !isCached(local, step.Blob) && !patchBlobs[step.Blob] {
 					patchBlobs[step.Blob] = true
-					p.PatchBytes += step.Blob.Size
+					p.PatchBytes += step.Blob.Size - avail.partial(step.Blob)
 					p.noteUnknown(step.Blob, avail, noted)
 				}
 			}
@@ -561,28 +589,52 @@ func chooseResource(r planResource, checkHash string, g *PatchGraph, local Local
 	if !fullGone {
 		possible = append(possible, full)
 	}
-	if caps.PatchApply && trusted && g != nil && (r.section != "" || checkHash != "") {
+	if caps.PatchApply && g != nil && (r.section != "" || checkHash != "") {
+		var sources []Object
+		if trusted {
+			sources = append(sources, current)
+		}
+		if snapshots, ok := local.(PatchSources); ok {
+			if obj, ok := snapshots.PreloadSource(r.path, r.tag); ok && validObject(obj, maxFileBytes) && (!trusted || obj != current) {
+				sources = append(sources, obj)
+			}
+		}
 		limit := caps.MaxPatchBlob
-		if limit == 0 {
+		if limit == 0 || limit > defaultMaxPatchBlob {
 			limit = defaultMaxPatchBlob
 		}
-		var routes []Route
-		routes, limited = g.routes(current, r.id, func(o Object) bool { return isCached(local, o) }, caps.MaxChainSteps, func(e PatchEntry) bool {
-			if e.Section != r.section {
-				return false
-			}
-			if r.section == "" && e.New == r.id && e.Version != checkHash {
-				return false
-			}
-			return e.Blob.Size <= limit && (isCached(local, e.Blob) || avail.Objects[e.Blob] != StatusGone)
-		}, remainingVisits)
-		for _, route := range routes {
-			var total int64
-			for _, step := range route.Steps {
-				total += step.Blob.Size
-			}
-			if total <= limit {
-				possible = append(possible, patchCandidate(t, r, route, full.target, fullGone, b))
+		chainLimit := caps.MaxPatchChain
+		if chainLimit == 0 {
+			chainLimit = limit
+		} else {
+			chainLimit = min(chainLimit, defaultMaxPatchBlob)
+		}
+		for _, source := range sources {
+			routes, exhausted := g.routes(source, r.id, func(o Object) bool { return isCached(local, o) }, caps.MaxChainSteps, func(e PatchEntry) bool {
+				if e.Section != r.section {
+					return false
+				}
+				if r.section == "" && e.New == r.id && e.Version != checkHash {
+					// 旧 v 只接受已绑定到当前投递的直达边；未核验图、不同路径和中转均走严格规则。
+					if g.verifiedCheckHash != checkHash || e.Version == "" || !trusted || source != current ||
+						e.Old != current || caps.MigrationBase[r.path] != current {
+						return false
+					}
+				}
+				return e.Blob.Size <= limit && (isCached(local, e.Blob) || avail.Objects[e.Blob] != StatusGone)
+			}, remainingVisits)
+			limited = limited || exhausted
+			for _, route := range routes {
+				var total int64
+				for _, step := range route.Steps {
+					total += step.Blob.Size
+				}
+				if total <= chainLimit {
+					option := patchCandidate(t, r, route, full.target, fullGone, b, local, avail)
+					option.target.Current = current
+					option.target.CacheSource = !trusted || source != current
+					possible = append(possible, option)
+				}
 			}
 		}
 	}
@@ -604,8 +656,16 @@ func chooseResource(r planResource, checkHash string, g *PatchGraph, local Local
 	if math.IsInf(fastest, 1) {
 		return actionChoice{}, spaceError(uint64(compact.cost.peak), uint64(space))
 	}
-	var chosen candidate
+	var chosen, lean, quick candidate
 	for _, option := range possible {
+		if option.cost.peak <= space {
+			if quick.target.Action == 0 || option.cost.seconds < quick.cost.seconds {
+				quick = option
+			}
+			if lean.target.Action == 0 || option.cost.network < lean.cost.network || option.cost.network == lean.cost.network && option.cost.seconds < lean.cost.seconds {
+				lean = option
+			}
+		}
 		if option.cost.peak > space || option.cost.seconds > fastest*1.05 {
 			continue
 		}
@@ -614,7 +674,14 @@ func chooseResource(r planResource, checkHash string, g *PatchGraph, local Local
 			chosen = option
 		}
 	}
-	return actionChoice{preferred: chosen, compact: compact, searchLimited: limited}, nil
+	if caps.Background {
+		chosen = lean
+	}
+	choice := actionChoice{preferred: chosen, compact: compact, searchLimited: limited}
+	if lean.target.Action != quick.target.Action || lean.target.Route != quick.target.Route {
+		choice.alternatives = &schedulePair{lean: lean, fastest: quick}
+	}
+	return choice, nil
 }
 
 func fullCandidate(t Target, r planResource, current Object, avail AvailabilitySnapshot, b BudgetInput) candidate {
@@ -627,12 +694,15 @@ func fullCandidate(t Target, r planResource, current Object, avail AvailabilityS
 			t.Fallback = &Fallback{Action: ActionFull, Full: cas, Reason: "use target CAS if Pak range fails"}
 		}
 	}
-	c := actionCost{network: r.id.Size, peak: r.id.Size}
+	c := actionCost{network: r.id.Size - avail.partial(r.id), peak: r.id.Size}
+	if !r.duplicate {
+		c.peak = c.network
+	}
 	c.seconds = estimateSeconds(c.network, r.id.Size, r.id.Size, b)
 	return candidate{target: t, cost: c, fullCurrent: current}
 }
 
-func patchCandidate(t Target, r planResource, route Route, full Target, fullGone bool, b BudgetInput) candidate {
+func patchCandidate(t Target, r planResource, route Route, full Target, fullGone bool, b BudgetInput, local Local, avail AvailabilitySnapshot) candidate {
 	t.Action, t.Route, t.Current = ActionPatch, &route, route.Source
 	reason := "download the full target if reconstruction fails"
 	if fullGone {
@@ -657,6 +727,10 @@ func patchCandidate(t Target, r planResource, route Route, full Target, fullGone
 		}
 		if !dup {
 			allBlobs += step.Blob.Size
+			if !isCached(local, step.Blob) {
+				c.network -= avail.partial(step.Blob)
+				c.peak -= avail.partial(step.Blob)
+			}
 		}
 	}
 	c.seconds = estimateSeconds(c.network, c.reads+c.rebuild, r.id.Size, b)

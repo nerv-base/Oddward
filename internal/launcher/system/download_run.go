@@ -124,6 +124,9 @@ func (b *GameDownloadBackend) runDownload(ctx context.Context, req launcher.Down
 			return event, err
 		}
 	}
+	if len(b.roots) == 0 && p.kind != state.DownloadPreload {
+		p.alternateFirst = preferAlternateMirror(b.StateRoot, time.Now())
+	}
 	e, err := b.openPlanEngine(ctx, p, lease)
 	if err != nil {
 		return event, err
@@ -132,18 +135,31 @@ func (b *GameDownloadBackend) runDownload(ctx context.Context, req launcher.Down
 	if err = b.checkPlanBase(ctx, p); err != nil {
 		return event, err
 	}
+	if p.preload != nil {
+		if err := resumePrepared(ctx, p, e); err != nil {
+			return event, err
+		}
+	}
 	task := p.transferTask()
 	remaining, err := e.Remaining(ctx, task.Transfers)
 	if err != nil {
 		return event, err
 	}
-	if err = b.checkDownloadSpace(p, p.margin+remaining); err != nil {
+	required, err := patchAddBytes(p.margin, remaining)
+	if err != nil {
+		return event, err
+	}
+	if err = b.checkDownloadSpace(p, required); err != nil {
+		if paused, ok := downloadResourcePause(event, err); ok {
+			return paused, nil
+		}
 		return event, err
 	}
 	prefs, err := b.preferences(ctx)
 	if err != nil {
 		return event, err
 	}
+	p.networkLimited = prefs.RateLimitKiB > 0
 	processes, err := b.observe(ctx)
 	if err != nil {
 		return event, errDownloadProcessCheck
@@ -156,6 +172,11 @@ func (b *GameDownloadBackend) runDownload(ctx context.Context, req launcher.Down
 	if p.kind == state.DownloadPreload {
 		start, progress = state.PreloadStarted, state.PreloadProgress
 		updateLimits = func(game bool) error {
+			if game {
+				b.prebuild.Lock()
+				b.prebuild.cancelLocked()
+				b.prebuild.Unlock()
+			}
 			rate, pause := b.preloadGameRate(int64(prefs.RateLimitKiB), game)
 			if err := e.SetRateLimitKiB(rate); err != nil {
 				return err
@@ -175,10 +196,17 @@ func (b *GameDownloadBackend) runDownload(ctx context.Context, req launcher.Down
 	go b.watchDownloadProcesses(runCtx, stop, done, report, updateLimits)
 	defer func() { stop(); <-done }()
 	var networkSample PerfSample
+	var timings gamedl.TransferTimings
 	fallback := false
-	if err = e.Run(runCtx, task, func(pr gamedl.Progress) {
+	p.failedRoutes = nil
+	defer b.flushRebuildSample(runCtx, p)
+	if err = b.transferWithPatches(runCtx, p, e, task, remaining, report, func(pr gamedl.Progress) {
 		if pr.Stage == "staged" {
-			networkSample = PerfSample{NetworkBytes: pr.NetworkBytes, NetworkDuration: pr.NetworkActiveDuration}
+			timings = pr.Timings
+			networkSample.NetworkDuration = pr.NetworkActiveDuration
+			if pr.Timings.Failures == 0 {
+				networkSample = PerfSample{NetworkBytes: pr.NetworkBytes, NetworkDuration: pr.NetworkActiveDuration}
+			}
 			return
 		}
 		if pr.Stage != "downloading" && pr.Stage != "restarting" {
@@ -192,26 +220,31 @@ func (b *GameDownloadBackend) runDownload(ctx context.Context, req launcher.Down
 		if pr.ETAKnown && pr.ETA > 0 {
 			eta = int32(min(pr.ETA/time.Second, math.MaxInt32))
 		}
-		downloaded := pr.Downloaded + pr.CachedBytes
-		total := pr.Total + pr.CachedBytes
-		report(state.Event{Kind: progress, Stage: state.StageNetwork, Downloaded: downloaded, Total: total, Rate: rate, ETASecs: eta, Reused: p.plan.ReusedBytes})
+		// 续传沿用累计进度，已验缓存另列，实收速率与 ETA 始终来自网络采样。
+		reused := p.plan.ReusedBytes + max(p.plan.CachedBytes, pr.CachedBytes)
+		report(state.Event{Kind: progress, Stage: state.StageNetwork, Downloaded: pr.Downloaded + pr.CachedBytes, Total: pr.Total + pr.CachedBytes, Rate: rate, ETASecs: eta, Reused: reused})
 	}); err != nil {
 		if runCtx.Err() != nil {
 			return event, err
 		}
-		if paused, ok := downloadDiskPause(event, err); ok {
+		if paused, ok := downloadResourcePause(event, err); ok {
 			return paused, nil
 		}
 		fallback, err = b.patchDownloadFallback(runCtx, p, e, report, err)
 		if err != nil {
-			if paused, ok := downloadDiskPause(event, err); ok {
+			if paused, ok := downloadResourcePause(event, err); ok {
 				return paused, nil
 			}
 			return event, err
 		}
 	}
-	if p.kind != state.DownloadPreload && prefs.RateLimitKiB == 0 && networkSample.NetworkDuration >= 20*time.Second {
-		_ = b.recordDownloadPerf(runCtx, p.root, networkSample)
+	if p.kind != state.DownloadPreload && !p.networkLimited && !fallback && networkSample.NetworkDuration >= 5*time.Second {
+		if networkSample.NetworkBytes > 0 {
+			_ = b.recordDownloadPerf(runCtx, p.root, networkSample)
+		}
+		if len(b.roots) == 0 {
+			recordMirrors(runCtx, b.StateRoot, p.alternateFirst, timings, networkSample, time.Now())
+		}
 	}
 	if p.supersedes != "" {
 		if err = e.Retire(runCtx, p.supersedes); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -219,6 +252,19 @@ func (b *GameDownloadBackend) runDownload(ctx context.Context, req launcher.Down
 		}
 	}
 	if p.kind == state.DownloadPreload {
+		// 开服补丁在网络退出后处理失败链，此时原预下载输入可能已损坏。
+		// 先取得完整回退产物，再让暂存记录转移引用。
+		if p.supplemental && len(p.failedRoutes) > 0 {
+			if err = b.guard(runCtx, true); err != nil {
+				return event, err
+			}
+			if _, err = b.applyDownloadPatches(runCtx, p, e, report); err != nil {
+				if paused, ok := downloadResourcePause(event, err); ok {
+					return paused, nil
+				}
+				return event, err
+			}
+		}
 		if err = b.preloadStaged(runCtx, p, e); err != nil {
 			return event, err
 		}
@@ -233,6 +279,9 @@ func (b *GameDownloadBackend) runDownload(ctx context.Context, req launcher.Down
 		report(state.Event{Kind: state.ApplyStarted, FilesTotal: uint16(len(task.Rebuilds))})
 		appliedWithFallback, err := b.applyDownloadPatches(runCtx, p, e, report)
 		if err != nil {
+			if paused, ok := downloadResourcePause(event, err); ok {
+				return paused, nil
+			}
 			return event, err
 		}
 		// Each patch target was verified by OpenBlob, Publish or the full
@@ -251,12 +300,16 @@ func (b *GameDownloadBackend) openPlanEngine(ctx context.Context, p *downloadPla
 	return b.newDownloadEngine(ctx, p, lease)
 }
 
-func downloadDiskPause(event state.Event, err error) (state.Event, bool) {
-	var taskErr *gamedl.TaskError
-	if !errors.As(err, &taskErr) || taskErr.Kind != gamedl.ErrDiskFull {
+func downloadResourcePause(event state.Event, err error) (state.Event, bool) {
+	reason := "disk-full"
+	if errors.Is(err, errPatchMemory) {
+		reason = "memory-low"
+	} else if !patchDiskFull(err) {
 		return event, false
 	}
-	event.Kind, event.Enabled, event.Body = state.DownloadPaused, true, "disk-full"
+	// 仅从传输或私有重建已退出的调用点返回。正式提交使用独立事务恢复。
+	event.Stage = state.StageApply
+	event.Kind, event.Enabled, event.Body = state.DownloadPaused, true, reason
 	return event, true
 }
 
@@ -426,28 +479,60 @@ func (b *GameDownloadBackend) verifyWithEngine(ctx context.Context, p *downloadP
 	var hashDuration time.Duration
 	if len(toVerify) > 0 {
 		meter.Start()
-		hashStart := time.Now()
-		workers := verifyBlobWorkers(len(toVerify))
+		key := verifyHistoryKey(p)
+		var history patchHistory
+		if b.StateRoot != "" && key != "" {
+			history = readPatchHistory(b.StateRoot, key)
+		}
+		pressure := samplePatchPressure()
+		cpus := runtime.GOMAXPROCS(0)
+		workers := verifyBlobWorkers(len(toVerify), cpus, pressure, history, time.Now())
+		var hashWork activeWork
+		var learning patchControl
+		var active, next int
+		lastSample := time.Now()
+		measure := func(now time.Time) {
+			if now.Sub(lastSample) >= time.Second {
+				pressure, lastSample = samplePatchPressure(), now
+				workers = min(workers, verifyBlobWorkers(len(toVerify), cpus, pressure, history, now))
+			}
+			learning.measure(now, hashed, pressure, active, patchMemoryBudget(pressure) >= 64<<20)
+		}
 		wctx, cancel := context.WithCancel(ctx)
 		defer cancel()
-		jobs := make(chan int)
 		errs := make([]error, len(toVerify))
 		var wg sync.WaitGroup
-		for range workers {
+		for slot := range workers {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				for idx := range jobs {
-					if wctx.Err() != nil {
+				for {
+					progMu.Lock()
+					if wctx.Err() != nil || slot >= workers || next == len(toVerify) {
+						progMu.Unlock()
 						return
 					}
+					idx := next
+					next++
+					progMu.Unlock()
 					obj := toVerify[idx]
+					start := time.Now()
+					started := false
 					_, hit, err := e.VerifyBlobFast(wctx, obj, func(n int64) {
 						progMu.Lock()
+						if !started {
+							started = true
+							hashWork.start(start)
+							measure(time.Now())
+							active++
+						}
 						checked += n
 						hashed += n
 						meter.Record(n)
 						now := time.Now()
+						if now.Sub(lastSample) >= time.Second {
+							measure(now)
+						}
 						if now.Sub(lastReport) >= 125*time.Millisecond {
 							lastReport = now
 							progressLocked()
@@ -460,6 +545,11 @@ func (b *GameDownloadBackend) verifyWithEngine(ctx context.Context, p *downloadP
 						return
 					}
 					progMu.Lock()
+					if started {
+						hashWork.finish(time.Now(), obj.Size)
+						measure(time.Now())
+						active--
+					}
 					if hit {
 						checked += obj.Size
 					}
@@ -470,17 +560,8 @@ func (b *GameDownloadBackend) verifyWithEngine(ctx context.Context, p *downloadP
 				}
 			}()
 		}
-	dispatchJobs:
-		for i := range toVerify {
-			select {
-			case <-wctx.Done():
-				break dispatchJobs
-			case jobs <- i:
-			}
-		}
-		close(jobs)
 		wg.Wait()
-		hashDuration = time.Since(hashStart)
+		hashDuration = hashWork.duration
 		for _, err := range errs {
 			if err != nil {
 				return event, err
@@ -489,8 +570,11 @@ func (b *GameDownloadBackend) verifyWithEngine(ctx context.Context, p *downloadP
 		if err := ctx.Err(); err != nil {
 			return event, err
 		}
+		if b.StateRoot != "" && key != "" {
+			learning.checkpoint(ctx, b.StateRoot, key)
+		}
 	}
-	if hashDuration >= 20*time.Second {
+	if hashDuration >= 2*time.Second {
 		_ = b.recordDownloadPerf(ctx, p.root, PerfSample{HashReadBytes: hashed, HashDuration: hashDuration})
 	}
 	if p.kind == state.DownloadInstall {
@@ -533,19 +617,32 @@ func (b *GameDownloadBackend) cancelPlan(ctx context.Context, root string) error
 	return nil
 }
 
-func verifyBlobWorkers(n int) int {
-	if n <= 1 {
+// 首次校验从两个槽位开始。只有同卷历史表明并发读写能稳定获益时才扩大。
+func verifyBlobWorkers(n, cpus int, s patchPressure, history patchHistory, now time.Time) int {
+	budget := patchMemoryBudget(s)
+	if n <= 1 || cpus < 2 || s.battery || s.total == 0 || !history.permits(2, false, now, budget, cpus) || history.avoid(1, 2, false, now) {
 		return 1
 	}
-	w := runtime.NumCPU() / 2
-	if w < 2 {
-		w = 2
+	workers := 2
+	for workers < min(4, n, cpus/2) {
+		if !history.permits(workers+1, false, now, budget, cpus) {
+			break
+		}
+		base, next := history.estimate(workers, false, now), history.estimate(workers+1, false, now)
+		if base <= 0 {
+			break
+		}
+		if next == 0 {
+			// 高档探测需要更多独立样本，避免刚学习到第三档就连续扩容。
+			if workers == 2 || len(history) >= 12 {
+				return workers + 1
+			}
+			break
+		}
+		if next*100 < base*112 {
+			break
+		}
+		workers++
 	}
-	if w > 4 {
-		w = 4
-	}
-	if n < w {
-		return n
-	}
-	return w
+	return workers
 }

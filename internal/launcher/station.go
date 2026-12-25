@@ -37,6 +37,7 @@ type StationServices struct {
 	CloudLog                       ReportJournal
 	SaveStation                    func(state.StationPreferences) error
 	PreloadPolicy                  func(int64, bool)
+	PrebuildPolicy                 func(bool)
 	ShowWindow                     func()
 	WindowVisible                  func() bool
 }
@@ -109,6 +110,9 @@ func (s *Shell) syncStation() {
 }
 
 func (s *Shell) stationPolicy() {
+	if s.PrebuildPolicy != nil {
+		s.PrebuildPolicy(s.Model.Station.Prebuild)
+	}
 	if s.PreloadPolicy != nil {
 		s.PreloadPolicy(s.Model.Station.GameLimitKiB, s.Model.Station.PausePreload)
 	}

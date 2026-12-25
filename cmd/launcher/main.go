@@ -213,7 +213,7 @@ func main() {
 		radio, radioErr := launchsettings.LoadRadio(radioPath)
 		hadRadio := radio.Theme != ""
 		s.Model.Station.SaveFailed = radioErr != nil
-		s.Model.Station.StationPreferences = state.StationPreferences{Privacy: radio.Privacy, HideNews: radio.HideNews, HideTime: radio.HideTime, HideEnergy: radio.HideEnergy, HideOnLaunch: radio.HideOnLaunch, RestoreOnExit: radio.RestoreOnExit, PausePreload: radio.PausePreload, Telemetry: radio.Telemetry, WelcomeVersion: radio.WelcomeVersion, GameLimitKiB: radio.GameLimitKiB, Brightness: radio.Brightness}
+		s.Model.Station.StationPreferences = state.StationPreferences{Privacy: radio.Privacy, HideNews: radio.HideNews, HideTime: radio.HideTime, HideEnergy: radio.HideEnergy, HideOnLaunch: radio.HideOnLaunch, RestoreOnExit: radio.RestoreOnExit, Prebuild: radio.Prebuild, PausePreload: radio.PausePreload, Telemetry: radio.Telemetry, WelcomeVersion: radio.WelcomeVersion, GameLimitKiB: radio.GameLimitKiB, Brightness: radio.Brightness}
 		p := &s.Model.Station
 		if radioErr == nil && radio.Theme == "" {
 			radio.Theme = "radio"
@@ -279,6 +279,7 @@ func main() {
 			radio.HideOnLaunch = p.HideOnLaunch
 			radio.RestoreOnExit = p.RestoreOnExit
 			radio.PausePreload = p.PausePreload
+			radio.Prebuild = p.Prebuild
 			radio.Telemetry = p.Telemetry
 			radio.WelcomeVersion = p.WelcomeVersion
 			radio.GameLimitKiB = p.GameLimitKiB
@@ -298,6 +299,8 @@ func main() {
 			s.SaveStation = nil
 		}
 		s.PreloadPolicy = downloads.SetGamePreloadPolicy
+		s.PrebuildPolicy = downloads.SetPrebuild
+		downloads.SetPrebuild(s.Model.Station.Prebuild)
 		s.PrepareWelcome(priorSettingsErr == nil || hadRadio)
 
 		s.LocalDataDir = dataRoot

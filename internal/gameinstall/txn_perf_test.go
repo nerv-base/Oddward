@@ -477,7 +477,8 @@ func TestTxnCommitTrustedBlobsSkipsCandidateRehashAndCatchesTamper(t *testing.T)
 		for i := 0; i < 3; i++ {
 			in.Files[i].MD5 = in.Candidate.Targets[i].MD5
 			in.Files[i].Size = in.Candidate.Targets[i].Size
-			st, err := txnStatStamp(workRoot, in.Files[i].Source)
+			var changed int64
+			st, err := txnStatSource(workRoot, in.Files[i].Source, nil, &changed)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -489,6 +490,7 @@ func TestTxnCommitTrustedBlobsSkipsCandidateRehashAndCatchesTamper(t *testing.T)
 				IndexHigh:    st.IndexHigh,
 				IndexLow:     st.IndexLow,
 				MtimeUnix:    st.MtimeUnix,
+				ChangeTime:   changed,
 			})
 		}
 		var hashedFiles atomic.Int64
@@ -510,13 +512,14 @@ func TestTxnCommitTrustedBlobsSkipsCandidateRehashAndCatchesTamper(t *testing.T)
 		}
 	})
 
-	t.Run("tampered-blob-misses-stamp-and-fails-before-start", func(t *testing.T) {
+	t.Run("same-size-restored-mtime-rechecks-before-start", func(t *testing.T) {
 		s, in, _ := txnFixture(t)
 		workRoot, err := os.OpenRoot(in.WorkRoot)
 		if err != nil {
 			t.Fatal(err)
 		}
-		st, err := txnStatStamp(workRoot, in.Files[0].Source)
+		var changed int64
+		st, err := txnStatSource(workRoot, in.Files[0].Source, nil, &changed)
 		workRoot.Close()
 		if err != nil {
 			t.Fatal(err)
@@ -529,6 +532,51 @@ func TestTxnCommitTrustedBlobsSkipsCandidateRehashAndCatchesTamper(t *testing.T)
 			IndexHigh:    st.IndexHigh,
 			IndexLow:     st.IndexLow,
 			MtimeUnix:    st.MtimeUnix,
+			ChangeTime:   changed,
+		}}
+		// 模拟从引擎移交给事务后原路径同长度改写并恢复最后写入时间。
+		name := filepath.Join(in.WorkRoot, in.Files[0].Source)
+		data, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data[len(data)/2] ^= 1
+		if err := os.WriteFile(name, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		mtime := time.Unix(0, st.MtimeUnix)
+		if err := os.Chtimes(name, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+		started := false
+		in.OnCommitStart = func() error { started = true; return nil }
+		if _, err := s.Commit(ctx, in); err == nil || started {
+			t.Fatalf("tampered trusted blob escaped commit preflight: err=%v started=%t", err, started)
+		}
+		txnAssertOld(t, in.Root)
+	})
+
+	t.Run("tampered-blob-misses-stamp-and-fails-before-start", func(t *testing.T) {
+		s, in, _ := txnFixture(t)
+		workRoot, err := os.OpenRoot(in.WorkRoot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var changed int64
+		st, err := txnStatSource(workRoot, in.Files[0].Source, nil, &changed)
+		workRoot.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		in.TrustedBlobs = []VerifiedBlobStamp{{
+			Source:       in.Files[0].Source,
+			MD5:          in.Files[0].MD5,
+			Size:         st.Size,
+			VolumeSerial: st.VolumeSerial,
+			IndexHigh:    st.IndexHigh,
+			IndexLow:     st.IndexLow,
+			MtimeUnix:    st.MtimeUnix,
+			ChangeTime:   changed,
 		}}
 		// Replace blob 0 with corrupt content of different size -> stamp misses -> full MD5 rejects.
 		txnPut(t, in.WorkRoot, in.Files[0].Source, "tampered-payload")

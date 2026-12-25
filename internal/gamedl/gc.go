@@ -89,21 +89,7 @@ func Collect(ctx context.Context, o GCOptions) (GCResult, error) {
 		if task.State == StateRunning || task.State == StateVerifying {
 			result.ScanOnly = true
 		}
-		for _, tr := range task.Transfers {
-			marked[tr.Object] = true
-			marked[tr.Source.Object] = true
-		}
-		for _, target := range task.Targets {
-			marked[target.Object] = true
-		}
-		for _, rebuild := range task.Rebuilds {
-			marked[rebuild.Target] = true
-			for _, step := range rebuild.Steps {
-				marked[step.Blob] = true
-				marked[step.Old] = true
-				marked[step.New] = true
-			}
-		}
+		markTaskObjects(marked, task)
 	}
 	var blobs []gcBlob
 	scan := func(path string) error {
@@ -229,4 +215,180 @@ func gcEach(root *os.Root, path string, visit func(os.DirEntry) error) error {
 			return classify("GC read directory", path, err)
 		}
 	}
+}
+
+func markTaskObjects(marked map[gameres.Object]bool, task Task) {
+	for _, tr := range task.Transfers {
+		marked[tr.Object] = true
+		marked[tr.Source.Object] = true
+	}
+	for _, target := range task.Targets {
+		marked[target.Object] = true
+	}
+	for _, rebuild := range task.Rebuilds {
+		marked[rebuild.Target] = true
+		for _, step := range rebuild.Steps {
+			marked[step.Blob] = true
+			marked[step.Old] = true
+			marked[step.New] = true
+		}
+	}
+}
+
+// RetireInputs 只回收调用方已转移引用的特定输入。运行中的下载或恢复任务一律保留。
+func (e *Engine) RetireInputs(ctx context.Context, inputs, outputs []gameres.Object, protected map[gameres.Object]bool) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed || e.closing || !e.lease.writer.TryLock() {
+		return failure(ErrLocked, "retire inputs", "lock", nil)
+	}
+	defer e.lease.writer.Unlock()
+	return e.retireInputs(ctx, inputs, outputs, protected, nil)
+}
+
+// RetireInputs 只供本轮预下载使用。任务仍保留原始描述，已持久化的链可释放独占补丁。
+func (c *RunCache) RetireInputs(ctx context.Context, inputs, outputs []gameres.Object, protected map[gameres.Object]bool) error {
+	e := c.engine
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.active != c || e.closing {
+		return failure(ErrLocked, "inactive prebuild", c.id, nil)
+	}
+	return e.retireInputs(ctx, inputs, outputs, protected, c)
+}
+
+func (e *Engine) retireInputs(ctx context.Context, inputs, outputs []gameres.Object, protected map[gameres.Object]bool, scope *RunCache) error {
+	if len(outputs) == 0 {
+		return failure(ErrRecoveryRequired, "missing outputs", "", nil)
+	}
+	marked := make(map[gameres.Object]bool)
+	tasks, err := e.store.List(ctx)
+	if err != nil {
+		return err
+	}
+	for _, task := range tasks {
+		if scope != nil && task.ID == scope.id && task.Kind == TaskPreloadFiles {
+			released := map[gameres.Object]bool{}
+			for _, r := range task.Rebuilds {
+				if r.State == RebuildVerified && scope.published[r.Target] {
+					for _, s := range r.Steps {
+						released[s.Blob] = true
+					}
+				} else {
+					for _, s := range r.Steps {
+						marked[s.Blob] = true
+						marked[s.Old] = true
+					}
+				}
+			}
+			for _, tr := range task.Transfers {
+				if tr.State != TransferVerified || tr.Source.Kind != gameres.SourcePatchBlob || !released[tr.Object] {
+					marked[tr.Object] = true
+				}
+			}
+			for _, t := range task.Targets {
+				marked[t.Object] = true
+			}
+			for _, id := range inputs {
+				if !released[id] {
+					marked[id] = true
+				}
+			}
+			continue
+		}
+		if task.State == StateRunning || task.State == StateVerifying {
+			return failure(ErrLocked, "active task", task.ID, nil)
+		}
+		markTaskObjects(marked, task)
+	}
+	for _, out := range outputs {
+		if _, _, err := e.verifyBlobFastUnlocked(ctx, out, nil); err != nil {
+			return err
+		}
+		marked[out] = true
+	}
+	defer e.flushStampsLocked()
+	for _, obj := range inputs {
+		if marked[obj] || protected[obj] {
+			continue
+		}
+		if !validObject(obj) {
+			return failure(ErrPathUnsafe, "invalid input", "", nil)
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		f, err := openSafe(e.root, blobPath(obj), os.O_RDONLY)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		_, err = handleInfoForBlob(f, obj)
+		f.Close()
+		if err != nil {
+			return err
+		}
+		if err := removeSafe(e.root, blobPath(obj)); err != nil {
+			return err
+		}
+		e.deleteStamp(obj)
+	}
+	return nil
+}
+
+// 只在安装写租约内清理崩溃遗留的私有链。拒绝跟随链接，不递归删除未知内容。
+func (e *Engine) discardInterruptedChains(ctx context.Context) error {
+	private := func(name string) bool {
+		id, ok := strings.CutPrefix(name, ".gamepatch-")
+		if !ok {
+			return false
+		}
+		id, ok = strings.CutSuffix(id, ".partial")
+		return ok && validMD5(id)
+	}
+	return gcEach(e.root, "cache/tmp", func(entry os.DirEntry) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !entry.IsDir() || !private(entry.Name()) {
+			return nil
+		}
+		dir := "cache/tmp/" + entry.Name()
+		var files []string
+		unknown := false
+		err := gcEach(e.root, dir, func(file os.DirEntry) error {
+			name := file.Name()
+			if file.IsDir() || !private(name) && name != "step-000.new" && name != "step-001.new" && name != "step-002.new" && name != "step-003.new" {
+				unknown = true
+				return nil
+			}
+			path := dir + "/" + name
+			info, err := file.Info()
+			if err != nil {
+				return err
+			}
+			f, err := openSafe(e.root, path, os.O_RDONLY)
+			if err != nil {
+				return err
+			}
+			_, err = handleInfoForBlob(f, gameres.Object{Size: info.Size()})
+			f.Close()
+			if err != nil {
+				return err
+			}
+			files = append(files, path)
+			return ctx.Err()
+		})
+		if err != nil || unknown {
+			return err
+		}
+		for _, path := range files {
+			if err = removeSafe(e.root, path); err != nil {
+				return err
+			}
+		}
+		return removeSafe(e.root, dir)
+	})
 }

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"unsafe"
 
 	"github.com/nerv-base/Oddward/internal/gameres"
 	"golang.org/x/sys/windows"
@@ -400,6 +401,12 @@ func txnStatStamp(r *os.Root, name string) (txnStamp, error) {
 }
 
 func txnStatStampLedger(r *os.Root, name string, ledger *txnLedger) (txnStamp, error) {
+	return txnStatSource(r, name, ledger, nil)
+}
+
+// 引擎移交缓存时在同一文件句柄上复核变更时间。事务内的受控重命名会
+// 改变该时间，因此不将它用作跨重命名的事务内账本键。
+func txnStatSource(r *os.Root, name string, ledger *txnLedger, changeTime *int64) (txnStamp, error) {
 	if err := txnSafeLedger(r, name, false, ledger); err != nil {
 		return txnStamp{}, err
 	}
@@ -408,6 +415,17 @@ func txnStatStampLedger(r *os.Root, name string, ledger *txnLedger) (txnStamp, e
 		return txnStamp{}, err
 	}
 	defer f.Close()
+	if changeTime != nil {
+		var basic struct {
+			created, accessed, written, changed int64
+			attrs, padding                      uint32
+		}
+		if err := windows.GetFileInformationByHandleEx(windows.Handle(f.Fd()), windows.FileBasicInfo,
+			(*byte)(unsafe.Pointer(&basic)), uint32(unsafe.Sizeof(basic))); err != nil {
+			return txnStamp{}, err
+		}
+		*changeTime = basic.changed
+	}
 	return txnHandleStamp(f)
 }
 

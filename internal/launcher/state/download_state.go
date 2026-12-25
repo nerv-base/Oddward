@@ -127,6 +127,8 @@ type DownloadState struct {
 	Route                                            RouteKind
 	Version, Current, Note, Error                    string
 	FilesDone, FilesTotal                            uint16
+	RebuiltBytes, RebuildTotal                       int64
+	RebuiltFiles, RebuildFiles                       uint16
 	Downloaded, Total, PatchBytes, Reused, Rate, ETA int64
 	FallbackNote                                     bool
 	Request                                          uint64
@@ -306,6 +308,8 @@ func DownloadNoteText(key string) string {
 		return "请等待登录流程结束，再应用更新"
 	case "disk-full":
 		return "磁盘已满，任务已暂停，请释放空间后继续"
+	case "memory-low":
+		return "可用内存不足，任务已暂停，请关闭其他程序后继续"
 	case "disk-short":
 		return "可用空间不足，请释放空间后重新规划"
 	case "locked":
@@ -482,6 +486,7 @@ func reduceDownload(m Model, e Event) (Model, []Effect, bool) {
 		d.CrossVolume, d.CacheBudget = false, false
 		d.Downloaded, d.Total, d.PatchBytes, d.Reused, d.Rate, d.ETA = 0, 0, 0, 0, 0, 0
 		d.FilesDone, d.FilesTotal = 0, 0
+		d.RebuiltFiles, d.RebuildFiles, d.RebuiltBytes, d.RebuildTotal = 0, 0, 0, 0
 		d.stageReported = false
 		d.AwaitingConfirmation, d.SpaceShort = false, false
 		d.Needed, d.Free, d.Suggested = 0, 0, 0
@@ -511,6 +516,7 @@ func reduceDownload(m Model, e Event) (Model, []Effect, bool) {
 		d.Phase, d.Stage = DownloadVerifying, StageVerify
 		d.Downloaded, d.Total, d.Rate, d.ETA = 0, 0, 0, 0
 		d.FilesDone, d.FilesTotal = 0, 0
+		d.RebuiltFiles, d.RebuildFiles, d.RebuiltBytes, d.RebuildTotal = 0, 0, 0, 0
 		d.stageReported = false
 		return effect(EffectInstallVerify)
 	}
@@ -541,13 +547,14 @@ func reduceDownload(m Model, e Event) (Model, []Effect, bool) {
 		d.preloadReconcileAfterStage = false
 		d.Downloaded, d.Total, d.PatchBytes, d.Reused, d.Rate, d.ETA = 0, 0, 0, 0, 0, 0
 		d.FilesDone, d.FilesTotal = 0, 0
+		d.RebuiltFiles, d.RebuildFiles, d.RebuiltBytes, d.RebuildTotal = 0, 0, 0, 0
 		d.stageReported = false
 		d.Route = RouteUnknown
 		d.FallbackNote = false
 		d.CrossVolume, d.CacheBudget = false, false
 		d.AwaitingConfirmation, d.SpaceShort = false, false
 		d.Error, d.Note = "", ""
-		return m, []Effect{{Kind: EffectPreloadCheck, Token: d.Request, Path: m.Managed.Root, Enabled: true}}, true
+		return m, []Effect{{Kind: EffectPreloadCheck, Token: d.Request, Path: m.Managed.Root, Enabled: true, PreloadCheckOnly: d.preloadReconcileLoops >= 2}}, true
 	}
 	beginCommit := func() (Model, []Effect, bool) {
 		if reason := DownloadWriteBlocked(m); reason != "" {
@@ -560,6 +567,7 @@ func reduceDownload(m Model, e Event) (Model, []Effect, bool) {
 		d.Phase, d.Stage = DownloadCommitting, StageCommit
 		d.Downloaded, d.Total, d.Rate, d.ETA = 0, 0, 0, 0
 		d.FilesDone, d.FilesTotal = 0, 0
+		d.RebuiltFiles, d.RebuildFiles, d.RebuiltBytes, d.RebuildTotal = 0, 0, 0, 0
 		d.stageReported = false
 		return effect(EffectDownloadCommit)
 	}
@@ -667,7 +675,7 @@ func reduceDownload(m Model, e Event) (Model, []Effect, bool) {
 				d.Phase, d.Stage = DownloadIdle, StageIdle
 				d.Note = ""
 				d.Error = ""
-			case "waiting-release", "disk-short", "game-running", "official-running", "locked":
+			case "waiting-release", "disk-short", "game-running", "official-running", "locked", "stale":
 				d.operation = downloadOperationNone
 				d.Preload = PreloadStateWaitingRelease
 				clearPreloadFlow()
@@ -719,6 +727,14 @@ func reduceDownload(m Model, e Event) (Model, []Effect, bool) {
 			break
 		}
 		fromReconcile := d.operation == downloadOperationReconcile
+		// 两次自动补下载后仍需核对清单，但第三份计划必须等用户重新检查。
+		if fromReconcile && d.preloadReconcileLoops >= 2 {
+			clearPreloadFlow()
+			d.operation = downloadOperationNone
+			d.Phase, d.Stage = DownloadStale, StageIdle
+			d.Preload, d.Note = PreloadStateWaitingRelease, "stale"
+			break
+		}
 		d.Version, d.Total, d.Reused, d.FilesTotal = e.Message, e.Total, e.Reused, e.FilesTotal
 		d.Phase, d.Stage = DownloadPreparing, StagePlanning
 		d.Downloaded, d.FilesDone = 0, 0
@@ -762,6 +778,7 @@ func reduceDownload(m Model, e Event) (Model, []Effect, bool) {
 		d.operation = downloadOperationRun
 		d.Stage = StageNetwork
 		d.FilesDone, d.FilesTotal = 0, 0
+		d.RebuiltFiles, d.RebuildFiles, d.RebuiltBytes, d.RebuildTotal = 0, 0, 0, 0
 		d.stageReported = false
 		k := EffectDownloadRun
 		if d.Kind == DownloadPreload {
@@ -780,9 +797,22 @@ func reduceDownload(m Model, e Event) (Model, []Effect, bool) {
 		d.Phase, d.Stage = DownloadRunning, StageNetwork
 		d.operation = downloadOperationNone
 		d.FilesDone, d.FilesTotal = 0, 0
+		d.RebuiltFiles, d.RebuildFiles, d.RebuiltBytes, d.RebuildTotal = 0, 0, 0, 0
 		d.stageReported = false
 	case DownloadProgress, PreloadProgress, InstallVerifyProgress, ApplyProgress:
 		if !current || d.pausePending || d.cancelPending {
+			break
+		}
+		if e.Kind == ApplyProgress && d.Phase == DownloadRunning && (d.Stage == StageNetwork || d.Kind == DownloadPreload && d.Stage == StageApply) {
+			if e.Stage == StageApply && e.Downloaded >= d.RebuiltBytes && e.Downloaded <= e.Total && rebuildTotalValid(e, d.RebuildTotal, d.RebuiltFiles, d.RebuildFiles) && e.FilesDone >= d.RebuiltFiles && e.FilesDone <= e.FilesTotal && e.FilesTotal >= d.RebuildFiles && e.Rate >= 0 {
+				d.RebuiltFiles, d.RebuildFiles = e.FilesDone, e.FilesTotal
+				d.RebuiltBytes, d.RebuildTotal = e.Downloaded, e.Total
+				if d.Stage == StageApply {
+					d.Downloaded, d.Total = e.Downloaded, e.Total
+					d.FilesDone, d.FilesTotal = e.FilesDone, e.FilesTotal
+					d.Rate, d.ETA, d.SampledAt = e.Rate, max(0, int64(e.ETASecs)), e.Now
+				}
+			}
 			break
 		}
 		if e.Kind == InstallVerifyProgress && d.operation != downloadOperationVerify || e.Kind == ApplyProgress && d.Phase != DownloadRebuilding {
@@ -803,13 +833,17 @@ func reduceDownload(m Model, e Event) (Model, []Effect, bool) {
 		d.Rate, d.ETA = 0, 0
 		return effect(EffectDownloadPause)
 	case DownloadPaused:
-		backendDiskFull := e.Enabled && e.Body == "disk-full" && d.Stage == StageNetwork && (d.Phase == DownloadRunning || d.Phase == DownloadPreparing && d.operation == downloadOperationRun)
-		if !current || d.cancelPending || !d.pausePending && !backendDiskFull {
+		// 恢复请求在收到启动事件前仍保留暂停时的阶段，空间预检可能先返回暂停。
+		resumePause := d.Phase == DownloadSuspended && d.operation == downloadOperationRun && (d.Stage == StageNetwork || d.Stage == StageApply)
+		networkPause := d.Stage == StageNetwork && (d.Phase == DownloadRunning || d.Phase == DownloadPreparing && d.operation == downloadOperationRun)
+		rebuildPause := d.Stage == StageApply && e.Stage == StageApply && (d.Kind == DownloadUpdate && d.Phase == DownloadRebuilding || d.Kind == DownloadPreload && d.Phase == DownloadRunning)
+		resourcePause := e.Enabled && (e.Body == "disk-full" || e.Body == "memory-low") && (resumePause || networkPause || rebuildPause)
+		if !current || d.cancelPending || !d.pausePending && !resourcePause {
 			break
 		}
-		if backendDiskFull && !d.pausePending {
+		if resourcePause && !d.pausePending {
 			d.Request++
-			d.Note, d.Error = "disk-full", ""
+			d.Note, d.Error = e.Body, ""
 		}
 		d.Rate, d.ETA = 0, 0
 		d.pausePending = false
@@ -883,6 +917,18 @@ func reduceDownload(m Model, e Event) (Model, []Effect, bool) {
 		// fallback notices must be visible until DownloadCommitStart.
 		preloadRebuild := d.Kind == DownloadPreload && d.Phase == DownloadCommitting && d.Stage != StageCommit
 		if !current || d.pausePending || d.cancelPending || d.Phase != DownloadRunning && d.Phase != DownloadVerifying && !preloadRebuild {
+			break
+		}
+		// 预下载尾段仍可手动暂停，完成后由 PreloadStaged 进入等待或再次核对。
+		if d.Kind == DownloadPreload && d.Phase == DownloadRunning {
+			if d.Stage != StageNetwork {
+				break
+			}
+			d.Stage = StageApply
+			d.Downloaded, d.Total = d.RebuiltBytes, d.RebuildTotal
+			d.FilesDone, d.FilesTotal = d.RebuiltFiles, e.FilesTotal
+			d.Rate, d.ETA = 0, 0
+			d.stageReported = false
 			break
 		}
 		d.Phase, d.Stage = DownloadRebuilding, StageApply
@@ -1152,11 +1198,8 @@ func reduceDownload(m Model, e Event) (Model, []Effect, bool) {
 		d.Rate, d.ETA = 0, 0
 		if d.preloadReconcileAfterStage {
 			d.preloadReconcileAfterStage = false
-			if d.preloadReconcileLoops < 2 {
-				d.preloadReconcileLoops++
-				return startPreloadReconcile(d.preloadAutoApply, d.preloadFallbackUpdate)
-			}
-			clearPreloadFlow()
+			d.preloadReconcileLoops++
+			return startPreloadReconcile(d.preloadAutoApply, d.preloadFallbackUpdate)
 		}
 	case PreloadReconcileRequest:
 		if downloadUnfinished(*d) || d.Preload != PreloadStateWaitingRelease && d.Preload != PreloadStateStaged && d.Preload != PreloadStateStale && d.Preload != PreloadStatePaused || m.Managed.Root == "" {
@@ -1301,6 +1344,11 @@ func downloadStageHasThroughput(stage DownloadStage) bool {
 	return stage == StageNetwork || stage == StageVerify || stage == StageApply || stage == StageCommit || stage == StageComponents
 }
 
+// 恢复已验成果会跳过整条链的写入量。只在同一批次完成文件增加时接受总量下调。
+func rebuildTotalValid(e Event, total int64, done, files uint16) bool {
+	return e.Total >= total || e.Stage == StageApply && e.FilesTotal == files && e.FilesDone > done
+}
+
 func downloadAcceptProgress(d *DownloadState, e Event) bool {
 	if e.Stage < StageNetwork || e.Stage > StageComponents || e.Downloaded < 0 || e.Total < 0 || e.Downloaded > e.Total || e.Rate < 0 || e.Reused < 0 || e.FilesDone > e.FilesTotal {
 		return false
@@ -1328,7 +1376,7 @@ func downloadAcceptProgress(d *DownloadState, e Event) bool {
 	if e.Stage < d.Stage {
 		return false
 	}
-	if e.Stage == d.Stage && d.stageReported && (e.Downloaded < d.Downloaded || e.Total < d.Total || e.FilesDone < d.FilesDone || e.FilesTotal < d.FilesTotal) {
+	if e.Stage == d.Stage && d.stageReported && (e.Downloaded < d.Downloaded || !rebuildTotalValid(e, d.Total, d.FilesDone, d.FilesTotal) || e.FilesDone < d.FilesDone || e.FilesTotal < d.FilesTotal) {
 		return false
 	}
 	d.Stage = e.Stage

@@ -514,6 +514,7 @@ func TestTargetedUpdatesRejectInvalidProgressAndTransitions(t *testing.T) {
 	}
 	defer store.Close()
 	obj := identity([]byte("12345678"))
+	obj.Size = 16 << 30
 	task := gamedl.Task{
 		ID: "targeted", InstallKey: "0123456789ABCDEF", Purpose: "preload", Branch: "main", TargetVersion: "1.0.0",
 		ListHash: fixtureListHash, Kind: gamedl.TaskPreloadFiles, State: gamedl.StateRunning,

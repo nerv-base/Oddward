@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nerv-base/Oddward/internal/database/dbtest"
 	"github.com/nerv-base/Oddward/internal/game"
 	"github.com/nerv-base/Oddward/internal/gamedl"
 	"github.com/nerv-base/Oddward/internal/gameinstall"
@@ -511,7 +512,7 @@ func TestHistoricalUpdateReuseCopiesIndependentCacheAndEngineResumes(t *testing.
 		t.Fatal(err)
 	}
 	defer lease.Close()
-	engine, err := gamedl.New(gamedl.Options{WorkRoot: work, StateRoot: t.TempDir(), Lease: lease, Client: &http.Client{}, Resolve: func(context.Context, gameres.Source) ([]string, error) {
+	engine, err := gamedl.New(gamedl.Options{DB: dbtest.Open(t), WorkRoot: work, StateRoot: t.TempDir(), Lease: lease, Client: &http.Client{}, Resolve: func(context.Context, gameres.Source) ([]string, error) {
 		return nil, errors.New("network resolver must not be used by cache seeding")
 	}})
 	if err != nil {

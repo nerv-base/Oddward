@@ -4,6 +4,7 @@ package launcher
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -119,32 +120,32 @@ func TestWishFirstScreenRowsFollowsWindowSize(t *testing.T) {
 // paint requesting every record of the archive before any row has bounds.
 func TestWishPaintLeavesBelowFoldRowsUnrequested(t *testing.T) {
 	archive := prefetchArchive(40)
-	src := &pipelineSource{release: make(chan struct{})}
-	s := NewShell(state.Model{Page: state.WishAnalysis})
-	defer s.Dispose()
-	s.WishImages = src
-	s.RequestFrame = func() {}
-	s.wish.started = true // drive the archive by hand, not through the backend
-	s.wish.out <- wishArchiveResult{effect: state.Effect{Kind: state.WishLoad, Token: s.Model.Wish.Token}, archive: archive}
-	tt := ui.NewTester(s.View, 1280, 720)
-	for i := 0; i < 3; i++ {
-		tt.Frame()
-	}
-	close(src.release)
-	tt.Frame()
-
-	queued := map[string]bool{}
-	for _, id := range src.calls() {
-		queued[id] = true
-	}
-	for _, id := range s.wishIcons.wanted {
-		queued[id] = true
-	}
-	if !queued[prefetchID(gacha.Limited, 0)] {
-		t.Fatal("the first record never requested its icon")
-	}
-	if queued[prefetchID(gacha.Limited, 39)] {
-		t.Fatal("a record far below the fold requested its icon on the first paint")
+	for _, theme := range []string{"station", "classic"} {
+		t.Run(theme, func(t *testing.T) {
+			h := newPipeHarness(t, &pipelineSource{release: make(chan struct{})})
+			s := h.s
+			s.Model.Station.Classic = theme == "classic"
+			s.wish.started = true // 手动交付档案，跳过后端加载。
+			s.wish.out <- wishArchiveResult{effect: state.Effect{Kind: state.WishLoad, Token: s.Model.Wish.Token}, archive: archive}
+			tt := ui.NewTester(s.View, 1280, 720)
+			for range 3 {
+				tt.Frame()
+			}
+			// 首屏请求可能已经出队，但后台还没调用图标源。等首屏任务全部交付后再检查。
+			close(h.src.release)
+			for s.wishIcons.active {
+				h.waitResult(t)
+				tt.Frame()
+			}
+			calls := h.src.calls()
+			if !slices.Contains(calls, prefetchID(gacha.Limited, 0)) {
+				t.Fatalf("首条记录未请求图标，实际请求 %v", calls)
+			}
+			last := prefetchID(gacha.Limited, 39)
+			if slices.Contains(calls, last) || slices.Contains(s.wishIcons.wanted, last) {
+				t.Fatal("首屏请求了远在屏幕外的图标")
+			}
+		})
 	}
 }
 

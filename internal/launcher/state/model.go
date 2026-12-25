@@ -265,6 +265,8 @@ type Effect struct {
 	// CheckInKind and Enabled address one daily task or one switch.
 	CheckInKind CheckInKind
 	Enabled     bool
+	// 最后一次正式核对只判断能否应用，保留已完成的预下载记录。
+	PreloadCheckOnly bool
 	// CloseToTray, AccentFollow and CheckUpdates carry the persisted launcher
 	// UI choices for PersistUIPreferences.
 	CloseToTray, AccentFollow, CheckUpdates bool

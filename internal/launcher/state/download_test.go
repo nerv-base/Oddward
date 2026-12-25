@@ -883,3 +883,132 @@ func TestDownloadRestoreKeepsStagedPreloadBesideResumedHotfix(t *testing.T) {
 		t.Fatalf("update did not reconcile the staged preload: %+v %+v", m.Download, fx)
 	}
 }
+
+func TestParallelRebuildKeepsNetworkProgress(t *testing.T) {
+	m := runningDownload(t)
+	m, _ = Reduce(m, Event{Kind: DownloadProgress, Token: m.Download.Request, Stage: StageNetwork, Downloaded: 10, Total: 20, Rate: 5})
+	e := Event{Kind: ApplyProgress, Token: m.Download.Request, Stage: StageApply, Downloaded: 40, Total: 80, FilesDone: 1, FilesTotal: 2}
+	m, _ = Reduce(m, e)
+	p := PresentDownload(m)
+	if p.Downloaded != 10 || p.Rate != 5 || p.FilesDone != 1 || !p.CanPause {
+		t.Fatalf("并行进度丢失 %+v", p)
+	}
+	e.Token--
+	e.FilesDone++
+	if n, _ := Reduce(m, e); n != m {
+		t.Fatal("接受了旧任务")
+	}
+	m.Download.Phase, m.Download.Stage = DownloadCommitting, StageCommit
+	if p := PresentDownload(m); p.CanCancel || p.CanPause {
+		t.Fatal("提交中允许中断")
+	}
+}
+
+func TestRebuildProgressAfterCachedOutput(t *testing.T) {
+	for _, parallel := range []bool{true, false} {
+		m := runningDownload(t)
+		if !parallel {
+			m, _ = Reduce(m, Event{Kind: ApplyStarted, Token: m.Download.Request, FilesTotal: 3})
+		}
+		e := Event{Kind: ApplyProgress, Token: m.Download.Request, Stage: StageApply, Downloaded: 10, Total: 90, FilesTotal: 3}
+		m, _ = Reduce(m, e)
+		before := e
+		// 命中完整产物后，跳过对应链的写入，后续进度仍须可见。
+		e.FilesDone, e.Total = 1, 60
+		m, _ = Reduce(m, e)
+		e.Downloaded = 20
+		m, _ = Reduce(m, e)
+		d := m.Download
+		if parallel && (d.RebuiltBytes != 20 || d.RebuildTotal != 60) || !parallel && (d.Downloaded != 20 || d.Total != 60) {
+			t.Fatalf("缓存命中后的进度停滞，网络并行=%t", parallel)
+		}
+		if n, _ := Reduce(m, before); n != m {
+			t.Fatal("接受了更早的进度")
+		}
+	}
+}
+
+func TestPrebuildSettingPersistsByUserChoice(t *testing.T) {
+	m := Model{Page: LauncherSettings}
+	if m.Station.Prebuild {
+		t.Fatal("默认启用")
+	}
+	for _, want := range []bool{true, false} {
+		next, fx := Reduce(m, Event{Kind: StationPrebuild})
+		if next.Station.Prebuild != want || len(fx) != 1 || fx[0].Kind != PersistStation {
+			t.Fatalf("偏好未保存 %v", fx)
+		}
+		m = next
+	}
+}
+
+func TestPreloadReplanStopsBeforeThirdTransfer(t *testing.T) {
+	m := downloadModel()
+	m.Download.Kind = DownloadPreload
+	m.Download.Preload = PreloadStateWaitingRelease
+	m.Download.PreloadVersion = "v2"
+	m, fx := Reduce(m, Event{Kind: PreloadReconcileRequest})
+	for round, version := range []string{"v3", "v4", "v5"} {
+		requireDownloadEffect(t, m, fx, EffectPreloadCheck)
+		if fx[0].PreloadCheckOnly != (round == 2) {
+			t.Fatalf("第 %d 轮核对权限错误", round+1)
+		}
+		m, fx = Reduce(m, Event{Kind: DownloadPlanned, Token: m.Download.Request, Message: version, Total: 12, Reused: 888, FilesTotal: 1, Needed: 24, Free: 100})
+		if round == 2 {
+			if len(fx) != 0 || m.Download.Note != "stale" || !PresentDownload(m).CanReconcile {
+				t.Fatalf("第二次补下载后仍自动开始第三次，效果 %v，提示 %q", fx, m.Download.Note)
+			}
+			break
+		}
+		requireDownloadEffect(t, m, fx, EffectPreloadRun)
+		m, _ = Reduce(m, downloadEvent(m, PreloadStarted))
+		m, fx = Reduce(m, downloadEvent(m, PreloadStaged))
+	}
+	m, fx = Reduce(m, Event{Kind: PreloadReconcileRequest})
+	requireDownloadEffect(t, m, fx, EffectPreloadCheck)
+	m, fx = Reduce(m, Event{Kind: DownloadPlanned, Token: m.Download.Request, Message: "v5", Total: 12, Free: 100})
+	requireDownloadEffect(t, m, fx, EffectPreloadRun)
+}
+
+func TestPreloadTailSwitchesToRebuildThroughput(t *testing.T) {
+	m := runningDownload(t)
+	m.Download.Kind = DownloadPreload
+	m.Download.Preload = PreloadStateDownloading
+	m.Station.Prebuild = true
+	token := m.Download.Request
+	m, _ = Reduce(m, Event{Kind: PreloadProgress, Token: token, Stage: StageNetwork, Downloaded: 100, Total: 100, Rate: 22, Reused: 7})
+	m, _ = Reduce(m, Event{Kind: ApplyStarted, Token: token, FilesTotal: 2})
+	m, _ = Reduce(m, Event{Kind: ApplyProgress, Token: token, Stage: StageApply, Downloaded: 20, Total: 80, Rate: 11, FilesDone: 1, FilesTotal: 2})
+	if p := PresentDownload(m); p.StageText != "正在提前准备游戏文件" || !p.CanPause || p.Rate != 11 || p.Downloaded != 20 || p.Reused != 7 {
+		t.Errorf("网络结束后未切换到可暂停的准备阶段 %+v", p)
+	}
+	if late, _ := Reduce(m, Event{Kind: PreloadProgress, Token: token, Stage: StageNetwork, Downloaded: 100, Total: 100, Rate: 22}); late != m {
+		t.Error("迟到的网速覆盖了重建吞吐")
+	}
+	m, _ = Reduce(m, Event{Kind: ApplyProgress, Token: token, Stage: StageApply, Downloaded: 80, Total: 80, FilesDone: 2, FilesTotal: 2})
+	m, _ = Reduce(m, downloadEvent(m, PreloadStaged))
+	if p := PresentDownload(m); p.StageText != "已准备就绪，等待版本开放" || p.CanApply {
+		t.Fatal(p.StageText)
+	}
+}
+
+func TestPrebuildProjectionFollowsGameAndReadyEvents(t *testing.T) {
+	m := runningDownload(t)
+	m.Download.Kind = DownloadPreload
+	m.Download.Preload = PreloadStateDownloading
+	m.Station.Prebuild = true
+	m, _ = Reduce(m, Event{Kind: ApplyProgress, Token: m.Download.Request, Stage: StageApply, FilesTotal: 2, FilesDone: 1, Downloaded: 20, Total: 40})
+	if p := PresentDownload(m); p.StageText != "正在提前准备游戏文件" {
+		t.Fatal(p.StageText)
+	}
+	m.Download.GameRunning = true
+	if p := PresentDownload(m); p.NextAction != "游戏运行中，文件准备已暂停" {
+		t.Fatal(p.NextAction)
+	}
+	m.Download.GameRunning = false
+	m, _ = Reduce(m, Event{Kind: ApplyProgress, Token: m.Download.Request, Stage: StageApply, FilesTotal: 2, FilesDone: 2, Downloaded: 40, Total: 40})
+	m, _ = Reduce(m, downloadEvent(m, PreloadStaged))
+	if p := PresentDownload(m); p.StageText != "已准备就绪，等待版本开放" || p.CanApply {
+		t.Fatal(p.StageText, p.CanApply)
+	}
+}

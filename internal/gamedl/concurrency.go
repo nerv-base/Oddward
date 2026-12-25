@@ -20,6 +20,14 @@ func (l *concurrencyLimits) wakeLocked() {
 	l.changed = make(chan struct{})
 }
 
+// ConcurrencyLimits 返回当前生效的准入限制，供临时调度结束时恢复。
+func (e *Engine) ConcurrencyLimits() (files, connections int) {
+	l := &e.admission
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.files, l.connections
+}
+
 // SetConcurrencyLimits updates admission limits within the configured ceilings.
 // Existing files and requests drain normally. Waiting admissions wake on changes
 // or cancellation; the setter is safe during Run and from progress callbacks.

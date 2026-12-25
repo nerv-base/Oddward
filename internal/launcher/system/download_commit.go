@@ -75,10 +75,9 @@ func (b *GameDownloadBackend) commitDownload(ctx context.Context, req launcher.D
 		return fail(err)
 	}
 	defer engine.Close()
-	// Preload stages only patch blobs without modifying or rebuilding until
-	// formal apply. Reconstruct patched targets inside the preload cache before
-	// transitioning into applying so setup failures remain safely recheckable.
+	// 未提前准备或产物失效的目标在正式提交前完成重建。
 	if p.kind == state.DownloadPreload && p.hasPatch() {
+		defer b.flushRebuildSample(ctx, p)
 		report(state.Event{Kind: state.ApplyStarted, FilesTotal: uint16(p.patchTargets())})
 		if _, err = b.applyDownloadPatches(ctx, p, engine, report); err != nil {
 			return fail(err)
@@ -114,9 +113,19 @@ func (b *GameDownloadBackend) commitDownload(ctx context.Context, req launcher.D
 			remaining[gameres.Object{MD5: t.MD5, Size: t.Size}]++
 		}
 	}
+	var copies patchControl
 	prefix := "."
 	if p.externalCache != "" {
 		input.SourceRoot = p.engineRoot()
+		input.ExternalCopied = func(n int64, elapsed time.Duration) {
+			w := &copies.windows[0][1]
+			w.elapsed += elapsed
+			w.bytes += n
+			if w.elapsed >= 2*time.Second && w.bytes >= 64<<20 && len(copies.observations) < 48 {
+				copies.recordWindow(w, 1, false, time.Now(), 0)
+				*w = patchWindow{}
+			}
+		}
 	} else {
 		prefix, err = filepath.Rel(input.WorkRoot, p.engineRoot())
 		if err != nil || strings.HasPrefix(prefix, "..") {
@@ -142,6 +151,7 @@ func (b *GameDownloadBackend) commitDownload(ctx context.Context, req launcher.D
 					IndexHigh:    st.IndexHigh,
 					IndexLow:     st.IndexLow,
 					MtimeUnix:    st.MtimeUnix,
+					ChangeTime:   st.ChangeTime,
 				})
 			}
 			remaining[object]--
@@ -197,6 +207,23 @@ func (b *GameDownloadBackend) commitDownload(ctx context.Context, req launcher.D
 			FilesTotal: uint16(min(tp.FilesTotal, math.MaxUint16)),
 		})
 	}
+	// 重建和补下载可能持续较久，持锁提交前重新核对官方分支头和安装基线。
+	if p.delivery.Graph != nil && p.delivery.ConfigResponse.URL != "" && p.kind != state.DownloadInstall {
+		branch := p.delivery.Branch
+		if p.kind == state.DownloadPreload || p.delivery.MigratedFrom == p.base.Branch && p.base.Branch != "" {
+			branch = p.base.Branch
+		}
+		cfg, _, resolved, err := b.metadata().formalConfig(ctx, branch)
+		if err != nil {
+			return fail(err)
+		}
+		if resolved != p.delivery.Branch || cfg.ResVersion != p.delivery.Config.ResVersion || cfg.ListHash != p.delivery.Config.ListHash || cfg.DiffHash != p.delivery.Config.DiffHash || cfg.CheckHash != p.delivery.Config.CheckHash {
+			return fail(gameinstall.ErrStaleState)
+		}
+		if err = b.checkPlanBase(ctx, p); err != nil {
+			return fail(err)
+		}
+	}
 	status, err := store.Commit(ctx, input)
 	if err != nil && !(status.Published && !status.LaunchBlocked && errors.Is(err, gameinstall.ErrCleanupPending)) {
 		if !commitStarted {
@@ -214,6 +241,9 @@ func (b *GameDownloadBackend) commitDownload(ctx context.Context, req launcher.D
 	// published once every remaining step succeeded: a failure here must surface
 	// as a recovery requirement instead of writing the version into the UI.
 	if p.kind == state.DownloadInstall {
+		if p.externalCache != "" && b.StateRoot != "" {
+			copies.checkpoint(ctx, b.StateRoot, operationHistoryKey("copy", p))
+		}
 		if err := publishRuntimeComponents(p.root); err != nil {
 			return event, err
 		}

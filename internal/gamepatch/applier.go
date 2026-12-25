@@ -147,7 +147,8 @@ func apply(ctx context.Context, o Options, stats *IOStats) (result error) {
 			result = errors.Join(result, err)
 		}
 	}()
-	gotMD5, err := decode(ctx, mold, mpatch, measuredFile{out, stats}, header, buffer, o.Progress)
+	outputFile := measuredFile{out, stats}
+	gotMD5, err := decode(ctx, mold, mpatch, outputFile, header, buffer, o.Progress)
 	if err != nil {
 		if ctx.Err() == nil {
 			if o.PatchVerified {
@@ -182,7 +183,7 @@ func apply(ctx context.Context, o Options, stats *IOStats) (result error) {
 	if stats != nil && o.OldVerified {
 		stats.SourceVerifiedBytes += o.OldExpect.Size
 	}
-	if err = out.Sync(); err != nil {
+	if err = outputFile.Sync(); err != nil {
 		return err
 	}
 	if err = out.Close(); err != nil {

@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nerv-base/Oddward/internal/gamedl"
@@ -109,27 +110,35 @@ func LoadPerfProfile(ctx context.Context, stateRoot string) (PerfProfile, error)
 	}
 	return p, nil
 }
-func loadPerfRoot(root *os.Root) (PerfProfile, error) {
-	empty := PerfProfile{Version: perfProfileVersion}
-	fi, err := root.Lstat("profile.json")
+func readPerfData(root *os.Root, name string, limit int64) ([]byte, error) {
+	fi, err := root.Lstat(name)
 	if errors.Is(err, os.ErrNotExist) {
-		return empty, nil
+		return nil, nil
 	}
-	if err != nil || !fi.Mode().IsRegular() || downloadReparse(fi) || fi.Size() > perfProfileMaxBytes {
-		return empty, ErrPerfProfile
+	if err != nil || !fi.Mode().IsRegular() || downloadReparse(fi) || fi.Size() > limit {
+		return nil, ErrPerfProfile
 	}
-	f, err := root.Open("profile.json")
+	f, err := root.Open(name)
 	if err != nil {
-		return empty, err
+		return nil, err
 	}
 	defer f.Close()
 	var info windows.ByHandleFileInformation
 	if err = windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &info); err != nil || info.NumberOfLinks != 1 || info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-		return empty, ErrPerfProfile
+		return nil, ErrPerfProfile
 	}
-	data, err := io.ReadAll(io.LimitReader(f, perfProfileMaxBytes+1))
-	if err != nil || len(data) > perfProfileMaxBytes {
-		return empty, ErrPerfProfile
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil || int64(len(data)) > limit {
+		return nil, ErrPerfProfile
+	}
+	return data, nil
+}
+
+func loadPerfRoot(root *os.Root) (PerfProfile, error) {
+	empty := PerfProfile{Version: perfProfileVersion}
+	data, err := readPerfData(root, "profile.json", perfProfileMaxBytes)
+	if err != nil || data == nil {
+		return empty, err
 	}
 	if !perfUniqueJSON(json.NewDecoder(bytes.NewReader(data)), 0) {
 		return empty, ErrPerfProfile
@@ -227,11 +236,11 @@ func validPerfProfile(p PerfProfile) bool {
 	}
 	return true
 }
-func perfSampleRate(n int64, d time.Duration) (int64, error) {
+func perfSampleRate(n int64, d time.Duration, minBytes int64, minDuration time.Duration) (int64, error) {
 	if n < 0 || d < 0 || d > 7*24*time.Hour || n > 1<<60 || n > 0 && d == 0 {
 		return 0, ErrPerfProfile
 	}
-	if n == 0 || d < 20*time.Second {
+	if n < minBytes || d < minDuration {
 		return 0, nil
 	}
 	rate := float64(n) / d.Seconds()
@@ -242,22 +251,21 @@ func perfSampleRate(n int64, d time.Duration) (int64, error) {
 }
 func perfEMA(old, sample int64) int64 { return old + (sample-old)/4 }
 
-// RecordPerfSample updates independent >=20-second phase samples with EMA
-// alpha=1/4, seeded from defaults. A kernel lock serializes read/modify/replace
-// across backend instances and processes. Cancellation never publishes a stage.
+// RecordPerfSample 按工作类型过滤有效窗口，以默认值为初值做 1/4 平滑。
+// 跨进程锁保护读取、合并与原子替换。
 func RecordPerfSample(ctx context.Context, stateRoot, volumeKey string, sample PerfSample) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	net, err := perfSampleRate(sample.NetworkBytes, sample.NetworkDuration)
+	net, err := perfSampleRate(sample.NetworkBytes, sample.NetworkDuration, 16<<20, 5*time.Second)
 	if err != nil {
 		return err
 	}
-	hash, err := perfSampleRate(sample.HashReadBytes, sample.HashDuration)
+	hash, err := perfSampleRate(sample.HashReadBytes, sample.HashDuration, 64<<20, 2*time.Second)
 	if err != nil {
 		return err
 	}
-	rebuild, err := perfSampleRate(sample.RebuildIOBytes, sample.RebuildDuration)
+	rebuild, err := perfSampleRate(sample.RebuildIOBytes, sample.RebuildDuration, 64<<20, 2*time.Second)
 	if err != nil {
 		return err
 	}
@@ -267,6 +275,45 @@ func RecordPerfSample(ctx context.Context, stateRoot, volumeKey string, sample P
 	if stateRoot == "" || !validPerfKey(volumeKey) {
 		return ErrPerfProfile
 	}
+	return withPerfLock(ctx, stateRoot, func(root *os.Root) error {
+		p, err := loadPerfRoot(root)
+		if err != nil {
+			return ErrPerfProfile
+		}
+		rates := p.Rates(volumeKey)
+		if net > 0 {
+			p.NetBytesPerSecond = perfEMA(rates.NetBytesPerSecond, net)
+		}
+		if hash > 0 || rebuild > 0 {
+			v := PerfVolume{Key: volumeKey}
+			for i, old := range p.Volumes {
+				if old.Key == volumeKey {
+					v = old
+					p.Volumes = append(p.Volumes[:i], p.Volumes[i+1:]...)
+					break
+				}
+			}
+			if hash > 0 {
+				v.HashBytesPerSecond = perfEMA(rates.HashBytesPerSecond, hash)
+			}
+			if rebuild > 0 {
+				v.IOBytesPerSecond = perfEMA(rates.IOBytesPerSecond, rebuild)
+			}
+			if len(p.Volumes) == perfProfileMaxVolumes {
+				p.Volumes = p.Volumes[1:]
+			}
+			p.Volumes = append(p.Volumes, v)
+		}
+		data, err := json.Marshal(p)
+		if err != nil {
+			return ErrPerfProfile
+		}
+		return replacePerfData(ctx, root, stateRoot, "profile.json", data)
+	})
+}
+
+func withPerfLock(ctx context.Context, stateRoot string, update func(*os.Root) error) error {
+	var err error
 	if _, err = downloadDirectory(stateRoot, false); err != nil {
 		return ErrPerfProfile
 	}
@@ -309,38 +356,12 @@ func RecordPerfSample(ctx context.Context, stateRoot, volumeKey string, sample P
 		return ErrPerfProfile
 	}
 	defer root.Close()
-	p, err := loadPerfRoot(root)
-	if err != nil {
-		return ErrPerfProfile
-	}
-	rates := p.Rates(volumeKey)
-	if net > 0 {
-		p.NetBytesPerSecond = perfEMA(rates.NetBytesPerSecond, net)
-	}
-	if hash > 0 || rebuild > 0 {
-		v := PerfVolume{Key: volumeKey}
-		for i, old := range p.Volumes {
-			if old.Key == volumeKey {
-				v = old
-				p.Volumes = append(p.Volumes[:i], p.Volumes[i+1:]...)
-				break
-			}
-		}
-		if hash > 0 {
-			v.HashBytesPerSecond = perfEMA(rates.HashBytesPerSecond, hash)
-		}
-		if rebuild > 0 {
-			v.IOBytesPerSecond = perfEMA(rates.IOBytesPerSecond, rebuild)
-		}
-		if len(p.Volumes) == perfProfileMaxVolumes {
-			p.Volumes = p.Volumes[1:]
-		}
-		p.Volumes = append(p.Volumes, v)
-	}
-	data, err := json.Marshal(p)
-	if err != nil {
-		return ErrPerfProfile
-	}
+	return update(root)
+}
+
+func replacePerfData(ctx context.Context, root *os.Root, stateRoot, name string, data []byte) error {
+	dir := filepath.Join(stateRoot, "download-perf")
+	var err error
 	var nonce [16]byte
 	if _, err = rand.Read(nonce[:]); err != nil {
 		return ErrPerfProfile
@@ -361,7 +382,7 @@ func RecordPerfSample(ctx context.Context, stateRoot, volumeKey string, sample P
 		return err
 	}
 	from, _ := windows.UTF16PtrFromString(filepath.Join(dir, stage))
-	to, _ := windows.UTF16PtrFromString(filepath.Join(dir, "profile.json"))
+	to, _ := windows.UTF16PtrFromString(filepath.Join(dir, name))
 	if err = windows.MoveFileEx(from, to, windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH); err != nil {
 		return ErrPerfProfile
 	}
@@ -371,6 +392,15 @@ func RecordPerfSample(ctx context.Context, stateRoot, volumeKey string, sample P
 // downloadPerfVolumeKey binds disk measurements to the actual Windows volume
 // GUID, so drive-letter changes do not transfer history to a different disk.
 func downloadPerfVolumeKey(root string) (string, error) {
+	guid, err := downloadVolumeGUID(root)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte(strings.ToUpper(guid)))
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func downloadVolumeGUID(root string) (string, error) {
 	if !filepath.IsAbs(root) || strings.ContainsAny(root, "\x00\r\n") {
 		return "", ErrPerfProfile
 	}
@@ -386,8 +416,7 @@ func downloadPerfVolumeKey(root string) (string, error) {
 	if err = windows.GetVolumeNameForVolumeMountPoint(&mount[0], &guid[0], uint32(len(guid))); err != nil {
 		return "", ErrPerfProfile
 	}
-	sum := sha256.Sum256([]byte(strings.ToUpper(windows.UTF16ToString(guid))))
-	return hex.EncodeToString(sum[:]), nil
+	return windows.UTF16ToString(guid), nil
 }
 func (b *GameDownloadBackend) downloadPerfRates(ctx context.Context, root string) (PerfRates, error) {
 	p, err := LoadPerfProfile(ctx, b.StateRoot)
@@ -403,4 +432,70 @@ func (b *GameDownloadBackend) recordDownloadPerf(ctx context.Context, root strin
 		return err
 	}
 	return RecordPerfSample(ctx, b.StateRoot, key, sample)
+}
+
+// activeWork 将重叠的工作区间合并。失败的窗口不参与长期估速。
+type activeWork struct {
+	mu                      sync.Mutex
+	readBytes, writtenBytes int64
+	writeP95, syncP95       time.Duration
+	lastWrite               time.Time
+	lastDelay               time.Duration
+	workers, peak           int
+	first                   time.Time
+	since                   time.Time
+	duration                time.Duration
+	bytes                   int64
+	invalid                 bool
+}
+
+func (w *activeWork) start(now time.Time) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.workers == 0 {
+		w.since = now
+	}
+	if w.first.IsZero() {
+		w.first = now
+	}
+	w.workers++
+	w.peak = max(w.peak, w.workers)
+}
+func (w *activeWork) finish(now time.Time, n int64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.finishLocked(now, n)
+}
+
+func (w *activeWork) finishLocked(now time.Time, n int64) {
+	w.workers--
+	if w.workers == 0 {
+		w.duration += now.Sub(w.since)
+	}
+	if n <= 0 || n > 1<<60-w.bytes {
+		w.invalid = true
+		return
+	}
+	w.bytes += n
+}
+func (b *GameDownloadBackend) flushRebuildSample(ctx context.Context, p *downloadPlan) {
+	w := &p.rebuildSample
+	w.mu.Lock()
+	sample := PerfSample{RebuildIOBytes: w.bytes, RebuildDuration: w.duration}
+	valid := !w.invalid && w.workers == 0 && len(p.failedRoutes) == 0 && !p.networkLimited
+	// 吞吐窗口按实际并发切分。整轮物理读写另存，避免将旧版规划器的估算量当成实读。
+	io := patchObservation{Workers: w.peak, At: time.Now().Unix(), Bytes: w.writtenBytes,
+		ReadBytes: w.readBytes, WriteNS: int64(w.writeP95), SyncNS: int64(w.syncP95), Sustained: w.duration >= 30*time.Second}
+	w.readBytes, w.writtenBytes, w.writeP95, w.syncP95 = 0, 0, 0, 0
+	w.lastWrite, w.lastDelay = time.Time{}, 0
+	w.duration, w.bytes, w.invalid = 0, 0, false
+	w.first, w.peak = time.Time{}, 0
+	w.mu.Unlock()
+	if valid && sample.RebuildDuration >= 2*time.Second && sample.RebuildIOBytes >= 64<<20 {
+		_ = b.recordDownloadPerf(ctx, p.engineRoot(), sample)
+		if io.Bytes >= 64<<20 {
+			io.Rate = int64(float64(io.Bytes) / sample.RebuildDuration.Seconds())
+			_ = savePatchHistory(ctx, b.StateRoot, operationHistoryKey("chain-io", p), patchHistory{io})
+		}
+	}
 }

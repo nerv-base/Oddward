@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -113,7 +114,16 @@ func (f *fileTransfer) request(ctx context.Context, method string, u *url.URL, s
 		f.mu.Unlock()
 		setConditional(req, marks)
 	}
+	sent := time.Now()
 	resp, err := f.httpClient.Do(req)
+	elapsed := time.Since(sent)
+	f.progress.mu.Lock()
+	f.progress.timings.Requests++
+	f.progress.timings.Headers += elapsed
+	if resp != nil && resp.StatusCode == http.StatusPartialContent {
+		f.progress.timings.Ranges++
+	}
+	f.progress.mu.Unlock()
 	if err != nil {
 		cause := context.Cause(reqCtx)
 		cleanup()
@@ -128,7 +138,7 @@ func (f *fileTransfer) request(ctx context.Context, method string, u *url.URL, s
 	}
 	// Continue the idle deadline while reading instead of bounding the duration
 	// of a rate-limited whole-object fallback.
-	resp.Body = &idleBody{ReadCloser: resp.Body, timer: timer, ctx: reqCtx, lastReset: time.Now()}
+	resp.Body = &idleBody{ReadCloser: resp.Body, timer: timer, ctx: reqCtx, lastReset: time.Now(), headers: elapsed}
 	return resp, cleanup, nil
 }
 
@@ -137,11 +147,14 @@ type idleBody struct {
 	timer     *time.Timer
 	ctx       context.Context
 	lastReset time.Time
+	headers   time.Duration
+	received  int64
 }
 
 func (b *idleBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
 	if n > 0 {
+		b.received += int64(n)
 		now := time.Now()
 		if now.Sub(b.lastReset) >= 2*time.Second {
 			b.timer.Reset(30 * time.Second)
@@ -198,9 +211,35 @@ func (f *fileTransfer) observe(resp *http.Response) error {
 	f.mu.Unlock()
 	return nil
 }
-func (f *fileTransfer) fetch(ctx context.Context, u *url.URL, start, length, destination int64, sequential bool) (string, error) {
+func (f *fileTransfer) fetch(ctx context.Context, u *url.URL, start, length, destination int64, sequential bool) (digest string, result error) {
 	end := start + length - 1
+	begin := time.Now()
 	resp, cleanup, err := f.request(ctx, "GET", u, start, end, sequential)
+	defer func() {
+		index := slices.Index(f.parsedURLs, u)
+		if index < 0 || index >= len(f.progress.mirrors) || ctx.Err() != nil {
+			return
+		}
+		f.progress.mu.Lock()
+		defer f.progress.mu.Unlock()
+		m := &f.progress.mirrors[index]
+		m.Requests++
+		m.Busy += time.Since(begin)
+		if result != nil {
+			m.Failures++
+		}
+		if errors.Is(result, errIdle) || errors.Is(result, context.DeadlineExceeded) {
+			m.Timeouts++
+		}
+		if resp != nil {
+			body := resp.Body.(*idleBody)
+			m.Headers += body.headers
+			m.Bytes += body.received
+			if resp.StatusCode == http.StatusPartialContent && result == nil {
+				m.Ranges++
+			}
+		}
+	}()
 	if err != nil {
 		return "", err
 	}
@@ -260,7 +299,9 @@ func (f *fileTransfer) fetch(ctx context.Context, u *url.URL, start, length, des
 		if n > 0 {
 			f.progress.addIO(n, false)
 			hash.Write(buffer[:n])
+			startWrite := time.Now()
 			written, writeErr := f.file.WriteAt(buffer[:n], destination+copied)
+			f.progress.recordWrite(time.Since(startWrite))
 			f.progress.addIO(written, true)
 			if writeErr != nil {
 				return "", classify("write part", f.transfer.Object.String(), writeErr)

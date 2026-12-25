@@ -102,6 +102,15 @@ func TestReconcilePatchChainsAndAvailabilityTTL(t *testing.T) {
 	if e != nil || !got.CanApply || len(got.Reusable) != 2 {
 		t.Fatalf("trusted chain rejected: %+v %v", got, e)
 	}
+	// 即使位图已覆盖全部字节，缺少最终校验和发布的补丁也不能进入提交。
+	delete(verified, b)
+	in.Availability.PartialBytes = map[gameres.Object]int64{b: b.Size}
+	got, e = Reconcile(t.Context(), in)
+	if e != nil || got.CanApply || got.State != PreloadPlanning {
+		t.Errorf("尚未发布的分块被当作完整补丁 %s %v", got.State, e)
+	}
+	verified[b] = true
+	in.Availability.PartialBytes = nil
 	in.Capabilities.MaxChainSteps = 1
 	got, e = Reconcile(context.Background(), in)
 	if e != nil || got.State != PreloadPlanning || got.Plan.Plan.Targets[0].Action != gameres.ActionFull {
@@ -191,4 +200,40 @@ func TestReconcileExpiryAndPartialReuse(t *testing.T) {
 	if e != nil || r.State != PreloadPaused || r.Reason != "paused" {
 		t.Fatalf("incomplete unreleased preload = %+v %v, want PreloadPaused/paused", r, e)
 	}
+}
+
+func TestReconcileVerifiedPreloadSource(t *testing.T) {
+	i := preloadReconcileFixture(t)
+	y := i.Record.Files[0].Object
+	x, z := preloadID("installed"), preloadID("new formal contents after release")
+	path := i.Record.Files[0].Path
+	i.Local = preloadTestLocal{ids: map[string]gameres.Object{path: x}}
+	m := *i.Formal.Manifest
+	m.Files = []gameres.File{{Path: path, MD5: z.MD5, Size: z.Size}}
+	i.Formal.Manifest = &m
+	i.Capabilities.PatchApply = true
+	i.Formal.Graph = &gameres.PatchGraph{Edges: []gameres.PatchEntry{{Old: y, New: z, Blob: preloadID("p"), Version: m.CheckHash}}}
+	check := func(want gameres.ActionKind) {
+		t.Helper()
+		r, err := Reconcile(t.Context(), i)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := r.Plan.Plan.Targets[0]
+		if a.Action != want || want == gameres.ActionPatch && (a.Route.Source != y || a.Current != x) {
+			t.Errorf("来源错误 %+v", a)
+		}
+	}
+	check(gameres.ActionPatch)
+	i.Formal.Graph.Edges[0].Section = "unrelated"
+	check(gameres.ActionFull)
+	i.Formal.Graph.Edges[0].Section = ""
+	i.VerifiedBlobs[y] = false
+	check(gameres.ActionFull)
+	i.VerifiedBlobs[y] = true
+	i.Formal.Branch = "PC_170"
+	check(gameres.ActionFull)
+	i.Formal.Branch = i.Record.Branch
+	m.Files[0].Path = "Client/other"
+	check(gameres.ActionFull)
 }

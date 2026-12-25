@@ -266,6 +266,11 @@ func StartPreload(ctx context.Context, i PreloadInput) (PreloadPlan, error) {
 			if t.Route == nil || !i.Capabilities.PatchApply {
 				return PreloadPlan{}, ErrPreloadBlocked
 			}
+			if t.CacheSource {
+				// 正式补丁计划替换旧记录时，继续持有预下载输入，直到提交结束。
+				target.Source = t.Route.Source
+				r.Files = append(r.Files, PreloadFile{Path: t.Path, Object: target.Source, Kind: PreloadBlobFull, State: PreloadFileStaged})
+			}
 			target.Steps = append([]gameres.PatchEntry(nil), t.Route.Steps...)
 			for _, step := range target.Steps {
 				if !seenPatch[step.Blob] {
@@ -304,6 +309,12 @@ type preloadContextLocal struct {
 	local gameres.Local
 }
 
+func (l preloadContextLocal) PreloadSource(path, tag string) (gameres.Object, bool) {
+	if s, ok := l.local.(gameres.PatchSources); ok && l.ctx.Err() == nil {
+		return s.PreloadSource(path, tag)
+	}
+	return gameres.Object{}, false
+}
 func (l preloadContextLocal) Identity(p string) (gameres.Object, bool) {
 	if l.ctx.Err() != nil || l.local == nil {
 		return gameres.Object{}, false

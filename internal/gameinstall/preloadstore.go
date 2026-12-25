@@ -312,6 +312,13 @@ func (s PreloadStore) RecoverWith(ctx context.Context, r PreloadRecord, now time
 			objects = append(objects, f.Object)
 		}
 	}
+	// 进程可能在发布后、转移引用前退出，此时仅从磁盘重新核验的产物恢复。
+	for _, t := range r.Targets {
+		if t.Action == gameres.ActionPatch && !seen[t.Object] {
+			seen[t.Object] = true
+			objects = append(objects, t.Object)
+		}
+	}
 	var verified map[gameres.Object]bool
 	if len(objects) > 0 {
 		if verifyBlobs != nil {
@@ -345,6 +352,7 @@ func (s PreloadStore) RecoverWith(ctx context.Context, r PreloadRecord, now time
 			}
 		}
 	}
+	r.PromotePrepared(func(id gameres.Object) bool { return verified[id] })
 	allStaged := true
 	for n, f := range r.Files {
 		if interrupted {
@@ -496,4 +504,50 @@ func DiscardPreload(ctx context.Context, s PreloadStore, r PreloadRecord, rescan
 	}
 	r.State = PreloadStale
 	return s.Save(ctx, r)
+}
+
+// PromotePrepared 将已核验产物转为可独立恢复的完整对象引用。
+func (r *PreloadRecord) PromotePrepared(verified func(gameres.Object) bool) bool {
+	r.Files = append([]PreloadFile(nil), r.Files...)
+	// 已发布产物直接转成旧版也能识别的完整对象引用。共享输入在最后一个依赖消失后才退役。
+	r.Targets = append([]PreloadTarget(nil), r.Targets...)
+	keep := map[gameres.Object]bool{}
+	prepared := map[string]gameres.Object{}
+	for idx, t := range r.Targets {
+		if t.Action != gameres.ActionPatch {
+			continue
+		}
+		if verified(t.Object) {
+			prepared[t.Path] = t.Object
+			r.Targets[idx] = PreloadTarget{Path: t.Path, Object: t.Object, Action: gameres.ActionInstallCached}
+			r.Files = append(r.Files, PreloadFile{Path: t.Path, Object: t.Object, Kind: PreloadBlobFull, State: PreloadFileStaged})
+			continue
+		}
+		for _, step := range t.Steps {
+			keep[step.Blob] = true
+		}
+	}
+	if len(prepared) > 0 {
+		r.Patches = nil
+		files := r.Files[:0]
+		for _, f := range r.Files {
+			if obj, ok := prepared[f.Path]; ok && obj != f.Object {
+				continue
+			}
+			if f.Kind == PreloadBlobPatch {
+				if !keep[f.Object] {
+					continue
+				}
+				r.Patches = append(r.Patches, f.Object)
+			}
+			files = append(files, f)
+		}
+		r.Files = files
+		r.Route = PreloadRouteMixed
+		if len(keep) == 0 {
+			r.Route = PreloadRouteFull
+		}
+	}
+
+	return len(prepared) > 0
 }

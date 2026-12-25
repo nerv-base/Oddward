@@ -93,3 +93,31 @@ func deliveryFixtures(t *testing.T) (Config, ManifestXML) {
 	}
 	return c, data
 }
+
+func TestHistoricalEdgeNeedsVerifiedDeliveryAndExactMigration(t *testing.T) {
+	cfg, data := deliveryFixtures(t)
+	cfg.CheckHash = "123abc"
+	m, graph, err := ParseDelivery(cfg, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := graph.Edges[0].Old
+	path := "game/update.bin"
+	local := planLocal{installed: map[string]Object{path: old}, trusted: map[Object]bool{old: true}}
+	for _, test := range []struct {
+		g      *PatchGraph
+		source map[string]Object
+		want   ActionKind
+	}{
+		{graph, nil, ActionFull},
+		{graph, map[string]Object{"wrong": old}, ActionFull},
+		{graph, map[string]Object{path: graph.Edges[1].Old}, ActionFull},
+		{&PatchGraph{Edges: graph.Edges}, map[string]Object{path: old}, ActionFull},
+		{graph, map[string]Object{path: old}, ActionPatch},
+	} {
+		plan, err := BuildPlan(&m, test.g, local, Capabilities{PatchApply: true, MigrationBase: test.source}, AvailabilitySnapshot{}, roomyBudget())
+		if err != nil || plan.Targets[1].Action != test.want {
+			t.Fatalf("历史边计划 %+v %v", plan, err)
+		}
+	}
+}

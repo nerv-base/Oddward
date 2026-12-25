@@ -1201,3 +1201,20 @@ func decodeTaskRecord(data []byte, path string) (Task, error) {
 	}
 	return normalizedTask(task), nil
 }
+
+// 传输进度与产物共用任务锁。运行中的逐文件更新只写对应行，整任务落盘时合并。
+func (s *Store) confirmRebuild(ctx context.Context, id string, obj gameres.Object) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.db.Tx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, `UPDATE download_rebuilds SET output=?,state=? WHERE task_id=? AND target_md5=? AND target_size=?`, blobPath(obj), int(RebuildVerified), id, obj.MD5, obj.Size)
+		if err != nil {
+			return err
+		}
+		if n, err := result.RowsAffected(); err != nil || n < 1 {
+			return failure(ErrRecoveryRequired, "missing rebuild", id, err)
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE download_tasks SET updated_at=? WHERE id=?`, database.Stamp(s.now()), id)
+		return err
+	})
+}

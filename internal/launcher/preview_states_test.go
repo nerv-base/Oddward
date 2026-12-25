@@ -522,10 +522,39 @@ func TestRenderMockStateFrames(t *testing.T) {
 			loaded(s)
 			s.Model.NormalMode, s.Model.Managed = true, normalFixture(state.ManagedRunning).Managed
 		}},
+		{"prebuild-settings", func(s *Shell, _ *ui.Tester) {
+			s.Model = downloadFixture(state.DownloadRunning, state.StageNetwork)
+			s.Model.Download.Reused = 21 << 30
+			s.Model.Download.RebuiltFiles, s.Model.Download.RebuildFiles, s.Model.Download.RebuiltBytes = 2, 8, 3<<30
+			loaded(s)
+			s.Dispatch(state.Event{Kind: state.Navigate, Page: state.LauncherSettings})
+			s.Dispatch(state.Event{Kind: state.SelectLauncherSettingsSection, Index: uint8(state.SettingsNetwork), ShowMaintenance: true})
+		}},
+		{"prebuild-tail", func(s *Shell, _ *ui.Tester) {
+			s.Model = downloadFixture(state.DownloadRunning, state.StageApply)
+			s.Model.Station.Prebuild = true
+			d := &s.Model.Download
+			d.Kind, d.Preload = state.DownloadPreload, state.PreloadStateDownloading
+			d.Rate, d.ETA = 216<<20, 24
+			d.FilesDone, d.FilesTotal = 2, 8
+			d.Downloaded, d.Total = 3<<30, 8<<30
+			d.RebuiltFiles, d.RebuildFiles, d.RebuiltBytes, d.RebuildTotal = d.FilesDone, d.FilesTotal, d.Downloaded, d.Total
+			loaded(s)
+		}},
+		{"prebuild-classic", func(s *Shell, _ *ui.Tester) {
+			s.Model = downloadFixture(state.DownloadRunning, state.StageNetwork)
+			s.Model.Station.Classic = true
+			s.Model.Station.Prebuild = true
+			s.Model.Download.Kind = state.DownloadPreload
+			s.Model.Download.Rate = 18 << 20
+			s.Model.Download.RebuiltFiles, s.Model.Download.RebuildFiles, s.Model.Download.RebuiltBytes = 2, 8, 3<<30
+			loaded(s)
+		}},
 		{"35-normal-download", func(s *Shell, _ *ui.Tester) {
 			s.Model = downloadFixture(state.DownloadRunning, state.StageNetwork)
 			s.Model.Download.Downloaded, s.Model.Download.Total = 6<<30, 14<<30
 			s.Model.Download.Rate, s.Model.Download.ETA = 18<<20, 435
+			s.Model.Download.RebuiltFiles, s.Model.Download.RebuildFiles, s.Model.Download.RebuiltBytes = 2, 8, 3<<30
 			s.Model.HomeAccounts = state.HomeAccountsState{Count: 2, Current: "a", Accounts: [state.MaxHomeAccounts]state.SavedAccount{{ID: "a", Label: "138****0000"}, {ID: "b", Label: "夜航星"}}}
 			loaded(s)
 		}},

@@ -364,3 +364,62 @@ func hashReaderProgress(ctx context.Context, r io.Reader, size int64, onRead fun
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
+
+// Ready 只在已验对象发布且传输记录持久化之后送达。每次运行使用专属通道。
+type Ready struct {
+	TaskID, ListHash string
+	Object           gameres.Object
+}
+
+// RunCache 的权限仅限本轮计划声明且不与下载冲突的重建产物。
+// writer 租约排斥回收及其他写者，已验下载对象在本轮剩余时间只读。
+type RunCache struct {
+	engine    *Engine
+	id        string
+	outputs   map[gameres.Object]bool
+	published map[gameres.Object]bool
+}
+
+func (c *RunCache) PublishVerified(ctx context.Context, obj gameres.Object, part string) error {
+	e := c.engine
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.active != c || !c.outputs[obj] || e.closing {
+		return failure(ErrLocked, "inactive rebuild", obj.String(), nil)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := e.publish(ctx, obj, part, false, false); err != nil {
+		return err
+	}
+	return c.confirmLocked(ctx, obj)
+}
+
+// RestoreVerified 在发布和成果事务之间中断后，按磁盘事实补记成果。
+// 只接受本次计划声明的输出，校验失败时保留输入供重新构建。
+func (c *RunCache) RestoreVerified(ctx context.Context, obj gameres.Object) (bool, error) {
+	e := c.engine
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.active != c || !c.outputs[obj] || e.closing {
+		return false, failure(ErrLocked, "inactive rebuild", obj.String(), nil)
+	}
+	if _, _, err := e.verifyBlobFastUnlocked(ctx, obj, nil); err != nil {
+		var te *TaskError
+		if errors.Is(err, os.ErrNotExist) || errors.As(err, &te) && te.Kind == ErrChecksum {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, c.confirmLocked(ctx, obj)
+}
+
+func (c *RunCache) confirmLocked(ctx context.Context, obj gameres.Object) error {
+	if err := c.engine.store.confirmRebuild(ctx, c.id, obj); err != nil {
+		return err
+	}
+	delete(c.outputs, obj)
+	c.published[obj] = true
+	return nil
+}

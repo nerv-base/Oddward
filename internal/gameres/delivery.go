@@ -36,6 +36,9 @@ func ParseDelivery(cfg Config, data ManifestXML) (ResList, *PatchGraph, error) {
 	if cfg.ResSize != 0 && size != cfg.ResSize {
 		return ResList{}, nil, fmt.Errorf("%w: delivery size differs from config", ErrMalformedManifest)
 	}
+	if graph != nil {
+		graph.verifiedCheckHash = cfg.CheckHash
+	}
 	m.CheckHash = cfg.CheckHash
 	return m, graph, nil
 }
