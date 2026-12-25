@@ -833,9 +833,11 @@ func reduceDownload(m Model, e Event) (Model, []Effect, bool) {
 		d.Rate, d.ETA = 0, 0
 		return effect(EffectDownloadPause)
 	case DownloadPaused:
+		// 恢复请求在收到启动事件前仍保留暂停时的阶段，空间预检可能先返回暂停。
+		resumePause := d.Phase == DownloadSuspended && d.operation == downloadOperationRun && (d.Stage == StageNetwork || d.Stage == StageApply)
 		networkPause := d.Stage == StageNetwork && (d.Phase == DownloadRunning || d.Phase == DownloadPreparing && d.operation == downloadOperationRun)
 		rebuildPause := d.Stage == StageApply && e.Stage == StageApply && (d.Kind == DownloadUpdate && d.Phase == DownloadRebuilding || d.Kind == DownloadPreload && d.Phase == DownloadRunning)
-		resourcePause := e.Enabled && (e.Body == "disk-full" || e.Body == "memory-low") && (networkPause || rebuildPause)
+		resourcePause := e.Enabled && (e.Body == "disk-full" || e.Body == "memory-low") && (resumePause || networkPause || rebuildPause)
 		if !current || d.cancelPending || !d.pausePending && !resourcePause {
 			break
 		}
