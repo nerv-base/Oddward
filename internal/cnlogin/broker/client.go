@@ -1,21 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//go:build windows
 
 // Package broker transfers a narrowly scoped SDK host over an authenticated
-// elevatedipc connection. Account storage, HTTP and login windows stay in the
+// IPC connection. Account storage, HTTP and login windows stay in the
 // ordinary launcher process. A disconnected connection never proves game exit.
 package broker
 
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"sync"
 	"time"
 
 	"github.com/nerv-base/Oddward/internal/cnlogin/cnproto"
-	"github.com/nerv-base/Oddward/internal/cnlogin/sdkhost"
 	"github.com/nerv-base/Oddward/internal/process"
 )
 
@@ -23,34 +20,6 @@ import (
 // running, but its result was not observed. Callers must not retry identities,
 // commit account credentials, or manufacture game exit from this error.
 var ErrUnobserved = errors.New("cnlogin/broker: operation result unobserved")
-
-// Event carries decoded SDK metadata, never a raw SDK frame. Registration keys,
-// query values and web URLs are sensitive and are omitted from all formatted output.
-type Event struct {
-	Kind        sdkhost.EventKind
-	ConfigKey   [16]byte
-	PreLoginKey [16]byte
-	Query       cnproto.Query
-	OpenURL     cnproto.OpenURLRequest
-	Payload     []byte
-	WebControl  cnproto.WebViewControl
-	JSResponse  cnproto.JSResponse
-	Err         error
-}
-
-func (e Event) Format(s fmt.State, _ rune) { _, _ = io.WriteString(s, "broker event{redacted}") }
-
-// Zero releases sensitive event values after the consumer has copied them.
-func (e *Event) Zero() {
-	clear(e.ConfigKey[:])
-	clear(e.PreLoginKey[:])
-	e.Query = cnproto.Query{}
-	e.OpenURL.Zero()
-	clear(e.Payload)
-	e.Payload = nil
-	e.WebControl.Zero()
-	e.JSResponse.Zero()
-}
 
 type pendingCall struct {
 	id    uint64
@@ -256,7 +225,7 @@ func (c *Client) readLoop() {
 	for {
 		f, err := readFrame(c.conn)
 		if err != nil {
-			c.emit(Event{Kind: sdkhost.EventFailure, Err: ErrUnobserved})
+			c.emit(Event{Kind: EventFailure, Err: ErrUnobserved})
 			return
 		}
 		ok := c.receive(f)
@@ -357,7 +326,7 @@ func (c *Client) receive(f wireFrame) bool {
 		if decode(f.Payload, &p) != nil || len(p.ConfigKey) != 16 || len(p.PreLoginKey) != 16 {
 			return false
 		}
-		event.Kind = sdkhost.EventRegistration
+		event.Kind = EventRegistration
 		copy(event.ConfigKey[:], p.ConfigKey)
 		copy(event.PreLoginKey[:], p.PreLoginKey)
 	case "query":
@@ -365,7 +334,7 @@ func (c *Client) receive(f wireFrame) bool {
 		if decode(f.Payload, &p) != nil {
 			return false
 		}
-		event = Event{Kind: sdkhost.EventQuery, Query: cnproto.Query{Type: p.Type, ContextID: p.ContextID}}
+		event = Event{Kind: EventQuery, Query: cnproto.Query{Type: p.Type, ContextID: p.ContextID}}
 	case "openurl":
 		var p openURLPayload
 		defer func() { p.zero() }()
@@ -380,7 +349,7 @@ func (c *Client) receive(f wireFrame) bool {
 			typeCopy = append([]byte(nil), p.TypeJSON...)
 		}
 		event = Event{
-			Kind: sdkhost.EventOpenURL,
+			Kind: EventOpenURL,
 			OpenURL: cnproto.OpenURLRequest{
 				URL:                 append([]byte(nil), p.URL...),
 				ExtraJSON:           extraCopy,
@@ -398,7 +367,7 @@ func (c *Client) receive(f wireFrame) bool {
 			return false
 		}
 		event = Event{
-			Kind:    sdkhost.EventGamesUserInfo,
+			Kind:    EventGamesUserInfo,
 			Payload: append([]byte(nil), p.Data...),
 		}
 	case "activitysetup":
@@ -408,7 +377,7 @@ func (c *Client) receive(f wireFrame) bool {
 			return false
 		}
 		event = Event{
-			Kind:    sdkhost.EventActivitySetup,
+			Kind:    EventActivitySetup,
 			Payload: append([]byte(nil), p.Data...),
 		}
 	case "webcontrol":
@@ -422,7 +391,7 @@ func (c *Client) receive(f wireFrame) bool {
 			paramsCopy = append([]byte(nil), p.Params...)
 		}
 		event = Event{
-			Kind: sdkhost.EventWebViewControl,
+			Kind: EventWebViewControl,
 			WebControl: cnproto.WebViewControl{
 				Identifier: p.Identifier,
 				Action:     p.Action,
@@ -442,7 +411,7 @@ func (c *Client) receive(f wireFrame) bool {
 			dataCopy = append([]byte(nil), p.Data...)
 		}
 		event = Event{
-			Kind: sdkhost.EventJSResponse,
+			Kind: EventJSResponse,
 			JSResponse: cnproto.JSResponse{
 				CallbackID:  p.ID,
 				Identifier:  p.Identifier,
@@ -454,16 +423,16 @@ func (c *Client) receive(f wireFrame) bool {
 		if decode(f.Payload, &struct{}{}) != nil {
 			return false
 		}
-		event.Kind = sdkhost.EventLoginRequested
+		event.Kind = EventLoginRequested
 		if f.Kind == "logout" {
-			event.Kind = sdkhost.EventLogout
+			event.Kind = EventLogout
 		}
 	case "failure":
 		var p replyPayload
 		if decode(f.Payload, &p) != nil || p.ErrorCode != "failed" {
 			return false
 		}
-		event = Event{Kind: sdkhost.EventFailure, Err: errRemote}
+		event = Event{Kind: EventFailure, Err: errRemote}
 	default:
 		return false
 	}

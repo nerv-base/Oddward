@@ -130,7 +130,7 @@ func TestBrokerHostForwardsDistinctKeysAndOwnedIdentity(t *testing.T) {
 	var tail, pre [16]byte
 	copy(tail[:], "abcdefghijklmnop")
 	copy(pre[:], "0123456789ABCDEF")
-	fake.events <- broker.Event{Kind: sdkhost.EventRegistration, ConfigKey: tail, PreLoginKey: pre}
+	fake.events <- broker.Event{Kind: broker.EventRegistration, ConfigKey: tail, PreLoginKey: pre}
 	select {
 	case event := <-host.Events():
 		if event.Kind != HostRegistered || event.ConfigKey != tail || !reflect.DeepEqual(event.Key, laohu.NewDerivedAppKey(tail, pre)) {
@@ -140,7 +140,7 @@ func TestBrokerHostForwardsDistinctKeysAndOwnedIdentity(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("registration not forwarded")
 	}
-	fake.events <- broker.Event{Kind: sdkhost.EventLoginRequested}
+	fake.events <- broker.Event{Kind: broker.EventLoginRequested}
 	select {
 	case event := <-host.Events():
 		if event.Kind != HostLoginRequested {
@@ -196,7 +196,7 @@ func TestBrokerHostForwardsOpenURLEvent(t *testing.T) {
 
 	const rawURL = "https://act.example.com/event?k=v"
 	fake.events <- broker.Event{
-		Kind: sdkhost.EventOpenURL,
+		Kind: broker.EventOpenURL,
 		OpenURL: cnproto.OpenURLRequest{
 			URL:        []byte(rawURL),
 			ExtraJSON:  []byte(`{"percent":0.8}`),

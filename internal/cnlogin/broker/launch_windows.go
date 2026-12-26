@@ -7,9 +7,7 @@ import (
 	"context"
 	"io"
 	"os"
-	"path/filepath"
 	"strconv"
-	"strings"
 
 	"github.com/nerv-base/Oddward/internal/cnlogin/elevatedipc"
 	"github.com/nerv-base/Oddward/internal/cnlogin/launch"
@@ -34,20 +32,14 @@ func Start(ctx context.Context, root string) (*Client, error) {
 	}
 	return startClient(ctx, conn, root)
 }
-func validRoot(root string) bool {
-	return filepath.IsAbs(root) && len(root) <= 32767 && !strings.ContainsRune(root, 0)
-}
-func startClient(ctx context.Context, conn io.ReadWriteCloser, root string) (*Client, error) {
-	c := newClient(conn)
-	if !validRoot(root) {
-		_ = c.Close()
-		return nil, errProtocol
-	}
-	if err := c.call(ctx, "start", startPayload{Root: root}); err != nil {
-		_ = c.Close()
-		return nil, err
-	}
-	return c, nil
+
+// Serve runs the broker server over an already authenticated helper IPC
+// connection. It starts the fixed game through the same validated launch path
+// as Run, but exposes no Windows overlay binder: overlay requests fail closed.
+func Serve(ctx context.Context, conn io.ReadWriteCloser) error {
+	return serve(ctx, conn, func(ctx context.Context, root string) (*owned, error) {
+		return launchOwned(ctx, root)
+	})
 }
 
 // Run is called only by cmd/launcher's internal elevatedipc.Mode branch, before

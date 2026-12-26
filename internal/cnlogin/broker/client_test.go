@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//go:build windows
 
 package broker
 
@@ -11,7 +10,6 @@ import (
 	"time"
 
 	"github.com/nerv-base/Oddward/internal/cnlogin/cnproto"
-	"github.com/nerv-base/Oddward/internal/cnlogin/sdkhost"
 	"github.com/nerv-base/Oddward/internal/process"
 )
 
@@ -49,7 +47,7 @@ func TestSendLoginRequiresAckWhileQueryIsDelivered(t *testing.T) {
 	sendFrame(t, peer, "query", 0, queryPayload{Type: cnproto.QueryPreLogin, ContextID: 71})
 	select {
 	case e := <-c.Events():
-		if e.Kind != sdkhost.EventQuery || e.Query.ContextID != 71 {
+		if e.Kind != EventQuery || e.Query.ContextID != 71 {
 			t.Fatal("query lost")
 		}
 	case <-time.After(time.Second):
@@ -187,5 +185,26 @@ func TestClientEOFIsNotGameExit(t *testing.T) {
 	defer cancel()
 	if code, err := c.Wait(ctx); code != 0 || !errors.Is(err, ErrUnobserved) {
 		t.Fatalf("EOF forged exit: code=%d err=%v", code, err)
+	}
+}
+
+func TestDisconnectAfterStartedIsUnobserved(t *testing.T) {
+	c, peer := startedClient(t)
+	_ = peer.Close()
+	if code, err := c.Wait(testContext(t)); code != 0 || !errors.Is(err, ErrUnobserved) {
+		t.Fatalf("disconnect after started forged exit: code=%d err=%v", code, err)
+	}
+}
+
+func TestValidRootRequiresWindowsInstallPath(t *testing.T) {
+	for _, root := range []string{`C:\synthetic`, `C:/synthetic`, `\\server\share`} {
+		if !validRoot(root) {
+			t.Errorf("valid Windows root rejected: %q", root)
+		}
+	}
+	for _, root := range []string{"", "relative", `/tmp/synthetic`, `C:relative`, "C:\\bad\x00path"} {
+		if validRoot(root) {
+			t.Errorf("invalid root accepted: %q", root)
+		}
 	}
 }

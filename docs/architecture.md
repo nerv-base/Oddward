@@ -20,6 +20,7 @@ cmd/launcher
 | 目录 | 职责 |
 |---|---|
 | `cmd/launcher` | 命令行、素材、依赖注入、主窗口、隔离登录界面角色（`--cnlogin-ui`）与隔离游戏内活动叠加层角色（`--cnweb-ui`） |
+| `cmd/cnhelper` | Wine prefix 内的薄 Windows helper：认证后持有 SDK host、启动并绑定固定游戏、转发 broker 消息 |
 | `cmd/stub` | 安装版按版本启动与回退 |
 | `internal/branding` | 原创图标的 SVG、PNG、ICO 源资源及 Go 嵌入数据 |
 | `internal/launcher/state` | Model、Event、Reduce、Present，以及抽卡页、签到页、游戏数据页、海特洛相册与游戏时长规则 |
@@ -85,12 +86,16 @@ cmd/launcher
 
 - `launch`：安装和 SDK 兼容性检查、单实例约束、启动环境、游戏进程身份。
 - `sdkhost`：SDK 管道、宿主窗口和原生回调。
-- `elevatedipc`、`broker`：受限宿主启动、私有 IPC、身份校验及请求转发。
+- `elevatedipc`、`broker`：受限宿主启动、私有 IPC、身份校验及请求转发。`broker` 的协议、客户端和 `EventKind` 与平台无关，Windows 侧保留 `elevatedipc` 装配和 overlay 绑定，helper 复用同一个 `serve` 与消息定义。
+- `helperipc`：Linux 启动器与 `cmd/cnhelper` 之间的 loopback 一次性 token 双向挑战握手；只负责认证并把流交给 broker，不提供帧加密、心跳或重连。
+- `runner`：Linux 侧通过 Proton 启动 `cmd/cnhelper`，负责 runner 路径与进程组生命周期；路径映射到 Wine 的 `Z:`，不关闭 prefix 的 wineserver。
 - `laohu`、`bootcfg`、`cnproto`：登录客户端、配置解析和 SDK 消息编码。
 - `accounts`：DPAPI、私有目录权限及账号保存事务。
 - `loginui`：与独立登录 UI 助手（`oddward.exe --cnlogin-ui`）的有界帧通信。
 - `loginui/state` 与 `loginui/native`：纯 Go + MyGo Native UI 登录窗口与欢迎横幅状态机、DirectComposition 渲染及 Win32 窗口生命周期控制。
 - `weboverlay` 与 `weboverlay/native`：基于 MyGo 内置 Windows Edge WebView2 的隔离普通权限游戏内网页活动叠加层助手（`oddward.exe --cnweb-ui`），不引入任何新增第三方依赖。
+
+helper IPC 由 Linux 侧 `helperipc.Listen` 绑定 `127.0.0.1:0` 并生成每会话 32 字节随机 token，endpoint 和 token 只通过专用环境变量 `ODDWARD_CNHELPER_ENDPOINT` / `ODDWARD_CNHELPER_TOKEN` 交给 runner 启动的 helper，不进入 argv、日志或持久化文件；helper 在连接前读取并立即从自身环境移除，随后启动游戏时不继承。TCP loopback 无法使用 `SO_PEERCRED`，因此不校验对端 UID，同 UID 进程视为可信边界；双方用基于 token 的 HMAC 挑战响应互相确认，认证成功后首个连接独占会话并关闭监听和其他待认证连接，token 随即清零，整体启动超时/取消同样清理。握手有 5 秒单连接超时、整个启动总超时、并发握手上限和固定预认证读取上限；单条连接失败只关闭该连接，不影响合法 helper。首版不提供心跳、重连和额外帧加密。helper 的 `start.root` 使用 Wine 内 Windows 路径语义，helper 自行校验安装和内置 profile 后才启动固定游戏；helper 不启用窗口嵌入。IPC 断开不等于游戏退出：游戏启动后断开只清理连接和挂起请求，helper 保留 SDK host 直到真实游戏退出。
 
 登录预检先按官启程序和桥接 DLL 的完整 SHA-256 配对查[内置表](../internal/cnlogin/cnproto/profile.go)，命中时不请求版本清单。官启 `1.0.7.1216_2` 的桥接构建 `2.0.9.0.1870f4a` 与上一版使用相同的注册版本 `2.0.9.0`，不能只按版本号放行。
 

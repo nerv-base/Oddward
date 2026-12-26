@@ -42,21 +42,46 @@ func newBrokerHost(client brokerHost) *remoteHost {
 	go h.forward()
 	return h
 }
+func brokerEventKind(kind broker.EventKind) HostEventKind {
+	switch kind {
+	case broker.EventRegistration:
+		return HostRegistered
+	case broker.EventQuery:
+		return HostQuery
+	case broker.EventOpenURL:
+		return HostOpenURL
+	case broker.EventGamesUserInfo:
+		return HostGamesUserInfo
+	case broker.EventActivitySetup:
+		return HostActivitySetup
+	case broker.EventWebViewControl:
+		return HostWebViewControl
+	case broker.EventJSResponse:
+		return HostJSResponse
+	case broker.EventLoginRequested:
+		return HostLoginRequested
+	case broker.EventLogout:
+		return HostLogout
+	default:
+		return HostFailure
+	}
+}
+
 func (h *remoteHost) forward() {
 	defer close(h.events)
 	for event := range h.client.Events() {
-		out := HostEvent{Kind: hostKind(event.Kind), Query: event.Query, Err: event.Err}
+		out := HostEvent{Kind: brokerEventKind(event.Kind), Query: event.Query, Err: event.Err}
 		switch event.Kind {
-		case sdkhost.EventRegistration:
+		case broker.EventRegistration:
 			out.Key = laohu.NewDerivedAppKey(event.ConfigKey, event.PreLoginKey)
 			out.ConfigKey = event.ConfigKey
-		case sdkhost.EventOpenURL:
+		case broker.EventOpenURL:
 			out.OpenURL = cloneOpenURLRequest(event.OpenURL)
-		case sdkhost.EventGamesUserInfo, sdkhost.EventActivitySetup:
+		case broker.EventGamesUserInfo, broker.EventActivitySetup:
 			if len(event.Payload) > 0 {
 				out.Payload = append([]byte(nil), event.Payload...)
 			}
-		case sdkhost.EventWebViewControl:
+		case broker.EventWebViewControl:
 			out.WebControl = cnproto.WebViewControl{
 				Identifier: event.WebControl.Identifier,
 				Action:     event.WebControl.Action,
@@ -64,7 +89,7 @@ func (h *remoteHost) forward() {
 				Params:     append([]byte(nil), event.WebControl.Params...),
 				SeqID:      event.WebControl.SeqID,
 			}
-		case sdkhost.EventJSResponse:
+		case broker.EventJSResponse:
 			out.JSResponse = cnproto.JSResponse{
 				CallbackID:  event.JSResponse.CallbackID,
 				Identifier:  event.JSResponse.Identifier,
