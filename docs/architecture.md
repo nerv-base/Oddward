@@ -73,7 +73,7 @@ cmd/launcher
 
 ## 统计与反馈
 
-入口将启动器的网络配置传给 system.NewTelemetry。接收地址由 buildinfo.TelemetryURL 固定，要求 HTTPS 和有效版本，禁止重定向。发行构建配置见[统计与反馈](building.md#统计与反馈)。接收端和管理后台独立维护。
+入口将启动器的网络配置传给 system.NewTelemetry。发行构建默认将 `https://api.oddward.org` 写入 buildinfo.TelemetryURL，使用统计和问题报告分别提交到 `/v1/active` 和 `/v1/reports`。客户端要求 HTTPS 和有效版本，禁止重定向。发行构建配置见[统计与反馈](building.md#统计与反馈)。接收端和管理后台独立维护。
 
 首次安装或版本变化时，state.WelcomePrompt 保存预勾选草稿。问候弹窗等待其他启动弹窗结束。确认后统计选项和版本一起写入 radio.json，写入成功才调度统计。拒绝和 Esc 关闭统计，保存失败时可重试。参与统计的客户端在启动和 UTC 日界触发，按月更换 128 位随机标识，按日确认去重。关闭取消调度并清理本机标识。
 

@@ -17,7 +17,7 @@ param(
     [string]$OutDir = 'artifacts/release',
     [switch]$Unsigned,
     [switch]$NoInstaller,
-    [string]$TelemetryURL = 'https://oddward-api.nerv-base.com'
+    [string]$TelemetryURL = 'https://api.oddward.org'
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
