@@ -286,6 +286,22 @@ func TestBuildPlanReconsidersTargetsSharingPatchBlob(t *testing.T) {
 	}
 }
 
+func TestGonePakUsesUnprobedCAS(t *testing.T) {
+	pak, target := Object{midHash, 100}, Object{newHash, 10}
+	m := &ResList{Tag: "baseTag", Packages: []Package{{Pak: pak, Entries: []Entry{
+		{Path: "game/a", Pak: pak, MD5: target.MD5, Size: target.Size},
+	}}}}
+	avail := AvailabilitySnapshot{Objects: map[Object]ObjectStatus{pak: StatusGone}}
+	p, err := BuildPlan(m, nil, planLocal{}, Capabilities{}, avail, roomyBudget())
+	if err != nil || len(p.Targets) != 1 || p.Targets[0].Full.Kind != SourceCAS || p.Targets[0].Full.Object != target {
+		t.Fatalf("包已撤回时应尝试独立资源: %+v %v", p, err)
+	}
+	avail.Objects[target] = StatusGone
+	if _, err := BuildPlan(m, nil, planLocal{}, Capabilities{}, avail, roomyBudget()); err == nil {
+		t.Fatal("两个来源均已撤回")
+	}
+}
+
 func TestBuildPlanPreservesFullAlternateAfterPatch(t *testing.T) {
 	old, target, pak := Object{oldHash, 1000}, Object{newHash, 2000}, Object{midHash, 2500}
 	m := &ResList{Tag: "baseTag", CheckHash: "current", Packages: []Package{

@@ -177,7 +177,16 @@ func (f *fileTransfer) ranges(ctx context.Context) error {
 	var wg sync.WaitGroup
 	var first error
 	var once sync.Once
-	for n := 0; n < min(f.engine.options.Parameters.ConnectionsPerFile, int(count)); n++ {
+	workers := f.engine.options.Parameters.ConnectionsPerFile
+	limits := &f.engine.admission
+	limits.mu.Lock()
+	priority := limits.priority == f.transfer.Object && limits.priority.Size > 0
+	limits.mu.Unlock()
+	if priority {
+		workers = largePatchConnections
+		defer limits.setPriority(gameres.Object{})
+	}
+	for n := 0; n < min(workers, int(count)); n++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

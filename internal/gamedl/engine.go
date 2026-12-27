@@ -100,7 +100,9 @@ func New(o Options) (*Engine, error) {
 	}
 	client := *o.Client
 	o.Client = &client
-	eng := &Engine{options: o, root: root, store: store, lease: lease, ownsLease: owned, connections: make(chan struct{}, 32), admission: concurrencyLimits{files: p.FilesInFlight, connections: p.ConnectionsPerFile}, degraded: map[string]time.Time{}, hostFailures: map[string]int{}, stamps: map[string]BlobStamp{}}
+	// 复用全局连接池约束借用上限。临时降低文件准入时，已准入文件仍可完成传输。
+	capacity := min(32, p.FilesInFlight*p.ConnectionsPerFile)
+	eng := &Engine{options: o, root: root, store: store, lease: lease, ownsLease: owned, connections: make(chan struct{}, capacity), admission: concurrencyLimits{files: p.FilesInFlight, connections: p.ConnectionsPerFile}, degraded: map[string]time.Time{}, hostFailures: map[string]int{}, stamps: map[string]BlobStamp{}}
 	eng.limiter.init(p.RateLimitKiB * 1024)
 	eng.loadStamps()
 	return eng, nil
@@ -488,6 +490,11 @@ func (e *Engine) run(ctx context.Context, task Task, report func(Progress), read
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	runTransfers := func(pending []int) error {
+		params := e.options.Parameters
+		if e.options.PrioritizeLargePatch && task.Kind == TaskUpdateFiles && params.FilesInFlight == 4 && params.ConnectionsPerFile == 4 {
+			e.admission.setPriority(prioritizeLargePatch(task, pending))
+			defer e.admission.setPriority(gameres.Object{})
+		}
 		indices := make(chan int, len(pending))
 		for _, i := range pending {
 			indices <- i

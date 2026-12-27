@@ -223,40 +223,28 @@ func (s *Store) PlanTargets(ctx context.Context, root string) ([]InstallTarget, 
 		entries[e.Path] = e
 	}
 	usable := make([]bool, len(record.Targets))
-	var rehashChanged []int
-	for i, t := range record.Targets {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
+	// 每个工作协程只写自己的下标，收齐后仍按安装记录顺序生成计划。
+	err = txnRunParallel(ctx, len(record.Targets), func(ctx context.Context, i int) error {
+		t := record.Targets[i]
 		entry, exists := entries[t.Path]
-		if exists {
-			if verifyMatches(r, t, entry) {
-				usable[i] = true
-				continue
-			}
-			if st, serr := txnStatStamp(r, t.Path); serr == nil && st.Size == t.Size {
-				rehashChanged = append(rehashChanged, i)
-			}
-			continue
-		}
-		if st, serr := txnStatStamp(r, t.Path); serr == nil && st.Size == t.Size {
+		if exists && verifyMatches(r, t, entry) {
 			usable[i] = true
-		}
-	}
-	if len(rehashChanged) > 0 {
-		if err := txnRunParallel(ctx, len(rehashChanged), func(pctx context.Context, k int) error {
-			idx := rehashChanged[k]
-			_, mismatch, herr := verifyHashFile(pctx, r, record.Targets[idx], nil)
-			if herr != nil {
-				return herr
-			}
-			if mismatch == "" {
-				usable[idx] = true
-			}
 			return nil
-		}); err != nil {
-			return nil, err
 		}
+		st, err := txnStatStamp(r, t.Path)
+		if err != nil || st.Size != t.Size {
+			return nil
+		}
+		if !exists {
+			usable[i] = true
+			return nil
+		}
+		_, mismatch, err := verifyHashFile(ctx, r, t, nil)
+		usable[i] = err == nil && mismatch == ""
+		return err
+	})
+	if err != nil {
+		return nil, err
 	}
 	out := make([]InstallTarget, 0, len(record.Targets))
 	for i, t := range record.Targets {

@@ -332,22 +332,11 @@ func SyncOfficialMetadata(ctx context.Context, root string, cfg gameres.Config, 
 				return nil
 			}
 			seen[key] = true
-			if err := txnSafe(r, normalized, false); err != nil {
-				return err
-			}
-			st, err := r.Stat(normalized)
-			if err != nil {
-				return err
-			}
-			if !st.Mode().IsRegular() || st.Size() != size {
-				return fmt.Errorf("official sync target mismatch: %s", normalized)
-			}
 			list = append(list, officialSyncEntry{
-				path:      normalized,
-				md5:       strings.ToLower(hash),
-				size:      size,
-				timestamp: st.ModTime().Unix(),
-				blocks:    blocks,
+				path:   normalized,
+				md5:    strings.ToLower(hash),
+				size:   size,
+				blocks: blocks,
 			})
 			totalSize += size
 			return nil
@@ -363,6 +352,25 @@ func SyncOfficialMetadata(ctx context.Context, root string, cfg gameres.Config, 
 					return nil, 0, err
 				}
 			}
+		}
+		// 先按清单顺序去重，再并发核对磁盘文件。所有检查完成前不发布元数据。
+		err := txnRunParallel(ctx, len(list), func(_ context.Context, i int) error {
+			entry := &list[i]
+			if err := txnSafe(r, entry.path, false); err != nil {
+				return err
+			}
+			st, err := r.Stat(entry.path)
+			if err != nil {
+				return err
+			}
+			if !st.Mode().IsRegular() || st.Size() != entry.size {
+				return fmt.Errorf("official sync target mismatch: %s", entry.path)
+			}
+			entry.timestamp = st.ModTime().Unix()
+			return nil
+		})
+		if err != nil {
+			return nil, 0, err
 		}
 		return list, totalSize, nil
 	}

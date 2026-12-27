@@ -49,7 +49,7 @@ func admissionFixture(t *testing.T) (*gamedl.Engine, gamedl.Task, <-chan request
 	t.Cleanup(server.Close)
 	e, err := gamedl.New(gamedl.Options{DB: testDB(t), WorkRoot: t.TempDir(), StateRoot: t.TempDir(), Client: server.Client(), Resolve: func(_ context.Context, s gameres.Source) ([]string, error) {
 		return []string{server.URL + "/" + s.Object.MD5}, nil
-	}, Parameters: gamedl.Parameters{ChunkSize: 1 << 20, FilesInFlight: 4, ConnectionsPerFile: 4}})
+	}, PrioritizeLargePatch: true, Parameters: gamedl.Parameters{ChunkSize: 1 << 20, FilesInFlight: 4, ConnectionsPerFile: 4}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,6 +89,31 @@ func runAdmissions(t *testing.T, e *gamedl.Engine, task gamedl.Task) {
 		}
 	})
 }
+func TestLargePatchAdmission(t *testing.T) {
+	e, task, events := admissionFixture(t)
+	task.Kind = gamedl.TaskUpdateFiles
+	for i, size := range []int64{256 << 20, 300 << 20} {
+		tr := &task.Transfers[i]
+		tr.Object.Size = size
+		tr.Source = gameres.Source{Kind: gameres.SourcePatchBlob, Object: tr.Object, Size: size}
+	}
+	runAdmissions(t, e, task)
+	counts := map[string]int{}
+	for range 16 {
+		counts[nextAdmission(t, events).object]++
+	}
+	noAdmission(t, events)
+	for i, tr := range task.Transfers {
+		want := 3
+		if i == 1 {
+			want = 7
+		}
+		if counts[tr.Object.MD5] != want {
+			t.Fatalf("文件 %d 准入数量 %v，期望 %d", i, counts, want)
+		}
+	}
+}
+
 func TestLiveConcurrencyGrowthWakesFileAndConnectionWaiters(t *testing.T) {
 	e, task, events := admissionFixture(t)
 	if err := e.SetConcurrencyLimits(1, 1); err != nil {

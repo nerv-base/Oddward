@@ -165,6 +165,18 @@ func TestPatchDownloadFallbackPreservesValidRoutesAndUsesCurrentBudget(t *testin
 	}
 }
 
+func TestDownloadDeferredCASAfterPakFailure(t *testing.T) {
+	h := newPatchAdapterHarness(t)
+	data := []byte("entry")
+	id := h.serve(data)
+	source := gameres.Source{Kind: gameres.SourcePakRange, Object: adapterObject([]byte("missing container")), Size: id.Size}
+	choice := patchTransferChoice{transfer: gamedl.Transfer{Object: id, Source: source}}
+	if err := h.b.runPatchDownload(t.Context(), h.p, h.e, choice); err != nil {
+		t.Fatal(err)
+	}
+	h.assertBlob(t, data)
+}
+
 func TestPatchDownloadFallbackOrdinaryPakUsesCAS(t *testing.T) {
 	h := newPatchAdapterHarness(t)
 	data := []byte("full CAS alternate")

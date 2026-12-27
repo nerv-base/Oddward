@@ -60,6 +60,23 @@ func TestDownloadAvailabilityUsesBoundedHEADAndRecognizesOnlyDefinitiveResults(t
 	}
 }
 
+func TestDownloadProbeDefersPakEntryCAS(t *testing.T) {
+	pak := adapterObject([]byte("container"))
+	entry := adapterObject([]byte("file"))
+	standalone := adapterObject([]byte("standalone"))
+	pack := gameres.Package{Pak: pak, Entries: []gameres.Entry{{Path: "a", MD5: entry.MD5, Size: entry.Size}}}
+	for _, m := range []gameres.ResList{
+		{Packages: []gameres.Package{pack}},
+		{Tags: []gameres.TagGroup{{Packages: []gameres.Package{pack}}}},
+	} {
+		m.Files = []gameres.File{{Path: "b", MD5: standalone.MD5, Size: standalone.Size}}
+		got := downloadProbeCandidates(m, nil, downloadLocal{}, false)
+		if len(got) != 2 || got[0] != pak || got[1] != standalone {
+			t.Fatalf("主来源探测包含备用对象或漏掉独立文件: %v", got)
+		}
+	}
+}
+
 func TestDownloadProbeCandidatesSkipsUnreachableHistoricalPatchEdges(t *testing.T) {
 	installedA := adapterObject([]byte("installed-a"))
 	midA := adapterObject([]byte("mid-a"))

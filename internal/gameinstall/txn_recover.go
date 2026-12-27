@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -671,6 +672,22 @@ func txnCleanupEvidence(ctx context.Context, r *txnRoots, j *txnJournal, ledger 
 		return nil
 	})
 }
+
+// 只有能安全打开且读到目录末尾时，才省去逐项删除。最终仍须成功移除目录。
+func txnStageEmpty(work *os.Root, j *txnJournal) bool {
+	name := txnDir(j) + "/staged"
+	if txnSafe(work, name, false) != nil {
+		return false
+	}
+	dir, err := work.Open(name)
+	if err != nil {
+		return false
+	}
+	defer dir.Close()
+	entries, err := dir.ReadDir(1)
+	return err == io.EOF && len(entries) == 0
+}
+
 func (s *Store) txnClear(ctx context.Context, r *txnRoots, j *txnJournal, in TxnInput, published bool, ledger *txnLedger) error {
 	if ledger == nil {
 		ledger = newTxnLedger()
@@ -681,6 +698,7 @@ func (s *Store) txnClear(ctx context.Context, r *txnRoots, j *txnJournal, in Txn
 			return err
 		}
 	}
+	skipStage := published && in.Checkpoint == nil && txnStageEmpty(r.work, j)
 	for i, e := range j.Files {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -719,8 +737,8 @@ func (s *Store) txnClear(ctx context.Context, r *txnRoots, j *txnJournal, in Txn
 				}
 			}
 		}
-		stage := txnStage(j, i)
-		if e.Target != nil {
+		if !skipStage && e.Target != nil {
+			stage := txnStage(j, i)
 			if published && in.Checkpoint == nil {
 				if err := r.work.Remove(stage); err != nil && !errors.Is(err, os.ErrNotExist) {
 					return txnCleanupIO{err}

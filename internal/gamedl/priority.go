@@ -9,6 +9,27 @@ import (
 	"github.com/nerv-base/Oddward/internal/gameres"
 )
 
+// 只为一个仍需下载至少 256 MiB 的补丁借用连接。断点抵扣后重新选择，
+// 保持其他文件的相对顺序，避免优先对象排队时空占预算。
+func prioritizeLargePatch(task Task, pending []int) gameres.Object {
+	best := -1
+	var largest int64
+	for pos, i := range pending {
+		tr := task.Transfers[i]
+		remaining := tr.Object.Size - tr.BytesDone
+		if tr.Source.Kind == gameres.SourcePatchBlob && remaining >= 256<<20 && remaining > largest {
+			best, largest = pos, remaining
+		}
+	}
+	if best < 0 {
+		return gameres.Object{}
+	}
+	index := pending[best]
+	copy(pending[1:best+1], pending[:best])
+	pending[0] = index
+	return task.Transfers[index].Object
+}
+
 // 首位按抵扣断点后的待传体积保留。其余按解锁工作量与单位字节收益的
 // 几何平均数排序，避免高压缩率的小任务把最长重建推到下载尾段。
 func orderPatchTransfers(task Task, pending []int) {

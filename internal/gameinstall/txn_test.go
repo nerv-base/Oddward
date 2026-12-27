@@ -107,6 +107,29 @@ func txnAssertNew(t *testing.T, root string) {
 		t.Fatalf("pruned file survived: %v", e)
 	}
 }
+func TestTxnStageEmptyRequiresReadableEmptyDirectory(t *testing.T) {
+	root := t.TempDir()
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	j := &txnJournal{TxnID: "stage-test"}
+	if txnStageEmpty(r, j) {
+		t.Fatal("缺失目录不能视为空目录")
+	}
+	if err := os.MkdirAll(filepath.Join(root, txnDir(j), "staged"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if !txnStageEmpty(r, j) {
+		t.Fatal("未识别空暂存目录")
+	}
+	txnPut(t, root, txnStage(j, 1), "pending")
+	if txnStageEmpty(r, j) {
+		t.Fatal("仍有暂存文件时必须逐项清理")
+	}
+}
+
 func TestTxnUpdatePublishesCompleteCandidateAndPrunes(t *testing.T) {
 	s, in, _ := txnFixture(t)
 	st, e := s.Commit(context.Background(), in)

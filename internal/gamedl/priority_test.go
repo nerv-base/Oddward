@@ -2,11 +2,81 @@
 package gamedl
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"testing"
+	"testing/synctest"
 
 	"github.com/nerv-base/Oddward/internal/gameres"
 )
+
+func TestLargePatchReturnsConnectionsOnRangeExit(t *testing.T) {
+	for _, cancelled := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			engine := &Engine{options: Options{Parameters: Parameters{FilesInFlight: 4, ConnectionsPerFile: 4}}}
+			limits := &engine.admission
+			patch := gameres.Object{Size: 256 << 20}
+			limits.setPriority(patch)
+			if err := engine.SetConcurrencyLimits(2, 2); err != nil {
+				t.Fatal(err)
+			}
+			if limits.requestLimitLocked(patch) != 2 {
+				t.Fatal("调度器收紧后大补丁仍在借用连接")
+			}
+			if err := engine.SetConcurrencyLimits(4, 4); err != nil {
+				t.Fatal(err)
+			}
+			other := &fileTransfer{activeRequests: 3}
+			done := make(chan error, 1)
+			go func() { done <- limits.acquire(t.Context(), other) }()
+			synctest.Wait()
+			if len(done) != 0 {
+				t.Fatal("优先补丁结束前其他文件已借回连接")
+			}
+
+			// 使用已完成的位图或取消的请求，直接覆盖范围工作协程退出和唤醒路径。
+			bm := newBitmap(patch, 8<<20)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if cancelled {
+				cancel()
+			} else {
+				for i := range bm.count {
+					bm.set(i)
+				}
+			}
+			f := &fileTransfer{engine: engine, transfer: Transfer{Object: patch}, bm: bm}
+			if err := f.ranges(ctx); !errors.Is(err, ctx.Err()) {
+				t.Fatalf("范围请求退出错误: %v", err)
+			}
+			synctest.Wait()
+			if len(done) != 1 || <-done != nil || other.activeRequests != 4 {
+				t.Fatal("补丁退出后未唤醒等待第四路连接的文件")
+			}
+			limits.release(other)
+		})
+	}
+}
+
+func TestLargePatchPriorityUsesRemainingBytes(t *testing.T) {
+	task := Task{}
+	for i, size := range []int64{600, 500, 300, 256} {
+		tr := Transfer{Object: gameres.Object{Size: size << 20}}
+		if i > 0 {
+			tr.Source.Kind = gameres.SourcePatchBlob
+		}
+		task.Transfers = append(task.Transfers, tr)
+	}
+	task.Transfers[1].BytesDone = 450 << 20
+	pending := []int{0, 1, 2, 3}
+	if got := prioritizeLargePatch(task, pending); got != task.Transfers[2].Object || !slices.Equal(pending, []int{2, 0, 1, 3}) {
+		t.Fatalf("优先补丁或其余顺序错误: %v %v", got, pending)
+	}
+	if got := prioritizeLargePatch(task, pending[1:3]); got.Size != 0 {
+		t.Fatalf("断点不足阈值仍借用连接: %v", got)
+	}
+}
 
 func TestDependencyPriorityRetainsLongest(t *testing.T) {
 	task := Task{}

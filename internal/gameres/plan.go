@@ -687,10 +687,11 @@ func chooseResource(r planResource, checkHash string, g *PatchGraph, local Local
 func fullCandidate(t Target, r planResource, current Object, avail AvailabilitySnapshot, b BudgetInput) candidate {
 	t.Action, t.Full = ActionFull, r.full
 	cas := Source{Kind: SourceCAS, Object: r.id, Size: r.id.Size}
-	if t.Full.Kind == SourcePakRange && avail.Objects[r.id] == StatusReachable {
-		if avail.Objects[t.Full.Object] == StatusGone {
+	if t.Full.Kind == SourcePakRange {
+		// 包已撤回时，独立对象沿用普通文件的规则，只有明确撤回才排除。
+		if avail.Objects[t.Full.Object] == StatusGone && avail.Objects[r.id] != StatusGone {
 			t.Full = cas
-		} else {
+		} else if avail.Objects[r.id] == StatusReachable {
 			t.Fallback = &Fallback{Action: ActionFull, Full: cas, Reason: "use target CAS if Pak range fails"}
 		}
 	}

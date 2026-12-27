@@ -81,6 +81,7 @@ func (b *GameDownloadBackend) newDownloadEngine(ctx context.Context, p *download
 	return gamedl.New(gamedl.Options{
 		DB: b.DB, WorkRoot: p.engineRoot(), StateRoot: b.taskRoot(p.key), Client: metadata.client, Resolve: metadata.resolve(p.delivery.Branch), Lease: lease,
 		Parameters: params, UserAgent: "Oddward/" + b.Version,
+		PrioritizeLargePatch: p.kind == state.DownloadUpdate,
 	})
 }
 

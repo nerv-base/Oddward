@@ -351,6 +351,10 @@ func (b *GameDownloadBackend) runPatchDownload(ctx context.Context, p *downloadP
 	sources := []gameres.Source{choice.transfer.Source}
 	if choice.alternate.Kind != 0 && choice.alternate != choice.transfer.Source {
 		sources = append(sources, choice.alternate)
+	} else if choice.transfer.Source.Kind == gameres.SourcePakRange {
+		// 只有包范围下载失败才请求备用对象。仍由下载引擎核验大小和完整摘要。
+		id := choice.transfer.Object
+		sources = append(sources, gameres.Source{Kind: gameres.SourceCAS, Object: id, Size: id.Size})
 	}
 	var last error
 	for _, source := range sources {

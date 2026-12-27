@@ -335,6 +335,24 @@ func TestSyncTrustedTargetsReusesPriorManifestFingerprintsAndPersists(t *testing
 	}
 }
 
+func TestPlanTargetsOrderAndCancellation(t *testing.T) {
+	s, in, old := txnFixture(t)
+	got, err := s.PlanTargets(t.Context(), in.Root)
+	if err != nil || len(got) != len(old.Targets) {
+		t.Fatalf("计划目标 %v: %v", got, err)
+	}
+	for i, target := range got {
+		if target.Path != old.Targets[i].Path {
+			t.Fatalf("第 %d 项顺序变更: %s", i, target.Path)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if got, err := s.PlanTargets(ctx, in.Root); !errors.Is(err, context.Canceled) || got != nil {
+		t.Fatalf("取消后返回了部分结果: %v %v", got, err)
+	}
+}
+
 func TestPlanTargetsMetadataAdoptedWithoutVerifyJSONSkipsHashing(t *testing.T) {
 	root, _ := adoptFixture(t)
 	s := adoptStore(t)

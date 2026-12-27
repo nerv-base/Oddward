@@ -131,7 +131,7 @@ func downloadProbeCandidates(manifest gameres.ResList, graph *gameres.PatchGraph
 	needed := func(path string, object gameres.Object) bool {
 		return !local.Trusted(path, object) && !local.Cached(object)
 	}
-	// Probe Pak containers first, then entry CAS counterparts and standalone files.
+	// 包内文件先走范围请求，仅在包不可用时尝试独立对象。
 	addPackages := func(packages []gameres.Package) {
 		for _, pack := range packages {
 			for _, entry := range pack.Entries {
@@ -152,20 +152,6 @@ func downloadProbeCandidates(manifest gameres.ResList, graph *gameres.PatchGraph
 				objects = append(objects, entry.Blob)
 			}
 		}
-	}
-	addEntries := func(packages []gameres.Package) {
-		for _, pack := range packages {
-			for _, entry := range pack.Entries {
-				object := gameres.Object{MD5: entry.MD5, Size: entry.Size}
-				if needed(entry.Path, object) {
-					objects = append(objects, object)
-				}
-			}
-		}
-	}
-	addEntries(manifest.Packages)
-	for _, tg := range manifest.Tags {
-		addEntries(tg.Packages)
 	}
 	for _, file := range manifest.Files {
 		object := gameres.Object{MD5: file.MD5, Size: file.Size}

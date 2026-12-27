@@ -29,6 +29,8 @@ type Options struct {
 	Resolve    ResolveURLs
 	Parameters Parameters
 	UserAgent  string
+	// 正式更新可在默认 4×4 请求预算内向一个大补丁倾斜连接。
+	PrioritizeLargePatch bool
 	// Lease lets an orchestrator hold one installation lock across download,
 	// rebuild and commit. Close the engine before releasing the caller's lease.
 	Lease *Lease
