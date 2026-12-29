@@ -20,6 +20,13 @@ const (
 	homeStaminaPillHeight float32 = 36
 )
 
+var staminaPopoverTransition = &ui.Transition{
+	Pose:         true,
+	Opacity:      true,
+	Animation:    ui.Animation{Duration: 160 * time.Millisecond},
+	ExitDuration: 120 * time.Millisecond,
+}
+
 // homeStaminaAvailable reports whether the live stamina pill should appear in
 // the bottom-right Command Deck.
 func (s *Shell) homeStaminaAvailable() (state.StaminaForecast, bool) {
@@ -125,12 +132,7 @@ func (s *Shell) homeStaminaPillMount() {
 			panelAttrs = append(panelAttrs,
 				style.Enter(style.Y(10), style.Opacity(0)),
 				style.Exit(style.Y(10), style.Opacity(0)),
-				ui.Animate(&ui.Transition{
-					Pose:         true,
-					Opacity:      true,
-					Animation:    ui.Animation{Duration: 160 * time.Millisecond},
-					ExitDuration: 120 * time.Millisecond,
-				}),
+				ui.Animate(staminaPopoverTransition),
 			)
 		}
 		panel.Style(panelAttrs...).

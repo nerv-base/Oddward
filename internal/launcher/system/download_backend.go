@@ -113,6 +113,28 @@ func (b *GameDownloadBackend) putPlan(root string, plan *downloadPlan) {
 	}
 	b.plans[strings.ToUpper(root)] = plan
 }
+
+// ForgetInstallDraft 由首装对话框在切换目录或放弃规划时调用。
+func (b *GameDownloadBackend) ForgetInstallDraft(root string) {
+	if p := b.getPlan(root); p != nil && p.kind == state.DownloadInstall && p.resumeTask == nil {
+		b.forgetPlan(root, p)
+	}
+}
+
+func invalidPlan(err error) bool {
+	return errors.Is(err, gameinstall.ErrStaleState) || errors.Is(err, gameinstall.ErrRecoveryRequired)
+}
+
+// 旧任务退出时只回收自己使用的计划，避免误删同一目录的新规划。
+func (b *GameDownloadBackend) forgetPlan(root string, plan *downloadPlan) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	key := strings.ToUpper(root)
+	if b.plans[key] == plan {
+		delete(b.plans, key)
+	}
+}
+
 func (b *GameDownloadBackend) space(path string) (int64, error) {
 	if b.free != nil {
 		return b.free(path)
@@ -222,6 +244,7 @@ func (b *GameDownloadBackend) handleDownloadOperation(ctx context.Context, req l
 	root := req.Root
 	switch req.Effect.Kind {
 	case state.EffectDownloadPlan:
+		b.putPlan(root, nil)
 		return b.planDownload(ctx, req, event, report)
 	case state.EffectDownloadRun, state.EffectPreloadRun:
 		return b.runDownload(ctx, req, event, report)
@@ -232,8 +255,14 @@ func (b *GameDownloadBackend) handleDownloadOperation(ctx context.Context, req l
 	case state.EffectDownloadCommit, state.EffectPreloadApply:
 		return b.commitDownload(ctx, req, event, report)
 	case state.EffectRecoverScan:
+		b.putPlan(root, nil)
 		return b.recoverDownload(ctx, req, event)
 	case state.EffectPreloadCheck, state.EffectPreloadDiscard:
+		if req.Effect.Kind == state.EffectPreloadCheck && req.Effect.Enabled {
+			if p := b.getPlan(root); p != nil && p.kind == state.DownloadPreload {
+				b.forgetPlan(root, p)
+			}
+		}
 		return b.preloadCommand(ctx, req, event, report)
 	}
 	store, err := gameinstall.NewStore(b.DB, filepath.Join(b.StateRoot, "installs"))

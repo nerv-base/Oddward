@@ -19,6 +19,7 @@ const (
 	dirtyStage dirtyMask = 1 << iota
 	dirtyChrome
 	dirtyHomeHero
+	dirtyNews
 	dirtyHomeDock
 	dirtyWish
 	dirtyCheckIn
@@ -29,7 +30,7 @@ const (
 	dirtySettings
 	dirtyOverlay
 	dirtyMediaBar
-	dirtyAll dirtyMask = (1 << 13) - 1
+	dirtyAll dirtyMask = (dirtyMediaBar << 1) - 1
 )
 
 // shellSignals holds all MyGo 1.0 reactive signals and active timer handles for
@@ -47,6 +48,7 @@ type shellSignals struct {
 	stage          *ui.Signal[uint64]
 	chrome         *ui.Signal[uint64]
 	homeHero       *ui.Signal[uint64]
+	news           *ui.Signal[uint64]
 	homeDock       *ui.Signal[uint64]
 	wish           *ui.Signal[uint64]
 	checkin        *ui.Signal[uint64]
@@ -93,6 +95,7 @@ type shellSignals struct {
 	// Cancellable window timers & frame loops.
 	demoLoop            *ui.FrameLoop
 	canvasLoop          *ui.FrameLoop
+	visibilityCancel    func()
 	secondCancel        func()
 	mediaReadyCancel    func()
 	brandingRetryCancel func()
@@ -127,10 +130,12 @@ type shellSignals struct {
 }
 
 type shellReactive struct {
-	uiCtx      atomic.Pointer[ui.Context]
-	pumpQueued atomic.Bool
-	pumping    bool
-	sig        *shellSignals
+	uiCtx        atomic.Pointer[ui.Context]
+	pumpQueued   atomic.Bool
+	pumping      bool
+	suspended    bool
+	pendingDirty dirtyMask
+	sig          *shellSignals
 }
 
 func (s *Shell) ensureSignals() *shellSignals {
@@ -150,6 +155,7 @@ func (s *Shell) ensureSignals() *shellSignals {
 		stage:          ui.NewSignal[uint64](0),
 		chrome:         ui.NewSignal[uint64](0),
 		homeHero:       ui.NewSignal[uint64](0),
+		news:           ui.NewSignal[uint64](0),
 		homeDock:       ui.NewSignal[uint64](0),
 		wish:           ui.NewSignal[uint64](0),
 		checkin:        ui.NewSignal[uint64](0),
@@ -258,6 +264,11 @@ func (s *Shell) markDirty(mask dirtyMask) {
 	if sig == nil {
 		return
 	}
+	// 隐藏窗口没有渲染帧回收旧节点。只合并脏域，后台状态和副作用照常推进。
+	if s.rx.suspended {
+		s.rx.pendingDirty |= mask
+		return
+	}
 	sig.page.Set(s.Model.Page)
 	sig.overlay.Set(s.Model.Overlay)
 	sig.wishLinking.Set(s.Model.Wish.Link.Phase == state.WishLinking)
@@ -289,6 +300,9 @@ func (s *Shell) markDirty(mask dirtyMask) {
 	}
 	if mask&dirtyHomeHero != 0 {
 		bumpCounter(sig.homeHero)
+	}
+	if mask&dirtyNews != 0 {
+		bumpCounter(sig.news)
 	}
 	if mask&dirtyHomeDock != 0 {
 		p := state.Present(s.Model)
@@ -367,12 +381,12 @@ func (s *Shell) notifyModelChange(prev, next state.Model) {
 			mask |= dirtyGameData
 		}
 		if prev.Station.StationPreferences != next.Station.StationPreferences {
-			mask |= dirtyStage | dirtyHomeHero | dirtyHomeDock
+			mask |= dirtyStage | dirtyHomeHero | dirtyNews | dirtyHomeDock
 		}
 	}
 	if prev.Page != next.Page {
 		s.rx.sig.pageDir.Set(pageTransitionDir(prev.Page, next.Page))
-		mask |= dirtyStage | dirtyChrome | dirtyHomeHero | dirtyHomeDock
+		mask |= dirtyStage | dirtyChrome | dirtyHomeHero | dirtyNews | dirtyHomeDock
 		switch next.Page {
 		case state.WishAnalysis:
 			mask |= dirtyWish
@@ -397,7 +411,7 @@ func (s *Shell) notifyModelChange(prev, next state.Model) {
 			s.staminaOpen = false
 			s.playtimeOpen = false
 		}
-		mask |= dirtyOverlay | dirtyChrome | dirtyHomeDock | dirtyHomeHero
+		mask |= dirtyOverlay | dirtyChrome | dirtyHomeDock | dirtyHomeHero | dirtyNews
 	}
 	if prev.AccentFollow != next.AccentFollow || prev.ReducedMotion != next.ReducedMotion ||
 		prev.SystemReducedMotion != next.SystemReducedMotion || prev.Motion != next.Motion ||
@@ -420,10 +434,15 @@ func (s *Shell) notifyModelChange(prev, next state.Model) {
 	}
 	if prev.News != next.News || prev.NewsTab != next.NewsTab || prev.NewsIndex != next.NewsIndex ||
 		prev.NewsRequest != next.NewsRequest || prev.NewsRows != next.NewsRows || prev.NewsBanners != next.NewsBanners ||
-		prev.NewsFromCache != next.NewsFromCache || prev.NewsRefreshing != next.NewsRefreshing ||
-		prev.Detail != next.Detail || prev.DetailTitle != next.DetailTitle || prev.DetailDate != next.DetailDate ||
+		prev.NewsFromCache != next.NewsFromCache || prev.NewsRefreshing != next.NewsRefreshing {
+		mask |= dirtyNews
+		if next.Overlay == state.NewsDetails {
+			mask |= dirtyOverlay
+		}
+	}
+	if prev.Detail != next.Detail || prev.DetailURL != next.DetailURL || prev.DetailTitle != next.DetailTitle || prev.DetailDate != next.DetailDate ||
 		prev.DetailBody != next.DetailBody || prev.DetailError != next.DetailError || prev.DetailItem != next.DetailItem {
-		mask |= dirtyHomeHero | dirtyOverlay
+		mask |= dirtyOverlay
 	}
 	if prev.CheckIn != next.CheckIn {
 		mask |= dirtyCheckIn | dirtyGameData | dirtyHomeDock | dirtyHomeHero
@@ -474,8 +493,8 @@ func (s *Shell) notifyModelChange(prev, next state.Model) {
 	}
 	s.syncFormSignals()
 	s.markDirty(mask)
-	s.syncMediaPlayState()
 	s.rescheduleTimers()
+	s.syncMediaPlayState()
 	if !s.rx.pumping {
 		s.schedulePump()
 	}
@@ -499,6 +518,7 @@ func (s *Shell) stopAllTimers() {
 	if sig.canvasLoop != nil {
 		sig.canvasLoop.Stop()
 	}
+	cancelTimer(&sig.visibilityCancel)
 	cancelTimer(&sig.secondCancel)
 	cancelTimer(&sig.mediaReadyCancel)
 	cancelTimer(&sig.brandingRetryCancel)
@@ -515,6 +535,39 @@ func (s *Shell) rescheduleTimers() {
 	c := s.rx.uiCtx.Load()
 	sig := s.rx.sig
 	if c == nil || sig == nil || s.ctx.Err() != nil {
+		return
+	}
+	// 素材重试和进程观察照常运行，暂停范围仅限界面刷新。
+	if !s.brandingRetryAt.IsZero() && !s.brandingPending && s.Source != nil {
+		if sig.brandingRetryCancel == nil {
+			delay := max(s.brandingRetryAt.Sub(c.Now()), time.Millisecond)
+			sig.brandingRetryCancel = c.After(delay, func() {
+				sig.brandingRetryCancel = nil
+				s.pump()
+			})
+		}
+	} else {
+		cancelTimer(&sig.brandingRetryCancel)
+	}
+
+	// 静态窗口开始播放或计时时立即检查，后续由同一个低频计时器复查。
+	if s.WindowOccluded != nil && !s.rx.suspended && sig.visibilityCancel == nil {
+		s.checkVisibility(c)
+	}
+	if s.rx.suspended {
+		cancelTimer(&sig.secondCancel)
+		cancelTimer(&sig.mediaReadyCancel)
+		cancelTimer(&sig.transferCancel)
+		cancelTimer(&sig.mediaBarCancel)
+		cancelTimer(&sig.galleryVideoCancel)
+		cancelTimer(&sig.bannerWheelCancel)
+		s.rescheduleBannerRotation(c)
+		if sig.demoLoop != nil {
+			sig.demoLoop.Stop()
+		}
+		if sig.canvasLoop != nil {
+			sig.canvasLoop.Stop()
+		}
 		return
 	}
 	// 仅在有实测值时排一次到期检查。连续采样延后期限，无需逐秒唤醒首页。
@@ -542,31 +595,11 @@ func (s *Shell) rescheduleTimers() {
 	}
 
 	// 1-second timer for running game duration, stamina countdown, or SMS cooldown.
-	needSecond := s.Model.PlayTime.UndoID != 0 || s.Model.Download.GameRunning || s.Model.PlayTime.ActiveRunning ||
-		(s.Model.Wish.Link.Phase == state.WishLinking && s.Model.Wish.Link.Step == state.WishLinkPhone && state.WishLinkCooldown(s.Model.Wish.Link.SMSUntil, s.now) > 0)
-	if !needSecond && s.Model.Page == state.Home && s.Model.Overlay == state.NoOverlay && s.Model.CheckIn.Linked && !s.Model.CheckIn.NeedsRelink {
-		if f, ok := state.ForecastStamina(s.Model.CheckIn.Role, s.now); ok && !f.Full {
-			needSecond = true
-		}
-	}
-	if needSecond {
+	if s.needsSecond() {
 		if sig.secondCancel == nil {
 			sig.secondCancel = c.After(time.Second, func() {
 				sig.secondCancel = nil
-				s.now = c.Now()
-				if s.Model.PlayTime.UndoID != 0 && !s.now.Before(s.Model.PlayTime.UndoUntil) {
-					s.Dispatch(state.Event{Kind: state.PlayTimeExpire, Now: s.now})
-				}
-				if s.Model.PlayTime.ActiveRunning {
-					today := s.now.Local().Format("2006-01-02")
-					if s.playtime.lastTickDate != "" && s.playtime.lastTickDate != today {
-						s.Dispatch(state.Event{Kind: state.PlayTimeLoad, Now: s.now})
-					}
-					s.playtime.lastTickDate = today
-				} else {
-					s.playtime.lastTickDate = ""
-				}
-				s.markDirty(dirtyHomeDock | dirtyOverlay)
+				s.refreshClock(c)
 				s.rescheduleTimers()
 			})
 		}
@@ -575,7 +608,7 @@ func (s *Shell) rescheduleTimers() {
 	}
 
 	// Media player readiness polling (only while loading or swapping nextPlayer).
-	needMediaReady := !s.Model.MediaPreview && (s.nextPlayer != nil || (s.Player != nil && s.Model.Media == state.MediaLoading))
+	needMediaReady := s.backgroundVisible() && (s.nextPlayer != nil || (s.Player != nil && s.Model.Media == state.MediaLoading))
 	if needMediaReady {
 		if sig.mediaReadyCancel == nil {
 			sig.mediaReadyCancel = c.After(50*time.Millisecond, func() {
@@ -585,19 +618,6 @@ func (s *Shell) rescheduleTimers() {
 		}
 	} else {
 		cancelTimer(&sig.mediaReadyCancel)
-	}
-
-	// Branding retry timer.
-	if !s.brandingRetryAt.IsZero() && !s.brandingPending && s.Source != nil {
-		if sig.brandingRetryCancel == nil {
-			delay := max(s.brandingRetryAt.Sub(c.Now()), time.Millisecond)
-			sig.brandingRetryCancel = c.After(delay, func() {
-				sig.brandingRetryCancel = nil
-				s.pump()
-			})
-		}
-	} else {
-		cancelTimer(&sig.brandingRetryCancel)
 	}
 
 	// Media bar leaving deadline timer.
@@ -632,15 +652,58 @@ func (s *Shell) rescheduleTimers() {
 	}
 }
 
+func (s *Shell) needsSecond() bool {
+	needSecond := s.Model.PlayTime.UndoID != 0 || s.Model.Download.GameRunning || s.Model.PlayTime.ActiveRunning ||
+		(s.Model.Wish.Link.Phase == state.WishLinking && s.Model.Wish.Link.Step == state.WishLinkPhone && state.WishLinkCooldown(s.Model.Wish.Link.SMSUntil, s.now) > 0)
+	if needSecond || s.Model.Page != state.Home || s.Model.Overlay != state.NoOverlay {
+		return needSecond
+	}
+	f, ok := s.homeStaminaAvailable()
+	return ok && !f.Full
+}
+
+func (s *Shell) refreshClock(c *ui.Context) {
+	s.now = c.Now()
+	if s.Model.PlayTime.UndoID != 0 && !s.now.Before(s.Model.PlayTime.UndoUntil) {
+		s.Dispatch(state.Event{Kind: state.PlayTimeExpire, Now: s.now})
+	}
+	if s.Model.PlayTime.ActiveRunning {
+		today := s.now.Local().Format("2006-01-02")
+		if s.playtime.lastTickDate != "" && s.playtime.lastTickDate != today {
+			s.Dispatch(state.Event{Kind: state.PlayTimeLoad, Now: s.now})
+		}
+		s.playtime.lastTickDate = today
+	} else {
+		s.playtime.lastTickDate = ""
+	}
+	s.markDirty(dirtyHomeDock | dirtyOverlay)
+}
+
+func (s *Shell) backgroundVisible() bool {
+	// 电台的子页面和主页一样，均有不透明底层。
+	return !s.Model.MediaPreview && !s.Model.CustomBackground && (s.BackgroundOverride || !s.stationTheme()) && s.Model.Page != state.LauncherSettings &&
+		!(s.Model.Page == state.Gallery && (s.Model.Gallery.ViewerOpen || (s.Model.Gallery.ViewMode == state.GalleryViewCanvas && len(s.gallery.assets) > 0)))
+}
+
 func (s *Shell) syncMediaPlayState() {
-	if s.Player != nil && !s.Model.MediaPreview {
-		occluded := s.radioHome() || s.Model.Page == state.LauncherSettings ||
-			(s.Model.Page == state.Gallery && (s.Model.Gallery.ViewerOpen || (s.Model.Gallery.ViewMode == state.GalleryViewCanvas && len(s.gallery.assets) > 0)))
-		play := !occluded && s.Model.AnimateBackground()
-		if play && !s.Player.Playing() {
-			s.Player.Play()
-		} else if !play && s.Player.Playing() {
-			s.Player.Pause()
+	if s.Model.MediaPreview {
+		return
+	}
+	visible := !s.rx.suspended && s.backgroundVisible()
+	if p := s.Player; p != nil {
+		play := visible && s.Model.AnimateBackground()
+		if play && !p.Playing() {
+			p.Play()
+		} else if !play && p.Playing() {
+			p.Pause()
+		}
+	}
+	if p := s.nextPlayer; p != nil {
+		play := visible && s.Model.Motion && s.motion()
+		if play && !p.Playing() {
+			p.Play()
+		} else if !play && p.Playing() {
+			p.Pause()
 		}
 	}
 }

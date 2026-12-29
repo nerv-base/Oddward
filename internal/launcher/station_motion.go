@@ -91,20 +91,24 @@ func (turn coverTurn) wave(t float64, i int) float32 {
 
 type stationIndicator uint8
 
-const (
-	railIndicator stationIndicator = iota
-	poolIndicator
-	sectionIndicator
+var (
+	railIndicator    = newIndicator(0)
+	poolIndicator    = newIndicator(1)
+	sectionIndicator = newIndicator(2)
 )
 
-func (s *Shell) indicatorMotion(id stationIndicator) style.Attr {
+func newIndicator(id stationIndicator) *ui.Transition {
+	return &ui.Transition{
+		Match: id, Position: true, Size: true,
+		Animation: ui.Animation{Duration: selectorDuration, Ease: ui.CubicBezier(.33, 0, .16, 1)},
+	}
+}
+
+func (s *Shell) indicatorMotion(transition *ui.Transition) style.Attr {
 	if !s.motion() {
 		return style.Attr{}
 	}
-	return ui.Animate(&ui.Transition{
-		Match: id, Position: true, Size: true,
-		Animation: ui.Animation{Duration: selectorDuration, Ease: ui.CubicBezier(.33, 0, .16, 1)},
-	})
+	return ui.Animate(transition)
 }
 
 // 延迟返回的封面只走剩余的路程，避免图片加载时重播动效。

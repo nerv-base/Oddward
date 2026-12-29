@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -168,7 +167,7 @@ func (s *Shell) galleryWallMount() {
 				surface.Style(style.Background(style.RGBA(9, 11, 18, .28)))
 			}
 			if !opaque {
-				if attrs := s.fadeTransitionAttrs(180*time.Millisecond, 140*time.Millisecond); len(attrs) > 0 {
+				if attrs := s.fadeTransitionAttrs(galleryFade); len(attrs) > 0 {
 					surface.Style(attrs...)
 				}
 			}

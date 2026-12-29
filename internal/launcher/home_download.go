@@ -275,6 +275,18 @@ func (s *Shell) homeDockIcon(key, label, icon string, act func()) ui.Element {
 	return b.OnClick(act)
 }
 
+var (
+	launchTransition      = &ui.Transition{Shadow: true, Animation: ui.Animation{Duration: 180 * time.Millisecond}}
+	radioLaunchTransition = &ui.Transition{Shadow: true, Pose: true, Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: pageEaseOut}}
+)
+
+func primaryTransition(radio bool) *ui.Transition {
+	if radio {
+		return radioLaunchTransition
+	}
+	return launchTransition
+}
+
 func (s *Shell) homeDockPrimary(p state.Presentation, d state.DownloadPresentation) {
 	c := ui.Current()
 	tone := s.tone()
@@ -299,10 +311,8 @@ func (s *Shell) homeDockPrimary(p state.Presentation, d state.DownloadPresentati
 			style.FocusVisible(style.Of(hoverShadow, style.BorderWidth(1.5), style.BorderColor(fg))),
 		)
 		if s.motion() {
-			transition := &ui.Transition{Shadow: true, Animation: ui.Animation{Duration: 180 * time.Millisecond}}
+			transition := primaryTransition(s.radioHome())
 			if s.radioHome() {
-				transition.Pose = true
-				transition.Animation = ui.Animation{Duration: 120 * time.Millisecond, Ease: pageEaseOut}
 				attrs = append(attrs, style.Pressed(style.Scale(launchPressScale)))
 			}
 			attrs = append(attrs, ui.Animate(transition))

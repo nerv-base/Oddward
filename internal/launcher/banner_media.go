@@ -92,7 +92,7 @@ func (s *Shell) syncBannerMedia() {
 				bitmap = ui.NewBitmap(result.pixels)
 			}
 			b.remember(result.url, bitmap)
-			s.markDirty(dirtyHomeHero)
+			s.markDirty(dirtyNews)
 		default:
 			goto drained
 		}
@@ -144,7 +144,7 @@ drained:
 }
 
 func (s *Shell) selectedBannerImage() string {
-	if s.Model.Page != state.Home || s.Model.Overlay != state.NoOverlay || s.Model.News != state.NewsPresent || s.Model.Closed {
+	if s.Model.Station.HideNews || s.Model.Page != state.Home || s.Model.Overlay != state.NoOverlay || s.Model.News != state.NewsPresent || s.Model.Closed {
 		return ""
 	}
 	_, _, url, ok := s.Model.NewsBanners.At(s.Model.NewsIndex)

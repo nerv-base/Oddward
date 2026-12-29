@@ -34,6 +34,47 @@ var (
 
 type settingsTabBarMatch struct{}
 
+var (
+	pageTransition = &ui.Transition{
+		Pose:         true,
+		Opacity:      true,
+		Animation:    ui.Animation{Duration: pageEnterDuration, Ease: pageEaseOut},
+		ExitDuration: pageExitDuration,
+		ExitEase:     ui.EaseOut,
+	}
+	subpageTransition = &ui.Transition{
+		Pose: true, Opacity: true, Animation: ui.Animation{Duration: sectionEnterDuration, Ease: pageEaseOut},
+	}
+	opaqueSubpageTransition = &ui.Transition{
+		Pose: true, Animation: ui.Animation{Duration: sectionEnterDuration, Ease: pageEaseOut},
+	}
+	sectionTransition = &ui.Transition{
+		Pose:         true,
+		Opacity:      true,
+		Animation:    ui.Animation{Duration: sectionEnterDuration, Ease: pageEaseOut},
+		ExitDuration: sectionExitDuration,
+		ExitEase:     ui.EaseOut,
+	}
+	popupTransition = &ui.Transition{
+		Pose:         true,
+		Opacity:      true,
+		Animation:    ui.Animation{Duration: popupEnterDuration, Ease: pageEaseOut},
+		ExitDuration: popupExitDuration,
+		ExitEase:     ui.EaseOut,
+	}
+	overlayPanelTransition = &ui.Transition{
+		Pose: true, Opacity: true,
+		Animation:    ui.Animation{Duration: overlayEnterDuration, Ease: ui.CubicBezier(.18, .87, .28, 1)},
+		ExitDuration: overlayExitDuration,
+		ExitEase:     ui.CubicBezier(.45, 0, .85, .5),
+	}
+	overlayFade  = newFadeTransition(overlayEnterDuration, overlayExitDuration)
+	backdropFade = newFadeTransition(backdropEnterDuration, backdropExitDuration)
+	locateFade   = newFadeTransition(pageEnterDuration, pageExitDuration)
+	linkStepFade = newFadeTransition(180*time.Millisecond, 110*time.Millisecond)
+	galleryFade  = newFadeTransition(180*time.Millisecond, 140*time.Millisecond)
+)
+
 func pageKey(p state.Page) string {
 	switch p {
 	case state.Home:
@@ -103,13 +144,7 @@ func (s *Shell) pageTransitionAttrs(dir int8) []style.Attr {
 	return []style.Attr{
 		style.Enter(s.pageEnterAttr(dir)),
 		style.Exit(s.pageExitAttr(dir)),
-		ui.Animate(&ui.Transition{
-			Pose:         true,
-			Opacity:      true,
-			Animation:    ui.Animation{Duration: pageEnterDuration, Ease: pageEaseOut},
-			ExitDuration: pageExitDuration,
-			ExitEase:     ui.EaseOut,
-		}),
+		ui.Animate(pageTransition),
 	}
 }
 
@@ -124,13 +159,13 @@ func (s *Shell) subpageArrival(content ui.Element, forward bool) {
 	}
 	prefs := ui.Current().Preferences()
 	fade := !prefs.HighContrast && !prefs.ReduceTransparency
+	transition := opaqueSubpageTransition
 	pose := style.X(dx)
 	if fade {
+		transition = subpageTransition
 		pose = style.Of(pose, style.Opacity(.38))
 	}
-	content.Style(style.Enter(pose), ui.Animate(&ui.Transition{
-		Pose: true, Opacity: fade, Animation: ui.Animation{Duration: sectionEnterDuration, Ease: pageEaseOut},
-	}))
+	content.Style(style.Enter(pose), ui.Animate(transition))
 }
 
 func (s *Shell) sectionTransitionAttrs(dir int8) []style.Attr {
@@ -143,29 +178,22 @@ func (s *Shell) sectionTransitionAttrs(dir int8) []style.Attr {
 	return []style.Attr{
 		style.Enter(style.Y(float32(dir)*settingsSectionEnterY), style.Opacity(0)),
 		style.Exit(style.Opacity(0)),
-		ui.Animate(&ui.Transition{
-			Pose:         true,
-			Opacity:      true,
-			Animation:    ui.Animation{Duration: sectionEnterDuration, Ease: pageEaseOut},
-			ExitDuration: sectionExitDuration,
-			ExitEase:     ui.EaseOut,
-		}),
+		ui.Animate(sectionTransition),
 	}
 }
 
-func (s *Shell) fadeTransitionAttrs(enter, exit time.Duration) []style.Attr {
+func newFadeTransition(enter, exit time.Duration) *ui.Transition {
+	return &ui.Transition{Opacity: true, Animation: ui.Animation{Duration: enter, Ease: pageEaseOut}, ExitDuration: exit, ExitEase: ui.EaseOut}
+}
+
+func (s *Shell) fadeTransitionAttrs(transition *ui.Transition) []style.Attr {
 	if !s.motion() {
 		return nil
 	}
 	return []style.Attr{
 		style.Enter(style.Opacity(0)),
 		style.Exit(style.Opacity(0)),
-		ui.Animate(&ui.Transition{
-			Opacity:      true,
-			Animation:    ui.Animation{Duration: enter, Ease: pageEaseOut},
-			ExitDuration: exit,
-			ExitEase:     ui.EaseOut,
-		}),
+		ui.Animate(transition),
 	}
 }
 
@@ -176,13 +204,7 @@ func (s *Shell) popupTransitionAttrs() []style.Attr {
 	return []style.Attr{
 		style.Enter(style.Y(popupEnterDistance), style.Opacity(0)),
 		style.Exit(style.Y(popupExitDistance), style.Opacity(0)),
-		ui.Animate(&ui.Transition{
-			Pose:         true,
-			Opacity:      true,
-			Animation:    ui.Animation{Duration: popupEnterDuration, Ease: pageEaseOut},
-			ExitDuration: popupExitDuration,
-			ExitEase:     ui.EaseOut,
-		}),
+		ui.Animate(popupTransition),
 	}
 }
 
@@ -190,7 +212,7 @@ func (s *Shell) overlayBackdropMotionAttrs(opaque bool) []style.Attr {
 	if !s.motion() || opaque {
 		return nil
 	}
-	return s.fadeTransitionAttrs(overlayEnterDuration, overlayExitDuration)
+	return s.fadeTransitionAttrs(overlayFade)
 }
 
 // 居中对话框从下方轻抬，退场沿原路收回。侧边抽屉保持自己的方向。
@@ -212,12 +234,7 @@ func (s *Shell) overlayPanelMotionAttrs(enterPose, exitPose style.Attr) []style.
 	return []style.Attr{
 		style.Enter(enterPose, style.Opacity(0)),
 		style.Exit(exitPose, style.Opacity(0)),
-		ui.Animate(&ui.Transition{
-			Pose: true, Opacity: true,
-			Animation:    ui.Animation{Duration: overlayEnterDuration, Ease: ui.CubicBezier(.18, .87, .28, 1)},
-			ExitDuration: overlayExitDuration,
-			ExitEase:     ui.CubicBezier(.45, 0, .85, .5),
-		}),
+		ui.Animate(overlayPanelTransition),
 	}
 }
 
@@ -235,7 +252,7 @@ func (s *Shell) subpageBackdropMount() {
 				if prefs.HighContrast || prefs.ReduceTransparency || !s.motion() {
 					return style.Attr{}
 				}
-				return style.Of(s.fadeTransitionAttrs(backdropEnterDuration, backdropExitDuration)...)
+				return style.Of(s.fadeTransitionAttrs(backdropFade)...)
 			}),
 		)
 		wrap.Children(func() {

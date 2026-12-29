@@ -14,6 +14,30 @@ import (
 	"github.com/nerv-base/Oddward/internal/launcher/state"
 )
 
+var (
+	playTimeModalTransition = &ui.Transition{
+		Pose:         true,
+		Opacity:      true,
+		Animation:    ui.Animation{Spring: ui.SpringOptions{Duration: 280 * time.Millisecond, Bounce: 0.08}},
+		ExitDuration: 160 * time.Millisecond,
+		ExitEase:     ui.EaseOut,
+	}
+	playTimeSlideTransition = &ui.Transition{
+		Pose:         true,
+		Opacity:      true,
+		Animation:    ui.Animation{Duration: 210 * time.Millisecond, Ease: pageEaseOut},
+		ExitDuration: 120 * time.Millisecond,
+		ExitEase:     ui.EaseOut,
+	}
+	playTimeBannerTransition = &ui.Transition{
+		Pose:         true,
+		Opacity:      true,
+		Animation:    ui.Animation{Duration: 200 * time.Millisecond, Ease: pageEaseOut},
+		ExitDuration: 130 * time.Millisecond,
+		ExitEase:     ui.EaseOut,
+	}
+)
+
 func playTimeCalendarKey(pt state.PlayTimeState) string {
 	return fmt.Sprintf("%d:%d:%d", pt.CalendarMode, pt.SelectedYear, pt.SelectedMonth)
 }
@@ -25,13 +49,7 @@ func (s *Shell) playTimeModalMotionAttrs() []style.Attr {
 	return []style.Attr{
 		style.Enter(style.Y(18), style.Scale(0.94), style.Opacity(0)),
 		style.Exit(style.Y(10), style.Scale(0.97), style.Opacity(0)),
-		ui.Animate(&ui.Transition{
-			Pose:         true,
-			Opacity:      true,
-			Animation:    ui.Animation{Spring: ui.SpringOptions{Duration: 280 * time.Millisecond, Bounce: 0.08}},
-			ExitDuration: 160 * time.Millisecond,
-			ExitEase:     ui.EaseOut,
-		}),
+		ui.Animate(playTimeModalTransition),
 	}
 }
 
@@ -43,26 +61,14 @@ func (s *Shell) playTimeSlideMotionAttrs(dir int8) []style.Attr {
 		return []style.Attr{
 			style.Enter(style.Y(8), style.Scale(0.985), style.Opacity(0)),
 			style.Exit(style.Y(-4), style.Opacity(0)),
-			ui.Animate(&ui.Transition{
-				Pose:         true,
-				Opacity:      true,
-				Animation:    ui.Animation{Duration: 210 * time.Millisecond, Ease: pageEaseOut},
-				ExitDuration: 120 * time.Millisecond,
-				ExitEase:     ui.EaseOut,
-			}),
+			ui.Animate(playTimeSlideTransition),
 		}
 	}
 	dx := float32(dir) * 20
 	return []style.Attr{
 		style.Enter(style.X(dx), style.Opacity(0)),
 		style.Exit(style.X(-dx*0.5), style.Opacity(0)),
-		ui.Animate(&ui.Transition{
-			Pose:         true,
-			Opacity:      true,
-			Animation:    ui.Animation{Duration: 210 * time.Millisecond, Ease: pageEaseOut},
-			ExitDuration: 120 * time.Millisecond,
-			ExitEase:     ui.EaseOut,
-		}),
+		ui.Animate(playTimeSlideTransition),
 	}
 }
 
@@ -73,13 +79,7 @@ func (s *Shell) playTimeBannerMotionAttrs() []style.Attr {
 	return []style.Attr{
 		style.Enter(style.Y(10), style.Scale(0.98), style.Opacity(0)),
 		style.Exit(style.Y(8), style.Opacity(0)),
-		ui.Animate(&ui.Transition{
-			Pose:         true,
-			Opacity:      true,
-			Animation:    ui.Animation{Duration: 200 * time.Millisecond, Ease: pageEaseOut},
-			ExitDuration: 130 * time.Millisecond,
-			ExitEase:     ui.EaseOut,
-		}),
+		ui.Animate(playTimeBannerTransition),
 	}
 }
 

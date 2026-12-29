@@ -360,3 +360,69 @@ func TestDownloadCloseWaitsForCheckpointAcknowledgement(t *testing.T) {
 	close(release)
 	pumpDownloads(t, s, wake, func() bool { return closed })
 }
+
+type draftDownloads struct {
+	downloadBackendFunc
+	discarded chan string
+}
+
+func (b *draftDownloads) ForgetInstallDraft(root string) {
+	b.discarded <- root
+}
+
+func TestInstallDraftLifetime(t *testing.T) {
+	m := state.InitialNormal()
+	m.Managed.Phase = state.ManagedUnlocated
+	s := NewShell(m)
+	defer s.Dispose()
+	backend := &draftDownloads{discarded: make(chan string, 3)}
+	s.GameDownloads = backend
+	const first, second = `E:\First`, `F:\Second`
+	picked := first
+	s.PickGameDirectory = func(context.Context) (string, error) { return picked, nil }
+	started, release := make(chan struct{}), make(chan struct{})
+	backend.downloadBackendFunc = func(ctx context.Context, r DownloadRequest, _ func(state.Event)) state.Event {
+		switch r.Effect.Kind {
+		case state.EffectInstallLocate:
+			return state.Event{Kind: state.InstallLocated, Path: r.Root}
+		case state.EffectDownloadPlan:
+			if r.Root == second {
+				close(started)
+				select {
+				case <-release:
+				case <-ctx.Done():
+				}
+			}
+			return state.Event{Kind: state.DownloadPlanned, Message: "1.0"}
+		default:
+			t.Errorf("意外的后台任务 %v", r.Effect.Kind)
+			return state.Event{}
+		}
+	}
+	s.Dispatch(state.Event{Kind: state.Primary})
+	choose := func() {
+		s.Dispatch(state.Event{Kind: state.InstallLocateRequest, Enabled: true})
+		receiveDownload(t, s.download.done)
+		s.syncDownloads()
+	}
+	choose()
+	receiveDownload(t, s.download.done)
+	s.syncDownloads()
+	if !s.Model.Download.AwaitingConfirmation {
+		t.Fatal("未生成首装草稿")
+	}
+	picked = ""
+	choose()
+	if len(backend.discarded) != 0 {
+		t.Fatal("取消目录选择应保留上次草稿")
+	}
+	picked = second
+	choose()
+	receiveDownload(t, started)
+	s.Dispatch(state.Event{Kind: state.Dismiss})
+	close(release)
+	receiveDownload(t, s.download.done)
+	if len(backend.discarded) != 2 || <-backend.discarded != first || <-backend.discarded != second {
+		t.Fatal("更换路径及关闭弹窗时应释放两份草稿")
+	}
+}

@@ -35,12 +35,11 @@ type BackgroundSource interface {
 }
 
 type backgroundResult struct {
-	assets        BackgroundAssets
-	videoChanged  bool
-	posterChanged bool
-	tone          style.Color
-	err           error
-	final         bool
+	source BackgroundSource
+	assets BackgroundAssets
+	tone   style.Color
+	err    error
+	final  bool
 }
 
 // stagedBackgroundSource is an optional optimization implemented by the
@@ -51,85 +50,100 @@ type stagedBackgroundSource interface {
 	CachedVideo() []byte
 }
 
-// syncBackground starts one cache read followed by one refresh. The cached
-// result is applied as soon as it is available; the refresh result follows and
-// only replaces the assets it actually changed.
+// 官方源可独立刷新海报。电台和静态模式无需读取、校验或下载视频。
+type posterRefreshSource interface {
+	RefreshPoster(context.Context) (BackgroundRefresh, error)
+}
+
+func (s *Shell) resetBackgroundLoad() {
+	if s.backgroundCancel != nil {
+		s.backgroundCancel()
+	}
+	s.backgroundCancel = nil
+	s.deferredVideo = nil
+	s.backgroundOut = nil
+}
+
+func (s *Shell) wantsBackgroundVideo() bool {
+	return !s.rx.suspended && s.backgroundVisible() && s.Model.Motion && s.motion()
+}
+
+func (s *Shell) startBackgroundLoad(source BackgroundSource, video bool) {
+	s.resetBackgroundLoad()
+	if !video {
+		s.deferredVideo = source
+	}
+	ctx, cancel := context.WithCancel(s.ctx)
+	s.backgroundCancel = cancel
+	out := make(chan backgroundResult, 3)
+	s.backgroundOut = out
+	wake := s.wake
+	go func() {
+		// 最多发送缓存海报、缓存视频和一次刷新。旧请求使用独立通道，切换后不会覆盖新结果。
+		send := func(assets BackgroundAssets, err error, final bool) {
+			if !video {
+				assets.Video = nil
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			out <- backgroundResult{source: source, assets: assets, tone: artworkAccent(assets.Poster), err: err, final: final}
+			wake()
+		}
+		if staged, ok := source.(stagedBackgroundSource); ok {
+			poster, err := staged.CachedPoster()
+			if poster != nil || err != nil {
+				send(BackgroundAssets{Poster: poster}, err, false)
+			}
+			if video && ctx.Err() == nil {
+				if data := staged.CachedVideo(); len(data) > 0 {
+					send(BackgroundAssets{Video: data}, nil, false)
+				}
+			}
+		} else {
+			cached, err := source.Cached()
+			send(cached, err, false)
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		var update BackgroundRefresh
+		var err error
+		if refresh, ok := source.(posterRefreshSource); ok && !video {
+			update, err = refresh.RefreshPoster(ctx)
+		} else {
+			update, err = source.Refresh(ctx)
+		}
+		if !update.PosterChanged {
+			update.Assets.Poster = nil
+		}
+		if !update.VideoChanged {
+			update.Assets.Video = nil
+		}
+		send(update.Assets, err, true)
+	}()
+}
+
 func (s *Shell) syncBackground() {
 	if s.ctx.Err() != nil || s.Model.Closed {
 		return
 	}
 	if s.BackgroundSource != nil {
-		source, ctx, wake := s.BackgroundSource, s.ctx, s.wake
+		s.startBackgroundLoad(s.BackgroundSource, s.wantsBackgroundVideo())
 		s.BackgroundSource = nil
-		out := make(chan backgroundResult, 3)
-		s.backgroundOut = out
-		go func() {
-			if staged, ok := source.(stagedBackgroundSource); ok {
-				poster, err := staged.CachedPoster()
-				if ctx.Err() != nil {
-					return
-				}
-				if poster != nil || err != nil {
-					out <- backgroundResult{
-						assets:        BackgroundAssets{Poster: poster},
-						posterChanged: poster != nil,
-						tone:          artworkAccent(poster),
-						err:           err,
-					}
-					if wake != nil {
-						wake()
-					}
-				}
-				videoBytes := staged.CachedVideo()
-				if ctx.Err() != nil {
-					return
-				}
-				if len(videoBytes) > 0 {
-					out <- backgroundResult{
-						assets:       BackgroundAssets{Video: videoBytes},
-						videoChanged: true,
-					}
-					if wake != nil {
-						wake()
-					}
-				}
-			} else {
-				cached, err := source.Cached()
-				if ctx.Err() != nil {
-					return
-				}
-				out <- backgroundResult{
-					assets:        cached,
-					videoChanged:  len(cached.Video) > 0,
-					posterChanged: cached.Poster != nil,
-					tone:          artworkAccent(cached.Poster),
-					err:           err,
-				}
-				if wake != nil {
-					wake()
-				}
-			}
-			update, err := source.Refresh(ctx)
-			if ctx.Err() != nil {
-				return
-			}
-			out <- backgroundResult{
-				assets:        update.Assets,
-				videoChanged:  update.VideoChanged,
-				posterChanged: update.PosterChanged,
-				tone:          artworkAccent(update.Assets.Poster),
-				err:           err,
-				final:         true,
-			}
-			if wake != nil {
-				wake()
-			}
-		}()
+	} else if s.deferredVideo != nil && s.wantsBackgroundVideo() {
+		// 首次切换立即读缓存，无需等待之前的海报联网请求完成。
+		s.startBackgroundLoad(s.deferredVideo, true)
+		if s.Model.Media == state.MediaUnavailable {
+			s.Dispatch(state.Event{Kind: state.MediaRetry})
+		}
 	}
 	for {
 		select {
 		case result := <-s.backgroundOut:
 			if result.final {
+				s.backgroundCancel()
+				s.backgroundCancel = nil
 				s.backgroundOut = nil
 			}
 			if s.Model.CustomBackground {
@@ -138,14 +152,20 @@ func (s *Shell) syncBackground() {
 			if result.err != nil {
 				log.Printf("official background: %v", result.err)
 			}
-			if result.posterChanged && result.assets.Poster != nil {
+			if result.assets.Poster != nil {
 				s.Poster = ui.NewBitmap(result.assets.Poster)
 				if result.tone.A != 0 {
 					s.Accent = result.tone
 				}
 				s.markDirty(dirtyAll)
 			}
-			if result.videoChanged && len(result.assets.Video) > 0 {
+			if len(result.assets.Video) > 0 {
+				if !s.wantsBackgroundVideo() {
+					// 请求期间若切回电台或隐藏，只保留来源，后续按需重读已验证缓存。
+					s.deferredVideo = result.source
+					continue
+				}
+				s.deferredVideo = nil
 				s.openBackgroundVideo(result.assets.Video)
 				s.markDirty(dirtyStage)
 			}
@@ -169,6 +189,7 @@ func (s *Shell) applyCustomStaticBackgroundWithTone(img image.Image, tone style.
 		s.nextPlayer.Close()
 		s.nextPlayer = nil
 	}
+	s.resetBackgroundLoad()
 	s.BackgroundSource = nil
 	s.Poster = ui.NewBitmap(img)
 	if tone.A != 0 {

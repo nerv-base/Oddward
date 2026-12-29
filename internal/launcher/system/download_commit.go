@@ -28,12 +28,19 @@ import (
 // but cannot be read or parsed: overwriting it would destroy local configuration.
 var errDownloadBootstrapConfig = errors.New("安装目录中的启动配置无法读取，已中止更新以避免覆盖现有设置")
 
-func (b *GameDownloadBackend) commitDownload(ctx context.Context, req launcher.DownloadRequest, event state.Event, report func(state.Event)) (state.Event, error) {
+func (b *GameDownloadBackend) commitDownload(ctx context.Context, req launcher.DownloadRequest, event state.Event, report func(state.Event)) (result state.Event, resultErr error) {
 	event.Kind = state.DownloadRecoveryNeeded
 	p := b.getPlan(req.Root)
 	if p == nil {
 		return event, errDownloadPlanMissing
 	}
+	// 游戏占用、空间不足等提交前失败仍可复用计划。进入事务后由恢复日志接管。
+	commitStarted := false
+	defer func() {
+		if resultErr == nil || commitStarted || invalidPlan(resultErr) {
+			b.forgetPlan(req.Root, p)
+		}
+	}()
 	// Failures before the preload record and the transaction journal exist leave
 	// the installation untouched, so they stay retryable instead of demanding a
 	// recovery the user has no way to complete.
@@ -171,7 +178,6 @@ func (b *GameDownloadBackend) commitDownload(ctx context.Context, req launcher.D
 			return fail(err)
 		}
 	}
-	commitStarted := false
 	input.OnCommitStart = func() error {
 		if p.kind == state.DownloadPreload {
 			// From here on the preload record and the transaction journal own the
@@ -266,7 +272,6 @@ func (b *GameDownloadBackend) commitDownload(ctx context.Context, req launcher.D
 		_ = engine.Retire(ctx, p.id)
 	}
 	_ = engine.Close()
-	b.putPlan(p.root, nil)
 	if p.kind == state.DownloadPreload && p.preload != nil && p.preload.State == gameinstall.PreloadCompleted {
 		b.cleanupPreloadWork(p.root, *p.preload)
 	}

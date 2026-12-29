@@ -215,6 +215,9 @@ func testGameDownloadFirstInstall(t *testing.T, external bool) {
 	if got := backend.HandleDownload(ctx, req, nil); got.Kind != state.DownloadCommitted || got.Message != "1.5.6" {
 		t.Fatalf("commit = %+v", got)
 	}
+	if backend.getPlan(root) != nil {
+		t.Fatal("首装成功后仍保留下载计划")
+	}
 	if realVolumes {
 		dir, err := os.OpenRoot(filepath.Join(backend.StateRoot, "download-perf"))
 		if err != nil {

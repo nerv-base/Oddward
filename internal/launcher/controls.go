@@ -11,11 +11,23 @@ import (
 	"github.com/nerv-base/Oddward/internal/launcher/state"
 )
 
+// MyGo 按指针识别过渡配置，重建控件时复用这些只读实例。
+var (
+	controlColorsTransition = &ui.Transition{Colors: true, Animation: ui.Animation{Duration: 140 * time.Millisecond}}
+	buttonPressTransition   = &ui.Transition{
+		Colors: true, Pose: true, Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: pageEaseOut},
+	}
+	glyphPressTransition = &ui.Transition{Pose: true, Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: pageEaseOut}}
+	knobSlideTransition  = &ui.Transition{
+		Position: true, Pose: true, Colors: true, Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: pageEaseOut},
+	}
+)
+
 func (s *Shell) colorTransition() style.Attr {
 	if !s.motion() {
 		return style.Attr{}
 	}
-	return ui.Animate(&ui.Transition{Colors: true, Animation: ui.Animation{Duration: 140 * time.Millisecond}})
+	return ui.Animate(controlColorsTransition)
 }
 
 // 输入框沿用原来的编辑实例，聚焦只改变边框颜色。
@@ -34,9 +46,7 @@ func (s *Shell) buttonMotion() style.Attr {
 	if !s.stationTheme() || !s.motion() {
 		return s.colorTransition()
 	}
-	return style.Of(style.Pressed(style.Scale(actionPressScale)), ui.Animate(&ui.Transition{
-		Colors: true, Pose: true, Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: pageEaseOut},
-	}))
+	return style.Of(style.Pressed(style.Scale(actionPressScale)), ui.Animate(buttonPressTransition))
 }
 
 // 只移动图形，保持关闭、翻页等小按钮的点击范围不变。
@@ -48,7 +58,7 @@ func (s *Shell) buttonGlyph(b ui.Element, icon string, size float32) {
 		}
 		ui.Box().PassThrough(true).Style(
 			style.GroupHover(style.Scale(iconHoverScale)), style.GroupPressed(style.Scale(iconPressScale)),
-			ui.Animate(&ui.Transition{Pose: true, Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: pageEaseOut}}),
+			ui.Animate(glyphPressTransition),
 		).Children(func() { glyph(icon, size) })
 	})
 }
@@ -57,9 +67,7 @@ func (s *Shell) knobMotion() style.Attr {
 	if !s.motion() {
 		return style.Attr{}
 	}
-	return style.Of(style.GroupPressed(style.Scale(knobPressScale)), ui.Animate(&ui.Transition{
-		Position: true, Pose: true, Colors: true, Animation: ui.Animation{Duration: 150 * time.Millisecond, Ease: pageEaseOut},
-	}))
+	return style.Of(style.GroupPressed(style.Scale(knobPressScale)), ui.Animate(knobSlideTransition))
 }
 
 // 按钮用实色区分操作层级，键盘焦点单独描边。

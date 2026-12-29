@@ -179,6 +179,12 @@ func TestGalleryViewerStepsAcrossVideosWithActivePlayer(t *testing.T) {
 			t.Fatal("playhead timer must stop while video is paused")
 		}
 
+		tt.SetWindowHidden(true)
+		tt.SetWindowHidden(false)
+		if s.gallery.viewer.videoPlayer.Playing() {
+			t.Fatal("恢复窗口时启动了手动暂停的视频")
+		}
+
 		// Resume playback so the playhead timer runs again before testing prev/next.
 		if clickFailed(tt, "播放视频") {
 			t.Fatal("failed to resume video playback")
@@ -188,6 +194,14 @@ func TestGalleryViewerStepsAcrossVideosWithActivePlayer(t *testing.T) {
 			t.Fatal("resuming playback must restart the playhead timer")
 		}
 
+		tt.SetWindowHidden(true)
+		if s.rx.sig.galleryVideoCancel != nil {
+			t.Fatal("隐藏后仍在更新播放进度")
+		}
+		tt.SetWindowHidden(false)
+		if s.rx.sig.galleryVideoCancel == nil {
+			t.Fatal("恢复窗口后未更新播放进度")
+		}
 		pressAcrossPlayheadTick(t, tt, "下一项")
 		if s.Model.Gallery.ViewerID != 3 {
 			t.Fatalf("clicking 下一项 across 100ms playhead tick failed: ViewerID=%d, want 3", s.Model.Gallery.ViewerID)

@@ -283,7 +283,7 @@ func (b *GameDownloadBackend) revalidateResumedDownload(ctx context.Context, p *
 		// auto-resume a dead branch), so the stale task is retired on disk and
 		// its in-memory plan is dropped.
 		staleErr := b.markResumedTaskStale(ctx, p)
-		b.putPlan(p.root, nil)
+		b.forgetPlan(p.root, p)
 		return nil, errors.Join(gameinstall.ErrStaleState, staleErr)
 	}
 	// 跨分支续传只有在安装分支仍明确迁移至该目标时才能复用历史边。

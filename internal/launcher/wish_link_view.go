@@ -3,7 +3,6 @@ package launcher
 
 import (
 	"fmt"
-	"time"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -78,7 +77,7 @@ func (s *Shell) wishLinkDialogMount() {
 					return s.Model.Wish.Link.Step
 				}, func(step state.WishLinkStep) {
 					stepAttrs := []style.Attr{style.Width(style.Fill), style.Gap(wishLinkGap)}
-					stepAttrs = append(stepAttrs, s.fadeTransitionAttrs(180*time.Millisecond, 110*time.Millisecond)...)
+					stepAttrs = append(stepAttrs, s.fadeTransitionAttrs(linkStepFade)...)
 					ui.Column().Key("wish-link-step").Style(stepAttrs...).Children(func() {
 						switch step {
 						case state.WishLinkNotice:

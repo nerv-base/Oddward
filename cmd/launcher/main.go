@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -470,6 +471,17 @@ func main() {
 		options := launcherWindowOptions()
 		options.Content = ui.View(s.View)
 		w := mygo.NewWindow(options)
+		hwnd := w.NativeHandle()
+		var locked, displayOff atomic.Bool
+		locked.Store(system.SessionLocked())
+		s.WindowOccluded = func() bool { return locked.Load() || displayOff.Load() || system.WindowOccluded(hwnd) }
+		offLock := mygo.Power.OnLockScreen(func() { locked.Store(true); s.RefreshVisibility() })
+		offUnlock := mygo.Power.OnUnlockScreen(func() { locked.Store(false); s.RefreshVisibility() })
+		offDisplay, displayErr := system.WatchDisplayPower(func(off bool) { displayOff.Store(off); s.RefreshVisibility() })
+		if displayErr != nil {
+			log.Printf("监听显示器状态失败: %v", displayErr)
+		}
+		s.RefreshVisibility()
 		if err := w.SetIcon(branding.IconPNG); err != nil {
 			log.Printf("application icon unavailable: %v", err)
 		}
@@ -659,7 +671,14 @@ func main() {
 				w.Invalidate()
 			}
 		})
-		w.OnClosed(s.Dispose)
+		w.OnClosed(func() {
+			offLock()
+			offUnlock()
+			if offDisplay != nil {
+				offDisplay()
+			}
+			s.Dispose()
+		})
 	})
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)

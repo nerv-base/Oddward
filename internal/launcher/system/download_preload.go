@@ -623,6 +623,9 @@ func (b *GameDownloadBackend) preloadDiscard(ctx context.Context, req launcher.D
 	}
 	r, err := b.preloadLatest(ctx, req.Root)
 	if errors.Is(err, os.ErrNotExist) {
+		if p := b.getPlan(req.Root); p != nil && p.kind == state.DownloadPreload {
+			b.forgetPlan(req.Root, p)
+		}
 		event.Kind = state.PreloadDiscarded
 		return event, nil
 	}
@@ -679,7 +682,7 @@ func (b *GameDownloadBackend) preloadDiscard(ctx context.Context, req launcher.D
 		return event, err
 	}
 	if p := b.getPlan(req.Root); p != nil && p.preload != nil && strings.EqualFold(p.preload.Branch, r.Branch) && p.preload.Version == r.Version {
-		b.putPlan(req.Root, nil)
+		b.forgetPlan(req.Root, p)
 	}
 	event.Kind = state.PreloadDiscarded
 	return event, nil

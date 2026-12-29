@@ -12,6 +12,14 @@ import (
 	"github.com/nerv-base/Oddward/internal/launcher/state"
 )
 
+var playTimePopoverTransition = &ui.Transition{
+	Pose:         true,
+	Opacity:      true,
+	Animation:    ui.Animation{Duration: 220 * time.Millisecond, Ease: pageEaseOut},
+	ExitDuration: 140 * time.Millisecond,
+	ExitEase:     ui.EaseOut,
+}
+
 // homePlayTimeAvailable reports whether the compact playtime pill should appear
 // in the Home command deck's telemetry ribbon.
 func (s *Shell) homePlayTimeAvailable() bool {
@@ -115,13 +123,7 @@ func (s *Shell) homePlayTimePillMount() {
 			panelAttrs = append(panelAttrs,
 				style.Enter(style.Y(14), style.Scale(0.94), style.Opacity(0)),
 				style.Exit(style.Y(10), style.Scale(0.96), style.Opacity(0)),
-				ui.Animate(&ui.Transition{
-					Pose:         true,
-					Opacity:      true,
-					Animation:    ui.Animation{Duration: 220 * time.Millisecond, Ease: pageEaseOut},
-					ExitDuration: 140 * time.Millisecond,
-					ExitEase:     ui.EaseOut,
-				}),
+				ui.Animate(playTimePopoverTransition),
 			)
 		}
 		panel.Style(panelAttrs...).

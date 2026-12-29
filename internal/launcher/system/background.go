@@ -32,6 +32,11 @@ func (b *launcherBackground) Cached() (launcher.BackgroundAssets, error) {
 	return launcher.BackgroundAssets{Video: cached.Video, Poster: cached.Poster}, err
 }
 
+func (b *launcherBackground) RefreshPoster(ctx context.Context) (launcher.BackgroundRefresh, error) {
+	update, err := b.client.RefreshPoster(ctx)
+	return launcher.BackgroundRefresh{Assets: launcher.BackgroundAssets{Poster: update.Poster}, PosterChanged: update.PosterChanged}, err
+}
+
 func (b *launcherBackground) Refresh(ctx context.Context) (launcher.BackgroundRefresh, error) {
 	update, err := b.client.Refresh(ctx)
 	return launcher.BackgroundRefresh{

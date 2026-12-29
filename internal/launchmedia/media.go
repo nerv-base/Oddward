@@ -157,10 +157,19 @@ func (c *Client) Cached() (CachedArtwork, error) {
 	return cached, err
 }
 
+// RefreshPoster 只更新静态背景，跳过视频文件校验和下载。
+func (c *Client) RefreshPoster(ctx context.Context) (ArtworkUpdate, error) {
+	return c.refresh(ctx, false)
+}
+
 // Refresh checks the active manifest once and returns only the assets it
 // replaced. A failed refresh leaves the verified cache usable, including when
 // only one of the two assets changed.
 func (c *Client) Refresh(ctx context.Context) (ArtworkUpdate, error) {
+	return c.refresh(ctx, true)
+}
+
+func (c *Client) refresh(ctx context.Context, video bool) (ArtworkUpdate, error) {
 	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
 	defer cancel()
 	if err := os.MkdirAll(c.dir, 0700); err != nil {
@@ -208,7 +217,7 @@ func (c *Client) Refresh(ctx context.Context) (ArtworkUpdate, error) {
 			}
 		}
 	}
-	if motion.Path != "" && !c.videoMatches(motion, videoPath) {
+	if video && motion.Path != "" && !c.videoMatches(motion, videoPath) {
 		var data []byte
 		data, motionErr = c.download(ctx, manifest, motion, maxVideo)
 		if motionErr == nil {

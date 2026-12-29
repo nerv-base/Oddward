@@ -12,6 +12,12 @@ import (
 	"github.com/nerv-base/Oddward/internal/launcher/state"
 )
 
+var settingsTabTransition = &ui.Transition{
+	Match:     settingsTabBarMatch{},
+	Position:  true,
+	Animation: ui.Animation{Spring: ui.SpringOptions{Duration: 280 * time.Millisecond, Bounce: 0.1}},
+}
+
 func (s *Shell) overlayMount() {
 	sig := s.ensureSignals()
 	s.wishLinkOverlayMount()
@@ -425,11 +431,7 @@ func (s *Shell) launcherSettingsNav() {
 							style.Background(toneText),
 						}
 						if s.motion() {
-							barAttrs = append(barAttrs, ui.Animate(&ui.Transition{
-								Match:     settingsTabBarMatch{},
-								Position:  true,
-								Animation: ui.Animation{Spring: ui.SpringOptions{Duration: 280 * time.Millisecond, Bounce: 0.1}},
-							}))
+							barAttrs = append(barAttrs, ui.Animate(settingsTabTransition))
 						}
 						ui.Box().Key("settings-tab-indicator").Style(barAttrs...).PassThrough(true)
 					}

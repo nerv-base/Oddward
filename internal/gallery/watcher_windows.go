@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -197,18 +198,24 @@ func runDirectoryWatch(ctx context.Context, root string, subtree bool, dirHandle
 	}
 	defer windows.CloseHandle(stopEvent)
 
+	// 取消回调只负责唤醒，退出前等它放开事件句柄。目录句柄和 I/O 归当前协程独占。
 	stopDone := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = windows.SetEvent(stopEvent)
-			_ = windows.CancelIoEx(dirHandle, nil)
-		case <-stopDone:
+	stop := context.AfterFunc(ctx, func() {
+		defer close(stopDone)
+		_ = windows.SetEvent(stopEvent)
+	})
+	defer func() {
+		if !stop() {
+			<-stopDone
 		}
 	}()
-	defer close(stopDone)
 
 	buf := make([]byte, watchBufferBytes)
+	var ov windows.Overlapped
+	var pinned runtime.Pinner
+	pinned.Pin(&buf[0])
+	pinned.Pin(&ov)
+	defer pinned.Unpin()
 	handles := []windows.Handle{ioEvent, stopEvent}
 
 	for {
@@ -218,8 +225,7 @@ func runDirectoryWatch(ctx context.Context, root string, subtree bool, dirHandle
 		if err := windows.ResetEvent(ioEvent); err != nil {
 			return
 		}
-		var ov windows.Overlapped
-		ov.HEvent = ioEvent
+		ov = windows.Overlapped{HEvent: ioEvent}
 
 		err := windows.ReadDirectoryChanges(
 			dirHandle,
@@ -241,20 +247,18 @@ func runDirectoryWatch(ctx context.Context, root string, subtree bool, dirHandle
 		}
 
 		waitRes, werr := windows.WaitForMultipleObjects(handles, false, windows.INFINITE)
-		if werr != nil || waitRes == windows.WAIT_OBJECT_0+1 {
-			// Stop requested: cancel pending I/O and wait for kernel completion
-			// before freeing buf and ov on stack/heap.
+		stopping := werr != nil || waitRes != windows.WAIT_OBJECT_0
+		if stopping {
 			_ = windows.CancelIoEx(dirHandle, &ov)
-			var ignored uint32
-			_ = windows.GetOverlappedResult(dirHandle, &ov, &ignored, true)
-			return
 		}
-		if waitRes != windows.WAIT_OBJECT_0 {
-			return
-		}
-
+		// 取消也必须等待内核完成，之后才能复用或释放缓冲区。
 		var n uint32
-		err = windows.GetOverlappedResult(dirHandle, &ov, &n, false)
+		err = windows.GetOverlappedResult(dirHandle, &ov, &n, true)
+		runtime.KeepAlive(buf)
+		runtime.KeepAlive(&ov)
+		if stopping {
+			return
+		}
 		if err != nil {
 			if errors.Is(err, windows.ERROR_OPERATION_ABORTED) {
 				return

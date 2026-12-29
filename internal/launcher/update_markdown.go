@@ -4,8 +4,8 @@ package launcher
 
 import (
 	"context"
+	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -21,144 +21,120 @@ const (
 	updateImgFailed
 )
 
+const updateImageCapacity = 8
+
 type updateImageSlot struct {
-	mu      sync.Mutex
-	bmp     *ui.Bitmap
-	status  uint8
-	started bool
 	sig     *ui.Signal[*ui.Bitmap]
 	statSig *ui.Signal[uint8]
+	started bool
 }
 
-// updateNotesMedia caches decoded release-note illustrations per URL on the
-// Shell so reopening or scrolling the changelog never re-downloads images.
+// 图片槽及使用顺序只在 UI 线程维护。弹窗关闭后取消该次打开的所有加载。
 type updateNotesMedia struct {
-	mu    sync.Mutex
-	slots map[string]*updateImageSlot
+	slots  map[string]*updateImageSlot
+	recent []string
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
-func (m *updateNotesMedia) ensureLocked() {
-	if m.slots == nil {
-		m.slots = make(map[string]*updateImageSlot)
+func (m *updateNotesMedia) lifetime(parent context.Context) context.Context {
+	if m.ctx == nil {
+		m.ctx, m.cancel = context.WithCancel(parent)
 	}
-}
-
-func (m *updateNotesMedia) slotWithStatus(url string, initial uint8) *updateImageSlot {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.ensureLocked()
-	if sl, ok := m.slots[url]; ok {
-		return sl
-	}
-	sl := &updateImageSlot{
-		status:  initial,
-		sig:     ui.NewSignal[*ui.Bitmap](nil),
-		statSig: ui.NewSignal[uint8](initial),
-	}
-	m.slots[url] = sl
-	return sl
+	return m.ctx
 }
 
 func (m *updateNotesMedia) slot(url string) *updateImageSlot {
-	return m.slotWithStatus(url, updateImgIdle)
+	if m.slots == nil {
+		m.slots = make(map[string]*updateImageSlot)
+	}
+	sl := m.slots[url]
+	if sl == nil {
+		if len(m.recent) == updateImageCapacity {
+			oldest := m.recent[0]
+			if bmp := m.slots[oldest].sig.Peek(); bmp != nil {
+				bmp.ReleasePixels()
+			}
+			delete(m.slots, oldest)
+			m.recent = slices.Delete(m.recent, 0, 1)
+		}
+		sl = &updateImageSlot{sig: ui.NewSignal[*ui.Bitmap](nil), statSig: ui.NewSignal(updateImgIdle)}
+		m.slots[url] = sl
+	} else {
+		i := slices.Index(m.recent, url)
+		m.recent = slices.Delete(m.recent, i, i+1)
+	}
+	m.recent = append(m.recent, url)
+	return sl
 }
 
 func (m *updateNotesMedia) dispose() {
-	m.mu.Lock()
-	slots := m.slots
-	m.slots = nil
-	m.mu.Unlock()
-	for _, sl := range slots {
-		sl.mu.Lock()
-		bmp := sl.bmp
-		sl.bmp = nil
-		sl.mu.Unlock()
-		if bmp != nil {
+	if m.cancel != nil {
+		m.cancel()
+	}
+	for _, sl := range m.slots {
+		if bmp := sl.sig.Peek(); bmp != nil {
 			bmp.ReleasePixels()
 		}
 	}
+	*m = updateNotesMedia{}
 }
 
-// SetUpdateNotesImage pre-populates a release-note illustration for tests and
-// deterministic preview frames without performing network I/O.
+// SetUpdateNotesImage 在 UI 线程或挂载前预置测试和预览插画。
 func (s *Shell) SetUpdateNotesImage(rawURL string, bmp *ui.Bitmap) {
-	if rawURL == "" || bmp == nil {
+	if rawURL == "" || bmp == nil || s.ctx.Err() != nil {
 		return
 	}
 	sl := s.updateNotesMedia.slot(rawURL)
-	sl.mu.Lock()
-	sl.bmp = bmp
-	sl.status = updateImgReady
 	sl.started = true
-	sl.mu.Unlock()
 	sl.sig.Set(bmp)
 	sl.statSig.Set(updateImgReady)
 }
 
-func (s *Shell) loadUpdateNotesImageSlot(c *ui.Context, rawURL string) *updateImageSlot {
-	backend := s.UpdateNotesBackend
-	initial := updateImgLoading
-	if backend == nil {
-		initial = updateImgFailed
+func fetchUpdateImage(ctx context.Context, backend UpdateNotesBackend, url string) (*ui.Bitmap, error) {
+	if backend == nil || ctx.Err() != nil {
+		return nil, context.Canceled
 	}
-	sl := s.updateNotesMedia.slotWithStatus(rawURL, initial)
-	sl.mu.Lock()
+	fetchCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	data, err := backend.FetchImage(fetchCtx, url)
+	if err != nil {
+		return nil, err
+	}
+	if err := fetchCtx.Err(); err != nil {
+		return nil, err
+	}
+	return ui.DecodeBitmapScaled(data, 1280)
+}
+
+func (s *Shell) loadUpdateNotesImageSlot(c *ui.Context, rawURL string) *updateImageSlot {
+	sl := s.updateNotesMedia.slot(rawURL)
 	if sl.started {
-		sl.mu.Unlock()
 		return sl
 	}
 	sl.started = true
+	backend := s.UpdateNotesBackend
 	if backend == nil {
-		sl.status = updateImgFailed
-		sl.mu.Unlock()
+		sl.statSig.Set(updateImgFailed)
 		return sl
 	}
-	sl.status = updateImgLoading
-	sl.mu.Unlock()
-
-	ctx := s.ctx
+	sl.statSig.Set(updateImgLoading)
+	ctx := s.updateNotesMedia.lifetime(s.ctx)
 	go func() {
-		fetchCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		data, err := backend.FetchImage(fetchCtx, rawURL)
-		cancel()
-		var bmp *ui.Bitmap
-		if err == nil && len(data) > 0 {
-			if img := decodeImageRGBA(data); img != nil {
-				bmp = ui.NewBitmap(img)
-			}
-		}
+		bmp, err := fetchUpdateImage(ctx, backend, rawURL)
 		if ctx.Err() != nil {
-			if bmp != nil {
-				bmp.ReleasePixels()
-			}
 			return
 		}
 		c.Post(func() {
-			if s.ctx.Err() != nil {
-				if bmp != nil {
-					bmp.ReleasePixels()
-				}
+			if ctx.Err() != nil || sl.sig.Peek() != nil {
 				return
 			}
-			sl.mu.Lock()
-			if sl.status == updateImgReady && sl.bmp != nil {
-				sl.mu.Unlock()
-				if bmp != nil {
-					bmp.ReleasePixels()
-				}
-				return
-			}
-			if bmp != nil {
-				sl.bmp = bmp
-				sl.status = updateImgReady
-				sl.mu.Unlock()
-				sl.sig.Set(bmp)
-				sl.statSig.Set(updateImgReady)
-			} else {
-				sl.status = updateImgFailed
-				sl.mu.Unlock()
+			if err != nil {
 				sl.statSig.Set(updateImgFailed)
+				return
 			}
+			sl.sig.Set(bmp)
+			sl.statSig.Set(updateImgReady)
 		})
 	}()
 	return sl
@@ -209,7 +185,9 @@ func (s *Shell) updateMarkdownOptions(c *ui.Context, coverMaxH float32) *markdow
 		},
 	}
 
-	return &markdown.Options{
+	ctx := s.updateNotesMedia.lifetime(s.ctx)
+	backend := s.UpdateNotesBackend
+	opts := &markdown.Options{
 		Theme:              th,
 		PreserveLineBreaks: false,
 		WrapCode:           true,
@@ -224,35 +202,23 @@ func (s *Shell) updateMarkdownOptions(c *ui.Context, coverMaxH float32) *markdow
 			}
 		},
 		LoadImage: func(rawURL string) (ui.ImageSource, error) {
-			sl := s.updateNotesMedia.slot(rawURL)
-			sl.mu.Lock()
-			if sl.status == updateImgReady && sl.bmp != nil {
-				bmp := sl.bmp
-				sl.mu.Unlock()
-				return bmp, nil
-			}
-			sl.mu.Unlock()
-			if s.UpdateNotesBackend == nil {
-				return nil, context.Canceled
-			}
-			fetchCtx, cancel := context.WithTimeout(s.ctx, 20*time.Second)
-			defer cancel()
-			data, err := s.UpdateNotesBackend.FetchImage(fetchCtx, rawURL)
+			// 行内图片由 MyGo 的文档实例持有，并由它向 UI 线程投递结果。
+			bmp, err := fetchUpdateImage(ctx, backend, rawURL)
 			if err != nil {
 				return nil, err
 			}
-			img := decodeImageRGBA(data)
-			if img == nil {
-				return nil, context.Canceled
-			}
-			bmp := ui.NewBitmap(img)
-			s.SetUpdateNotesImage(rawURL, bmp)
 			return bmp, nil
 		},
 		Block: func(d *parser.Document, i int) bool {
 			return s.renderUpdateMarkdownImageBlock(c, d, i, coverMaxH)
 		},
 	}
+	for url, sl := range s.updateNotesMedia.slots {
+		if bmp := sl.sig.Peek(); bmp != nil {
+			opts.SetImage(url, bmp)
+		}
+	}
+	return opts
 }
 
 type mdImageItem struct {

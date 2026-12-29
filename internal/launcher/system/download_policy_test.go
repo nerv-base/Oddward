@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nerv-base/Oddward/internal/database/dbtest"
+	"github.com/nerv-base/Oddward/internal/gameinstall"
 	"github.com/nerv-base/Oddward/internal/gameres"
 	"github.com/nerv-base/Oddward/internal/launcher"
 	"github.com/nerv-base/Oddward/internal/launcher/state"
@@ -97,7 +98,14 @@ func TestTagDelivery(t *testing.T) {
 				if err := b.checkPlanBase(ctx, p); err == nil {
 					t.Error("stale plan would reinstall a removed resource")
 				}
+				if failed := run(state.EffectDownloadRun, state.DownloadFailed); failed.Message != downloadMessage(gameinstall.ErrStaleState) {
+					t.Fatal(failed.Message)
+				}
+				if b.getPlan(root) != nil {
+					t.Fatal("安装基线失效后仍保留下载计划")
+				}
 				preloadSystemPut(t, root, content+"PatchPaks/notneed.data", []byte("Movies/FFMpeg/skip.mp4\n"))
+				run(state.EffectDownloadPlan, state.DownloadPlanned)
 			}
 			if pre {
 				run(state.EffectPreloadRun, state.PreloadStaged)

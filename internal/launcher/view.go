@@ -513,9 +513,7 @@ func (s *Shell) stageMount() {
 				style.Position(style.Absolute), style.Left(0), style.Top(0), style.Right(0), style.Bottom(0),
 				style.Opacity(func() float32 {
 					_ = sig.stage.Get()
-					occluded := s.Model.Page == state.LauncherSettings ||
-						(s.Model.Page == state.Gallery && (s.Model.Gallery.ViewerOpen || (s.Model.Gallery.ViewMode == state.GalleryViewCanvas && len(s.gallery.assets) > 0)))
-					if occluded || s.Model.Media == state.MediaLoading || !s.Model.AnimateBackground() {
+					if !s.backgroundVisible() || !s.Model.AnimateBackground() {
 						return 0
 					}
 					return 1
@@ -566,7 +564,7 @@ func (s *Shell) homePageMount() {
 		}
 	})
 	ui.Dynamic(func() {
-		_ = sig.homeHero.Get()
+		_ = sig.news.Get()
 		_ = sig.newsCollapsed.Get()
 		_ = c.Size().Get()
 		if !s.Model.Station.HideNews {
@@ -752,6 +750,11 @@ func (s *Shell) dispatchWidth() float32 {
 	return max(min(newsWidth, width-homeLeft-dockRight-dockWidth-44), 360)
 }
 
+var (
+	newsDiscTransition      = &ui.Transition{Pose: true, Animation: ui.Animation{Duration: pageEnterDuration, Ease: pageEaseOut}}
+	primaryShadowTransition = &ui.Transition{Shadow: true, Animation: ui.Animation{Duration: 200 * time.Millisecond}}
+)
+
 // 左下角的公告卡可折叠。
 func (s *Shell) newsCard() {
 	c := ui.Current()
@@ -813,7 +816,7 @@ func (s *Shell) newsCard() {
 						return style.Of(style.X(sleeveTravel), style.Rotate(sleeveTurn))
 					}
 					return style.Attr{}
-				}), ui.Animate(&ui.Transition{Pose: true, Animation: ui.Animation{Duration: pageEnterDuration, Ease: pageEaseOut}}))
+				}), ui.Animate(newsDiscTransition))
 			}
 		}
 		cover := ui.ButtonBase().Key("official-news").Label(Localize("查看官方公告")).Tooltip(s.newsTooltip()).
@@ -1126,7 +1129,7 @@ func (s *Shell) primary(p state.Presentation) {
 			style.Hover(hoverShadow), style.FocusVisible(hoverShadow),
 		)
 		if s.motion() {
-			attrs = append(attrs, ui.Animate(&ui.Transition{Shadow: true, Animation: ui.Animation{Duration: 200 * time.Millisecond}}))
+			attrs = append(attrs, ui.Animate(primaryShadowTransition))
 		}
 	}
 	b := ui.ButtonBase().Key("primary").Label(Localize(p.Primary)).Style(attrs...).Disabled(!p.Enabled).DimDisabled(false)

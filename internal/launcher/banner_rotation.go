@@ -19,6 +19,11 @@ type bannerRotation struct {
 	index    uint8
 }
 
+func (s *Shell) canRotateBanners() bool {
+	return !s.Model.Station.HideNews && !s.newsCollapsed && s.Model.Page == state.Home && s.Model.Overlay == state.NoOverlay &&
+		s.Model.News == state.NewsPresent && s.Model.NewsBanners.Count >= 2 && s.motion()
+}
+
 // rescheduleBannerRotation keeps a single timer aligned with the current cover's
 // viewing interval. Pausing on hover, focus, reduced motion, or non-home pages
 // cancels the timer and starts a fresh interval once resumed.
@@ -29,8 +34,7 @@ func (s *Shell) rescheduleBannerRotation(c *ui.Context) {
 	}
 	r := &s.bannerRotation
 	focused := r.module.Valid() && ui.Untrack(r.module.FocusWithin)
-	if s.Model.Page != state.Home || s.Model.Overlay != state.NoOverlay || s.Model.News != state.NewsPresent ||
-		s.Model.NewsBanners.Count < 2 || !s.motion() || sig.bannerHovered || focused || s.newsCollapsed {
+	if s.rx.suspended || !s.canRotateBanners() || sig.bannerHovered || focused {
 		r.deadline = time.Time{}
 		cancelTimer(&sig.bannerRotateCancel)
 		return
@@ -38,6 +42,8 @@ func (s *Shell) rescheduleBannerRotation(c *ui.Context) {
 	now := c.Now()
 	if r.deadline.IsZero() || r.request != s.Model.NewsRequest || r.index != s.Model.NewsIndex {
 		r.deadline = now.Add(newsBannerInterval)
+	} else if sig.bannerRotateCancel != nil && now.Before(r.deadline) {
+		return
 	} else if !now.Before(r.deadline) {
 		s.now = now
 		s.Dispatch(state.Event{Kind: state.AdvanceNewsBanner})

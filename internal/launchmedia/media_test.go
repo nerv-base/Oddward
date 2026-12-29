@@ -207,6 +207,11 @@ func TestRefreshDownloadsOnlyDeclaredArtworkAndRetainsCache(t *testing.T) {
 		return update
 	}
 
+	posterOnly, posterErr := New(t.TempDir(), transport).RefreshPoster(ctx)
+	if posterErr != nil || !posterOnly.PosterChanged || posterOnly.VideoChanged || len(posterOnly.Video) != 0 || len(calls) != 3 {
+		t.Fatalf("仅刷新海报时读取了视频或遗漏海报 %v %v", calls, posterErr)
+	}
+	calls = nil
 	update := refresh(false)
 	if !update.PosterChanged || !update.VideoChanged || update.Poster == nil || update.Poster.Bounds().Dx() != 16 || !bytes.Equal(update.Video, video) {
 		t.Fatalf("first refresh: %+v, poster=%v", update, update.Poster != nil)

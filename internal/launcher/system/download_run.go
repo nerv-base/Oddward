@@ -81,21 +81,29 @@ func (p *downloadPlan) transferTask() gamedl.Task {
 	return task
 }
 
-func (b *GameDownloadBackend) runDownload(ctx context.Context, req launcher.DownloadRequest, event state.Event, report func(state.Event)) (state.Event, error) {
+func (b *GameDownloadBackend) runDownload(ctx context.Context, req launcher.DownloadRequest, event state.Event, report func(state.Event)) (result state.Event, resultErr error) {
 	event.Kind = state.DownloadFailed
 	p := b.getPlan(req.Root)
 	if p == nil || p.kind != req.Kind {
 		return event, errDownloadPlanMissing
 	}
+	// 暂停和取消会先中止在途工作，下一条控制指令仍要用此计划续传或退役任务。
+	defer func() {
+		// 预下载可能在成果已发布、引用转移前中断，需要原计划重试登记。
+		retryPreload := p.kind == state.DownloadPreload && !invalidPlan(resultErr)
+		if resultErr != nil && ctx.Err() == nil && !retryPreload {
+			b.forgetPlan(req.Root, p)
+		}
+	}()
 	if err := b.guard(ctx, false); err != nil {
 		return event, err
 	}
 	if p.resumeTask != nil {
-		var err error
-		p, err = b.revalidateResumedDownload(ctx, p)
+		next, err := b.revalidateResumedDownload(ctx, p)
 		if err != nil {
 			return event, err
 		}
+		p = next
 	}
 	if _, err := downloadDirectory(p.root, p.kind == state.DownloadInstall); err != nil {
 		return event, err
@@ -268,7 +276,7 @@ func (b *GameDownloadBackend) runDownload(ctx context.Context, req launcher.Down
 		if err = b.preloadStaged(runCtx, p, e); err != nil {
 			return event, err
 		}
-		b.putPlan(p.root, nil)
+		b.forgetPlan(p.root, p)
 		event.Kind = state.PreloadStaged
 		return event, nil
 	}
@@ -428,12 +436,18 @@ func (p *downloadPlan) hasPatch() bool {
 	return p.plan.PatchBytes > 0 || len(p.transferTask().Rebuilds) > 0
 }
 
-func (b *GameDownloadBackend) verifyPlan(ctx context.Context, req launcher.DownloadRequest, event state.Event, report func(state.Event)) (state.Event, error) {
+func (b *GameDownloadBackend) verifyPlan(ctx context.Context, req launcher.DownloadRequest, event state.Event, report func(state.Event)) (result state.Event, resultErr error) {
 	event.Kind = state.DownloadFailed
 	p := b.getPlan(req.Root)
 	if p == nil {
 		return event, errDownloadPlanMissing
 	}
+	// 暂停和取消会先中止在途工作，下一条控制指令仍要用此计划续传或退役任务。
+	defer func() {
+		if resultErr != nil && ctx.Err() == nil {
+			b.forgetPlan(req.Root, p)
+		}
+	}()
 	lease, err := acquireDownloadWork(p.root)
 	if err != nil {
 		return event, err
@@ -592,7 +606,7 @@ func (b *GameDownloadBackend) cancelPlan(ctx context.Context, root string) error
 		return nil
 	}
 	if _, err := os.Lstat(downloadWork(root)); errors.Is(err, os.ErrNotExist) {
-		b.putPlan(root, nil)
+		b.forgetPlan(root, p)
 		return nil
 	}
 	lease, err := gamedl.Acquire(downloadWork(root))
@@ -612,7 +626,7 @@ func (b *GameDownloadBackend) cancelPlan(ctx context.Context, root string) error
 		return err
 	}
 	_ = engine.Close()
-	b.putPlan(root, nil)
+	b.forgetPlan(root, p)
 	b.collectDownloadCache(ctx, p, lease)
 	return nil
 }

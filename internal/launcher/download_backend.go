@@ -21,6 +21,30 @@ type GameDownloads interface {
 	HandleDownload(context.Context, DownloadRequest, func(state.Event)) state.Event
 }
 
+// 首装对话框尚未启动传输，放弃草稿只释放内存，不退役磁盘上的任务。
+type installDraftCache interface {
+	ForgetInstallDraft(root string)
+}
+
+func (s *Shell) forgetInstallDraft(root string) {
+	cache, ok := s.GameDownloads.(installDraftCache)
+	if !ok || s.download.done == nil {
+		return
+	}
+	// 规划可能仍在运行。沿用下载串行队列，确保清理发生在旧规划发布后、下次规划前。
+	previous, ctx := s.download.done, s.ctx
+	done := make(chan struct{})
+	s.download.done = done
+	go func() {
+		defer close(done)
+		select {
+		case <-previous:
+			cache.ForgetInstallDraft(root)
+		case <-ctx.Done():
+		}
+	}()
+}
+
 // DownloadRequest snapshots UI-thread inputs before a worker starts. Settings
 // is used only by EffectSaveDownloads; Root is the selected single installation.
 // CacheRoot is an optional validated scratch directory for fresh installs.

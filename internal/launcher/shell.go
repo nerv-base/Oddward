@@ -106,8 +106,9 @@ func decodeImageRGBA(data []byte) image.Image {
 // Shell owns UI-thread state. No element or build context escapes a frame.
 // The mock clock is advanced by the UI, not goroutines or wall-clock tests.
 type Shell struct {
-	PlayOpening bool
-	SetLanguage func(string)
+	WindowOccluded func() bool
+	PlayOpening    bool
+	SetLanguage    func(string)
 	StationServices
 	LibraryServices
 	library               libraryRuntime
@@ -153,6 +154,8 @@ type Shell struct {
 	BackgroundSource      BackgroundSource
 	NewBackgroundSource   func() BackgroundSource
 	backgroundOut         chan backgroundResult
+	backgroundCancel      context.CancelFunc
+	deferredVideo         BackgroundSource
 	Slogan                *ui.Bitmap
 	Logo                  *ui.Bitmap
 	News                  *ui.Bitmap
@@ -342,6 +345,12 @@ func (s *Shell) Dispatch(e state.Event) {
 	previous := s.Model
 	var fx []state.Effect
 	s.Model, fx = state.Reduce(s.Model, e)
+	if previous.Overlay == state.OverlayInstallPath && previous.Managed.Root != "" && previous.Managed.Root != s.Model.Managed.Root {
+		s.forgetInstallDraft(previous.Managed.Root)
+	}
+	if previous.Overlay == state.UpdateDetails && s.Model.Overlay != state.UpdateDetails {
+		s.updateNotesMedia.dispose()
+	}
 	s.trackStationMotion(&e, &previous)
 	if previous.Download != s.Model.Download || previous.Station.PausePreload != s.Model.Station.PausePreload {
 		s.transferHistory.observe(&previous.Download, &s.Model.Download, s.Model.Station.PausePreload)
@@ -468,6 +477,7 @@ func (s *Shell) apply(fx []state.Effect) {
 func (s *Shell) Dispose() {
 	s.stopAllTimers()
 	s.cancel()
+	s.resetBackgroundLoad()
 	s.library.work.Wait()
 	s.station.writes.Wait()
 	if s.CloseTajiduo != nil {
@@ -826,7 +836,7 @@ func (s *Shell) tick(c *ui.Context) {
 	}
 	s.clockPaused = s.Model.DemoPaused
 	if !s.Model.MediaPreview {
-		if s.Player == nil && s.backgroundOut == nil && s.Model.Media == state.MediaLoading {
+		if s.Player == nil && s.backgroundOut == nil && s.deferredVideo == nil && s.Model.Media == state.MediaLoading {
 			s.Dispatch(state.Event{Kind: state.MediaFailed})
 		} else if s.Player != nil {
 			if s.Player.Err() != nil && s.Model.Media != state.MediaUnavailable {
@@ -837,7 +847,6 @@ func (s *Shell) tick(c *ui.Context) {
 			}
 		}
 	}
-	s.syncMediaPlayState()
 	if s.nextPlayer != nil {
 		if err := s.nextPlayer.Err(); err != nil {
 			log.Printf("official background video replacement: %v", err)
@@ -857,6 +866,7 @@ func (s *Shell) tick(c *ui.Context) {
 			}
 		}
 	}
+	s.syncMediaPlayState()
 	s.syncBranding()
 	if s.Source != nil {
 		s.beginBranding()
@@ -886,6 +896,11 @@ func (s *Shell) View() {
 		s.stopAllTimers()
 		s.rx.uiCtx.CompareAndSwap(c, nil)
 	})
+
+	hidden, active := c.WindowHidden(), c.WindowActive()
+	s.checkVisibility(c)
+	ui.Watch(hidden.Get, func(bool, bool) { s.checkVisibility(c) })
+	ui.Watch(active.Get, func(bool, bool) { s.checkVisibility(c) })
 
 	winSize := c.Size()
 	if sz := ui.Untrack(winSize.Get); sz.Width > 0 && sz.Height > 0 {
@@ -1037,7 +1052,7 @@ func (s *Shell) View() {
 		s.mediaBarMount()
 		ui.Show(sig.locateShown, func() {
 			locateWrap := ui.Box().Key("locate-existing-wrap").Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Right(0), style.Bottom(0)).PassThrough(true)
-			if attrs := s.fadeTransitionAttrs(pageEnterDuration, pageExitDuration); len(attrs) > 0 {
+			if attrs := s.fadeTransitionAttrs(locateFade); len(attrs) > 0 {
 				locateWrap.Style(attrs...)
 			}
 			locateWrap.Children(func() {

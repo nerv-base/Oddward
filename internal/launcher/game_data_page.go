@@ -38,6 +38,8 @@ type gameDataPageData struct {
 	OnStartGame func()
 }
 
+var characterSelectorTransition = &ui.Transition{Pose: true, Animation: ui.Animation{Duration: selectorDuration, Ease: pageEaseOut}}
+
 // 只在列表与档案之间切换时更换容器。图片到达、切装备和刷新数据均在原容器内更新。
 func (s *Shell) gameDataPageMount() {
 	sig := s.ensureSignals()
@@ -655,7 +657,7 @@ func (s *Shell) albumCharacter(ch state.CheckInCharacter, idx int, lookup func(s
 		artwork := ui.Image(art).Fit(ui.Contain).Style(style.Width(style.Fill), style.Height(style.Fill))
 		if s.motion() {
 			artwork.Style(style.GroupHover(style.Scale(cardHoverScale)), style.GroupPressed(style.Scale(actionPressScale)),
-				ui.Animate(&ui.Transition{Pose: true, Animation: ui.Animation{Duration: selectorDuration, Ease: pageEaseOut}}))
+				ui.Animate(characterSelectorTransition))
 		}
 	}
 	b := ui.ButtonBase().Group().Style(s.colorTransition()).Label(Localize("角色 ")+ch.Name).Tooltip(ch.Name+"  "+score).Style(style.Height(height), style.MinWidth(0), style.Radius(14), style.Overflow(style.Clip), style.Background(albumBase), style.Hover(style.BorderWidth(1), style.BorderColor(tone)), style.FocusVisible(style.BorderWidth(2), style.BorderColor(tone)))

@@ -13,6 +13,8 @@ import (
 
 const consoleHeight float32 = 60
 
+var mediaBarTransition = &ui.Transition{Pose: true, Opacity: true, Animation: ui.Animation{Duration: 180 * time.Millisecond, Ease: pageEaseOut}, ExitDuration: 140 * time.Millisecond, ExitEase: ui.EaseOut}
+
 func (s *Shell) mediaBarShown() bool {
 	return s.Model.Page != state.LauncherSettings && s.Model.Page != state.Gallery && s.Model.Overlay == state.NoOverlay && (s.Model.Bar == state.MediaBarVisible || s.Model.Bar == state.MediaBarLeaving)
 }
@@ -83,7 +85,7 @@ func (s *Shell) mediaBar(c *ui.Context) {
 		attrs = append(attrs,
 			style.Enter(style.Y(8), style.Opacity(0)),
 			style.Exit(style.Y(8), style.Opacity(0)),
-			ui.Animate(&ui.Transition{Pose: true, Opacity: true, Animation: ui.Animation{Duration: 180 * time.Millisecond, Ease: pageEaseOut}, ExitDuration: 140 * time.Millisecond, ExitEase: ui.EaseOut}),
+			ui.Animate(mediaBarTransition),
 		)
 	}
 	bar := ui.Box().Key("media-bar").Style(attrs...).
@@ -126,7 +128,7 @@ func (s *Shell) mediaControl() {
 	if !s.Model.AnimateBackground() {
 		status = Localize("播放动态背景 · 静音循环")
 	}
-	if s.Model.Media == state.MediaLoading {
+	if s.Model.Media == state.MediaLoading && s.deferredVideo == nil {
 		status = Localize("正在加载视频，暂显静态背景")
 	}
 	if s.Model.Media == state.MediaUnavailable {
@@ -146,6 +148,6 @@ func (s *Shell) mediaControl() {
 		attrs = append(attrs, tr)
 	}
 	b := ui.ButtonBase().Key("motion").Label(label).Tooltip(status).Style(attrs...).
-		Disabled(s.Model.Media == state.MediaUnavailable || s.Model.Media == state.MediaLoading || s.Model.ReducedMotion || s.Model.SystemReducedMotion)
+		Disabled(s.Model.Media == state.MediaUnavailable || s.Model.Media == state.MediaLoading && s.deferredVideo == nil || s.Model.ReducedMotion || s.Model.SystemReducedMotion)
 	b.Children(func() { glyph(icon, 15) }).OnClick(func() { s.Dispatch(state.Event{Kind: state.ToggleMotion}) })
 }

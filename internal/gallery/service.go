@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -52,7 +53,7 @@ type Service struct {
 	watchMu     sync.Mutex
 	watcher     *Watcher
 	watchCancel context.CancelFunc
-	watchRoot   string
+	watchClosed bool
 }
 
 // NewService creates a Gallery Service backed by db.
@@ -658,7 +659,13 @@ func (s *Service) ClearCustomBackground(ctx context.Context) error {
 // picked up dynamically). onNotify is invoked when the index changes or a disk
 // full condition pauses auto-archiving.
 func (s *Service) StartWatching(parent context.Context, gameRoot string, onNotify func(diskFull bool)) error {
-	s.StopWatching()
+	// 从查找目录到发布监听器串行化，避免关闭期间又挂入新句柄。
+	s.watchMu.Lock()
+	defer s.watchMu.Unlock()
+	if s.watchClosed {
+		return os.ErrClosed
+	}
+	s.stopWatchingLocked()
 
 	cfg, err := s.store.LoadSettings(parent)
 	if err != nil {
@@ -706,11 +713,8 @@ func (s *Service) StartWatching(parent context.Context, gameRoot string, onNotif
 		return err
 	}
 
-	s.watchMu.Lock()
 	s.watcher = watcher
 	s.watchCancel = cancel
-	s.watchRoot = gameRoot
-	s.watchMu.Unlock()
 
 	go s.consumeWatchEvents(wctx, watcher, gameRoot, onNotify)
 	return nil
@@ -719,18 +723,16 @@ func (s *Service) StartWatching(parent context.Context, gameRoot string, onNotif
 // StopWatching shuts down the active directory watcher and releases handles.
 func (s *Service) StopWatching() {
 	s.watchMu.Lock()
-	w := s.watcher
-	cancel := s.watchCancel
-	s.watcher = nil
-	s.watchCancel = nil
-	s.watchRoot = ""
-	s.watchMu.Unlock()
+	defer s.watchMu.Unlock()
+	s.stopWatchingLocked()
+}
 
-	if cancel != nil {
-		cancel()
-	}
-	if w != nil {
-		w.Close()
+func (s *Service) stopWatchingLocked() {
+	if s.watchCancel != nil {
+		s.watchCancel()
+		s.watcher.Close()
+		s.watcher = nil
+		s.watchCancel = nil
 	}
 }
 
@@ -836,5 +838,8 @@ func (s *Service) handleWatchFileEvent(ctx context.Context, gameRoot string, ev 
 
 // Close releases all background watcher resources.
 func (s *Service) Close() {
-	s.StopWatching()
+	s.watchMu.Lock()
+	defer s.watchMu.Unlock()
+	s.watchClosed = true
+	s.stopWatchingLocked()
 }
