@@ -167,7 +167,9 @@ jobs:
           sudo unshare --mount --net --propagation private bash -euc '
             uid=$1 gid=$2 tools=$3 version=$4
             verify() {
-              setpriv --reuid="$uid" --regid="$gid" --init-groups env XDG_CACHE_HOME="$tools/cache" LD_LIBRARY_PATH="$tools" \
+              # 降权时按运行用户重建环境，避免 rpm 访问 root 的软件包数据库。
+              setpriv --reuid="$uid" --regid="$gid" --init-groups --reset-env \
+                env XDG_CACHE_HOME="$tools/cache" LD_LIBRARY_PATH="$tools" \
                 xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- bash "$@"
             }
             ip link set lo up
