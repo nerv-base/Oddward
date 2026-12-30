@@ -14,6 +14,12 @@ id=org.oddward.Oddward
 mkdir -p "$prefix/bin" "$prefix/lib/oddward"
 flags=(-mod=readonly -trimpath -tags mygo_noinspector)
 ldflags="-s -w -X github.com/nerv-base/Oddward/internal/buildinfo.Version=$version"
+notes="docs/releases/v$version.md"
+if [[ ${ODDWARD_RELEASE:-0} == 1 ]]; then
+    notes=${ODDWARD_RELEASE_NOTES:-$notes}
+    [[ -s $notes ]] || { echo "Missing release notes for $version" >&2; exit 1; }
+    ldflags+=" -X main.linuxRelease=1 -X github.com/nerv-base/Oddward/internal/buildinfo.TelemetryURL=https://api.oddward.org"
+fi
 if [[ ${3:-} == --portable ]]; then
     ldflags+=" -X main.portableGTK=../lib/oddward/gtk/libgtk-4.so.1"
 fi
@@ -21,8 +27,8 @@ go build "${flags[@]}" -ldflags "$ldflags" -o "$prefix/bin/oddward" ./cmd/launch
 GOOS=windows go build "${flags[@]}" -ldflags '-s -w -H=windowsgui' -o "$prefix/lib/oddward/cnhelper.exe" ./cmd/cnhelper
 install -Dm644 "packaging/linux/$id.desktop" "$prefix/share/applications/$id.desktop"
 install -Dm644 internal/branding/icon.png "$prefix/share/icons/hicolor/1024x1024/apps/$id.png"
-if [[ -f docs/releases/v$version.md ]]; then
-    install -Dm644 "docs/releases/v$version.md" "$prefix/share/doc/oddward/release-notes.md"
+if [[ -f $notes ]]; then
+    install -Dm644 "$notes" "$prefix/share/doc/oddward/release-notes.md"
 fi
 
 # licenses/** 按原始字节检出。只安装清单列出的许可，逐项校验上游 SHA-256。

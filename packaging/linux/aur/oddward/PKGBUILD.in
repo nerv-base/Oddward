@@ -10,12 +10,13 @@ depends=('glibc' 'gtk4>=4.14' 'vulkan-icd-loader')
 optdepends=('gst-plugins-good: MP4 playback' 'gst-libav: video codecs')
 makedepends=('go' 'jq')
 options=('!strip' '!debug')
-source=('@SOURCE@')
-sha256sums=('@SHA256@')
+source=('@SOURCE@'@NOTES_SOURCE@)
+sha256sums=('@SHA256@'@NOTES_HASH@)
 
 build() {
     cd "$srcdir/Oddward-@VERSION@"
-    GOTOOLCHAIN=go1.27.3 bash scripts/stage-linux.sh '@VERSION@' "$srcdir/stage/usr"
+    ODDWARD_RELEASE=@RELEASE@ ODDWARD_RELEASE_NOTES="$srcdir/oddward-@VERSION@-notes.md" \
+        GOTOOLCHAIN=go1.27.3 bash scripts/stage-linux.sh '@VERSION@' "$srcdir/stage/usr"
 }
 
 package() {

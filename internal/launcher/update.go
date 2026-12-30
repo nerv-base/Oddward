@@ -99,6 +99,10 @@ func (s *Shell) applyUpdateEffect(f state.Effect) bool {
 				}
 			})
 		}
+	case state.OpenUpdateRelease:
+		if s.OpenURL != nil {
+			s.OpenURL(releaseTagURL(f.Path))
+		}
 	case state.StageUpdate:
 		if b := s.UpdateBackend; b != nil {
 			progress, wake := s.updateProgress, s.wake
@@ -435,7 +439,7 @@ func (s *Shell) updateOfferLeftPane(c *ui.Context, hero releaseHeroCover) {
 
 	if hero.ImageURL != "" {
 		posterH := updatePosterMaxHeight
-		if u.Phase == state.SelfUpdateDownloading || u.Phase == state.SelfUpdateReady || u.Error != "" {
+		if u.External || u.Phase == state.SelfUpdateDownloading || u.Phase == state.SelfUpdateReady || u.Error != "" {
 			posterH = updatePosterCompactHeight
 		}
 		s.renderHeroPoster(c, hero, updateDialogLeftWidth-46, posterH)
@@ -468,7 +472,7 @@ func (s *Shell) updateOfferLeftPane(c *ui.Context, hero releaseHeroCover) {
 					ui.Text(strings.Join(meta, " · ")).Style(style.Font(monoFont), style.FontSize(11.5), style.TextColor(muted), style.SingleLine(true))
 				}
 				ui.Box().Style(style.Grow(1))
-				if s.OpenURL != nil {
+				if s.OpenURL != nil && !u.External {
 					url := releaseTagURL(u.Version)
 					b := ui.ButtonBase().Key("update-open-github").Label(Localize("在 GitHub 查看 Release")).
 						Style(
@@ -519,7 +523,7 @@ func (s *Shell) updateOfferLeftPane(c *ui.Context, hero releaseHeroCover) {
 			if u.Size > 0 {
 				specRow(Localize("更新体积"), megabytes(u.Size))
 			}
-			if s.OpenURL != nil {
+			if s.OpenURL != nil && !u.External {
 				url := releaseTagURL(u.Version)
 				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(12)).Children(func() {
 					ui.Text(Localize("相关链接")).Style(style.Width(56), style.NoShrink(true), style.FontSize(12), style.TextColor(muted))
@@ -566,7 +570,13 @@ func (s *Shell) updateOfferLeftPane(c *ui.Context, hero releaseHeroCover) {
 
 	switch u.Phase {
 	case state.SelfUpdateAvailable:
-		s.accentButton("update-now", Localize("立即更新")).Style(style.Height(38), style.Radius(19), style.Width(style.Fill)).AutoFocus().OnClick(func() {
+		label := Localize("立即更新")
+		if u.External {
+			label = Localize("下载 Linux 发行包")
+			ui.Text(Localize("请选择原安装格式，AUR 用户请用包管理器升级。")).Style(style.FontSize(12), style.TextColor(muted), style.LineHeight(1.5))
+			ui.Box().Style(style.Height(8))
+		}
+		s.accentButton("update-now", label).Style(style.Height(38), style.Radius(19), style.Width(style.Fill)).AutoFocus().OnClick(func() {
 			s.Dispatch(state.Event{Kind: state.UpdateDownload})
 		})
 		ui.Box().Style(style.Height(8))

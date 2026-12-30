@@ -1484,6 +1484,8 @@
   "穿过胭红蜃景": "Blushing Mirage",
   "窗口关闭行为与启动器更新体验": "Window close behavior and launcher updates",
   "立即扫描": "Scan now",
+  "下载 Linux 发行包": "Download Linux packages",
+  "请选择原安装格式，AUR 用户请用包管理器升级。": "Use the same package format. For AUR, update with your package manager.",
   "立即更新": "Update now",
   "笑口常开": "Be Happy",
   "等待官方启动器退出": "Waiting for the official launcher to close",

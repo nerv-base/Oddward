@@ -236,7 +236,20 @@ func (p *progressWriter) Write(b []byte) (int, error) {
 	return n, err
 }
 
-// unpack extracts exactly the files the manifest lists into dir.
+// VerifyPackage 在发行汇总时走与客户端一致的完整校验，临时解包目录不参与版本切换。
+func VerifyPackage(ctx context.Context, pkg string, m Manifest) error {
+	if err := fileMatches(pkg, FileEntry{Path: m.Package.Name, Size: m.Package.Size, SHA256: m.Package.SHA256}); err != nil {
+		return err
+	}
+	dir, err := os.MkdirTemp("", "oddward-verify-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	return unpack(ctx, pkg, dir, m)
+}
+
+// unpack 只解包清单中列出的文件。
 func unpack(ctx context.Context, pkg, dir string, m Manifest) error {
 	r, err := zip.OpenReader(pkg)
 	if err != nil {

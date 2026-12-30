@@ -42,6 +42,7 @@ for kind in deb rpm oddward-bin oddward; do
     test -s "$prefix/lib/oddward/cnhelper.exe"
     test ! -e "$prefix/lib/oddward/gtk"
     test -s "$prefix/share/doc/oddward/copyright"
+    diff -qr "$archive/share/doc/oddward" "$prefix/share/doc/oddward"
     diff -qr "$archive/share/licenses/oddward" "$prefix/share/licenses/oddward"
     test -s "$prefix/share/icons/hicolor/1024x1024/apps/org.oddward.Oddward.png"
     desktop-file-validate "$prefix/share/applications/org.oddward.Oddward.desktop"

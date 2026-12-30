@@ -16,6 +16,17 @@ func offer(m Model, version string, newer bool) Model {
 	return m
 }
 
+func TestUpdateExternalOffersReleaseWithoutStaging(t *testing.T) {
+	m := updatable()
+	m.Update.External = true
+	m, _ = Reduce(m, Event{Kind: UpdateCheck})
+	m = offer(m, "0.2.0", true)
+	m, fx := Reduce(m, Event{Kind: UpdateDownload})
+	if m.Update.Phase != SelfUpdateAvailable || m.Update.Size != 0 || len(fx) != 1 || fx[0].Kind != OpenUpdateRelease || fx[0].Path != "0.2.0" {
+		t.Fatalf("external release: %+v %+v", m.Update, fx)
+	}
+}
+
 func TestUpdateCheckIsFencedAndOffersOnlyNewerVersions(t *testing.T) {
 	m, fx := Reduce(updatable(), Event{Kind: UpdateCheck})
 	if m.Update.Phase != SelfUpdateChecking || len(fx) != 1 || fx[0].Kind != CheckForUpdate || fx[0].Token != m.Update.Request {

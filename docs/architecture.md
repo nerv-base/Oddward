@@ -269,13 +269,17 @@ Windows 前台默认从一个重建任务开始。系统确认工作卷没有寻
 
 ## 自更新
 
-正式安装按版本目录存放文件。更新先验签、逐文件校验，再完成可恢复的版本切换；不会在未完成校验时覆盖旧版本。启动桩可在新版本启动失败后回退。数据库无法打开或升级失败时程序以非零状态退出且不写 `.healthy`，启动桩据此回退到上一个版本；回退期间的数据交换由镜像与导入器完成。
+Windows 和 Linux 发行版通过 `selfupdate.Updater.Check` 从同一个 Latest Release 获取清单和签名。校验仓库、内置公钥签名和版本后，两个平台共用更新提示、忽略版本和公告偏好。Linux 发行构建注入 `main.linuxRelease=1`，仅向更新器传入版本号。`UpdateState.External` 隐藏 Windows ZIP 大小，将下载操作转到已验签版本的 GitHub 发行页。随包公告相对于可执行文件位于 `../share/doc/oddward/release-notes.md`，插画使用 XDG 缓存。获取其他版本的公告失败时使用其已验签摘要。
+
+Windows 正式安装按版本目录存放文件。更新先验签、逐文件校验，再完成可恢复的版本切换；不会在未完成校验时覆盖旧版本。启动桩可在新版本启动失败后回退。数据库无法打开或升级失败时程序以非零状态退出且不写 `.healthy`，启动桩据此回退到上一个版本；回退期间的数据交换由镜像与导入器完成。
 
 更新公告展示与验签严格解耦：`update.json` / `update.json.sig` 继续保持 Schema 1（`notes` 字段保持纯文本摘要以向后兼容旧版自更新弹窗），同时支持居中宽屏双栏（发现新版本）与单栏（升级后首次启动「最近更新内容」及「关于 → 更新日志」）原生 MyGo `ui/markdown` 渲染。公告文本优先通过 `internal/selfupdate.NotesClient` 按 `(from, to]` 区间从 GitHub Releases API 聚合多版本 Markdown，失败或限流时自动回退至走 `netcfg` 镜像的 `release-notes.md` Release 资产、版本目录内随包校验安装的 `release-notes.md` 以及已验签的 `update.json` 摘要；插画图片经仓库白名单 HTTPS、`netcfg` 与 `internal/imagecheck` 校验后缓存于 `%LOCALAPPDATA%\Oddward\cache\release-notes` 并以限高 `contain` 框呈现。窗口线程按最近使用顺序缓存至多 8 个插画槽，插画解码长边限制为 1280 像素。行内图片由 MyGo 文档持有，关闭更新弹窗或释放窗口时取消加载并清空插画缓存。升级后首次展示与开关状态写入既有 `app_meta` 表，不升数据库 Schema 版本以保持回退兼容。
 
 开发构建或未配置更新公钥时禁用更新（仍可在关于页查看更新日志）。镜像仅影响下载地址，不跳过签名、哈希或路径检查。签名私钥不进入源码和构建输出。
 
 ## 依赖与许可
+
+`release.yml` 统一解析版本和公告，Windows 签名步骤独占更新私钥。Linux 构建复用 `linux.yml`。汇总作业用 `actions/download-artifact` v8.0.2（MIT，工作流固定到提交）取回两端产物，使用 `updatesign verify` 和客户端解包逻辑复核签名、摘要、更新包及逐文件哈希，核对 Linux 四包清单与随包公告，生成跨平台校验清单。仅创建草稿的作业具有仓库写权限。
 
 `scripts/stage-linux.sh` 在 Linux 上统一编译启动器和 Proton 助手，按 `licenses/SOURCES.json` 的原始 SHA-256 校验并复制许可证。`scripts/package-linux-native.sh` 在加入私有库前用 dpkg-deb 和 rpmbuild 打包，`oddward-bin` 从 tar.gz 提取同一组程序和应用数据。`oddward` 的源码配方从对应源码归档重新执行暂存脚本。四个原生包都使用系统 GTK ≥ 4.14 和 Vulkan 加载器，将主程序与助手分别安装到 `/usr/bin/oddward` 和 `/usr/lib/oddward/cnhelper.exe`，许可位于 `/usr/share/licenses/oddward/`。DEB、RPM 用 `~` 标记预发行版，Arch 用紧跟补丁号的 `pre.` 前缀，让同版本的正式包可以直接升级覆盖预发行包。
 

@@ -1,9 +1,6 @@
 name: Release
 
-# Pushing a vX.Y.Z tag builds everything from source, signs the update
-# manifest and opens a DRAFT release. Nothing reaches users until a
-# maintainer reviews the draft and publishes it by hand. Manual runs stage
-# the signed files in Actions without editing a public release.
+# 标签触发只建草稿。手动演练执行相同的构建和验包，结果保存在 Actions。
 on:
   push:
     tags: ['v*.*.*']
@@ -26,105 +23,156 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  GOOS: windows
   GOARCH: amd64
   CGO_ENABLED: '0'
   GOTOOLCHAIN: local
   GOFLAGS: -mod=readonly
 
 jobs:
-  release:
-    if: github.event_name == 'workflow_dispatch' || !github.event.forced
-    runs-on: windows-2025
-    timeout-minutes: 45
-    permissions:
-      contents: write # create the draft release
+  prepare:
+    if: github.event_name == 'workflow_dispatch' || (github.event.created && !github.event.deleted && !github.event.forced)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.inputs.outputs.version }}
     steps:
-      - name: Resolve release version
-        id: version
-        shell: pwsh
-        env:
-          RELEASE_VERSION: ${{ inputs.version }}
-        run: |
-          $tag = $env:GITHUB_REF_NAME
-          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') { $tag = 'v' + $env:RELEASE_VERSION }
-          if ($tag -notmatch '^v(\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?)$') { throw 'Version must be MAJOR.MINOR.PATCH[-pre].' }
-          "version=$($Matches[1])" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Require update signing configuration
-        shell: pwsh
+      - name: Resolve version, signed summary and shared release notes
+        id: inputs
         env:
-          ODDWARD_UPDATE_KEY: ${{ secrets.ODDWARD_UPDATE_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          NOTES: ${{ inputs.notes }}
         run: |
-          if (!$env:ODDWARD_UPDATE_KEY) { throw 'Secret ODDWARD_UPDATE_KEY is not set; run scripts/new-update-key.ps1 first.' }
-          if (Select-String -Path internal/buildinfo/buildinfo.go -Pattern 'UpdatePublicKey = ""' -Quiet) {
-            throw 'internal/buildinfo.UpdatePublicKey is empty; run scripts/new-update-key.ps1 and commit the public key.'
-          }
+          if [[ $GITHUB_EVENT_NAME == push ]]; then
+            VERSION=${GITHUB_REF_NAME#v}
+          fi
+          if [[ ! $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo 'Expected MAJOR.MINOR.PATCH[-pre]' >&2
+            exit 1
+          fi
+          if [[ $GITHUB_EVENT_NAME == push ]]; then
+            ref=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION")
+            if [[ $(jq -r .object.type <<< "$ref") == tag ]]; then
+              tag=$(jq -r .object.sha <<< "$ref")
+              NOTES=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$tag" --jq .message)
+              NOTES=${NOTES%%-----BEGIN PGP SIGNATURE-----*}
+              NOTES=${NOTES%%-----BEGIN SSH SIGNATURE-----*}
+            fi
+          fi
+          mkdir release-inputs
+          printf '%s\n' "${NOTES:-Oddward $VERSION}" > release-inputs/summary.txt
+          rich="docs/releases/v$VERSION.md"
+          if [[ ! -f $rich ]]; then rich=release-inputs/summary.txt; fi
+          grep -q '[^[:space:]]' "$rich"
+          cp "$rich" release-inputs/release-notes.md
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-inputs
+          path: release-inputs/
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    needs: prepare
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.3'
           cache: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-inputs
+          path: artifacts/release-inputs
       - name: Synthetic tests
         run: go test -count=1 ./...
       - name: Install Inno Setup
-        shell: pwsh
         run: ./scripts/install-inno.ps1
-      - name: Prepare signed release notes
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_NOTES: ${{ inputs.notes }}
+      - name: Build Windows launcher, installer and signing tool
         run: |
-          $notes = Join-Path $env:RUNNER_TEMP 'notes.md'
-          $text = $env:RELEASE_NOTES
-          if ($env:GITHUB_EVENT_NAME -eq 'push') {
-            $ref = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/tags/$env:GITHUB_REF_NAME" | ConvertFrom-Json
-            if ($ref.object.type -eq 'tag') { $text = (gh api "repos/$env:GITHUB_REPOSITORY/git/tags/$($ref.object.sha)" | ConvertFrom-Json).message }
-            $text = ($text -replace '(?s)-----BEGIN (PGP|SSH) SIGNATURE-----.*$', '').Trim()
-          }
-          if (!$text) { $text = "Oddward ${{ steps.version.outputs.version }}" }
-          Set-Content -LiteralPath $notes -Value $text -Encoding utf8NoBOM
-          "ODDWARD_NOTES=$notes" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
-          $rich = "docs/releases/v${{ steps.version.outputs.version }}.md"
-          if (Test-Path -LiteralPath $rich -PathType Leaf) {
-            "ODDWARD_RELEASE_NOTES=$rich" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
-          } else {
-            "ODDWARD_RELEASE_NOTES=$notes" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
-          }
-      # Builds the pure Go + MyGo Native UI launcher, the stub, the
-      # signed update package and the installer (no .NET SDK required).
-      - name: Build, sign and package
-        shell: pwsh
+          ./scripts/build-release.ps1 -Version $env:VERSION -ReleaseNotes artifacts/release-inputs/release-notes.md -Unsigned
+          go build -o artifacts/updatesign.exe ./tools/updatesign
+      - name: Sign Windows update manifest
         env:
           ODDWARD_UPDATE_KEY: ${{ secrets.ODDWARD_UPDATE_KEY }}
-        run: ./scripts/build-release.ps1 -Version '${{ steps.version.outputs.version }}' -Notes $env:ODDWARD_NOTES -ReleaseNotes $env:ODDWARD_RELEASE_NOTES
-      - name: Write release checksums
-        shell: pwsh
         run: |
-          $publish = 'artifacts/release/${{ steps.version.outputs.version }}/publish'
-          Get-ChildItem -LiteralPath $publish -File | Sort-Object Name | ForEach-Object {
-            '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name
-          } | Set-Content -LiteralPath (Join-Path $publish 'SHA256SUMS.txt') -Encoding utf8NoBOM
-      - name: Stage signed release files
-        if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          $dir = "artifacts/release/$env:VERSION"
+          ./artifacts/updatesign.exe release -app "$dir/stage/app-$env:VERSION" -version $env:VERSION -notes artifacts/release-inputs/summary.txt -out "$dir/publish"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: oddward-${{ steps.version.outputs.version }}-signed
-          path: artifacts/release/${{ steps.version.outputs.version }}/publish/
+          name: release-windows
+          path: artifacts/release/${{ env.VERSION }}/publish/
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
-      - name: Create draft release
-        if: github.event_name == 'push'
-        shell: pwsh
+
+  linux:
+    needs: prepare
+    uses: ./.github/workflows/linux.yml
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+
+  assemble:
+    needs: [prepare, windows, linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.3'
+          cache: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: '{release-inputs,release-windows,oddward-linux-amd64-${{ env.VERSION }}}'
+          path: artifacts
+      - name: Verify signed package and assemble all release assets
+        run: bash scripts/assemble-release.sh "$VERSION"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: oddward-${{ env.VERSION }}-signed
+          path: artifacts/unified/${{ env.VERSION }}/publish/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  draft:
+    if: github.event_name == 'push'
+    needs: [prepare, assemble]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: oddward-${{ needs.prepare.outputs.version }}-signed
+          path: publish
+      - name: Create draft release for the verified tag
+        working-directory: publish
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          $version = '${{ steps.version.outputs.version }}'
-          $files = Get-ChildItem "artifacts/release/$version/publish" -File | ForEach-Object FullName
-          $pre = @()
-          if ($version.Contains('-')) { $pre = @('--prerelease') }
-          gh release create $env:GITHUB_REF_NAME --draft --verify-tag @pre --title "Oddward $version" --notes-file $env:ODDWARD_RELEASE_NOTES @files
-          if ($LASTEXITCODE -ne 0) { throw 'gh release create failed.' }
+          sha256sum --check --strict SHA256SUMS.txt
+          target=$(gh api "repos/$GH_REPO/commits/$GITHUB_REF_NAME" --jq .sha)
+          [[ $target == "$GITHUB_SHA" ]]
+          flags=()
+          if [[ $VERSION == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag "${flags[@]}" \
+            --title "Oddward $VERSION" --notes-file release-notes.md ./*

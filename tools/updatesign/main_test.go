@@ -46,6 +46,36 @@ func TestReleaseWritesAVerifiableManifest(t *testing.T) {
 	}
 }
 
+func TestVerifyReleaseRejectsMixedArtifacts(t *testing.T) {
+	for _, file := range []string{selfupdate.SignatureAsset, "oddward-0.2.0-app.zip", selfupdate.ReleaseNotesAsset, "notes.md"} {
+		t.Run(file, func(t *testing.T) {
+			o := fixture(t)
+			for _, dir := range []string{o.app, o.out} {
+				if err := os.WriteFile(filepath.Join(dir, selfupdate.ReleaseNotesAsset), []byte("# 更新公告"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := release(o); err != nil {
+				t.Fatal(err)
+			}
+			o.privateKey = ""
+			if err := verifyRelease(o); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(o.out, file)
+			if file == "notes.md" {
+				path = o.notes
+			}
+			if err := os.WriteFile(path, []byte("另一版本"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := verifyRelease(o); err == nil {
+				t.Fatalf("accepted mismatched %s", file)
+			}
+		})
+	}
+}
+
 func TestReleaseRefusesWithoutTheMatchingKey(t *testing.T) {
 	for name, change := range map[string]func(*options){
 		"no public key":  func(o *options) { o.publicKey = "" },

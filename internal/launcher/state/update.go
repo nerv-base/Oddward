@@ -7,7 +7,7 @@ package state
 type UpdatePhase uint8
 
 const (
-	// SelfUpdateUnsupported: a development or portable build; Note says why.
+	// 开发构建或未配置更新的安装，具体原因见 Note。
 	SelfUpdateUnsupported UpdatePhase = iota
 	SelfUpdateIdle
 	SelfUpdateChecking
@@ -47,9 +47,11 @@ type UpdateNotesEffect struct {
 
 // UpdateState is the self-update projection the titlebar and panels draw.
 type UpdateState struct {
-	Phase   UpdatePhase
-	Current string
-	Note    string
+	// External 由系统包管理器或用户替换程序，清单只用来检查版本。
+	External bool
+	Phase    UpdatePhase
+	Current  string
+	Note     string
 	// The offered release.
 	Version, Notes, Published string
 	Size                      int64
@@ -114,6 +116,7 @@ const (
 	FetchUpdateNotes
 	SaveLastSeenVersion
 	SaveShowUpdateNotes
+	OpenUpdateRelease
 )
 
 // UpdateOffered reports whether a release is waiting for the user.
@@ -242,8 +245,14 @@ func reduceUpdate(m Model, e Event) (Model, []Effect, bool) {
 			u.NotesStatus, u.NotesMarkdown, u.NotesSource, u.NotesVersions, u.NotesError = UpdateNotesIdle, "", "", 0, ""
 		}
 		u.Phase, u.Version, u.Notes, u.Published, u.Size, u.Downloaded = SelfUpdateAvailable, e.Message, e.Body, e.UpdatePublished, e.Total, 0
+		if u.External {
+			u.Size = 0 // 签名清单中的大小属于 Windows 更新包。
+		}
 	case UpdateDownload:
 		if u.Phase == SelfUpdateAvailable {
+			if u.External {
+				return m, []Effect{{Kind: OpenUpdateRelease, Path: u.Version}}, true
+			}
 			u.Request++
 			u.Phase, u.Error, u.Downloaded = SelfUpdateDownloading, "", 0
 			return m, []Effect{{Kind: StageUpdate, Token: u.Request}}, true

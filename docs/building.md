@@ -102,7 +102,7 @@ bash scripts/verify-linux-native.sh "$version"
 
 `--local` 使用 Git HEAD 的源码和刚构建的 tar.gz。输出目录为 `artifacts/linux/<版本>/aur/{oddward,oddward-bin}/`。CI 在独立 X11 桌面用 `--window` 逐个启动解包后的程序，检查系统 GTK、助手路径、图标、桌面文件和许可证，并核对预编译二进制与便携版一致。
 
-**准备 AUR 发布**　正式版源码标签、tar.gz 和校验清单公开后，在 Arch 上运行 `bash scripts/build-aur.sh X.Y.Z`。脚本下载对应归档、校验二进制包摘要，生成带上游 URL 和 SHA-256 的 `PKGBUILD` 及 `.SRCINFO`，再用 makepkg 构建。维护者审核后将每套配方的这两个文本文件分别同步到相应 AUR 仓库。
+**准备 AUR 发布**　正式版源码标签、tar.gz 和校验清单公开后，在 Arch 上运行 `bash scripts/build-aur.sh X.Y.Z`。脚本下载对应归档和发行公告，按统一清单校验二进制包及公告，生成带上游 URL 和 SHA-256 的 `PKGBUILD` 及 `.SRCINFO`，再用 makepkg 构建。维护者审核后将每套配方的这两个文本文件分别同步到相应 AUR 仓库。
 
 ### 开发构建
 
@@ -166,7 +166,7 @@ pwsh -File scripts/go.ps1 mod tidy -diff
 
 旧版本的 JSON 首次启动时自动导入，原文件保留为镜像；回退到旧版本后再次升级会先收敛这些镜像。想在没有旧数据的环境里演练迁移，把旧文件放进一个空的数据目录，再带 `-data-dir` 启动即可。数据库本身可以删掉重建：下次启动会把镜像文件重新导入，缓存类记录按磁盘文件重新收养；不要同时删除这些镜像文件。
 
-## 发行包
+## Windows 发行包
 
 安装后的布局由启动桩和版本目录组成：
 
@@ -198,10 +198,24 @@ pwsh -File scripts/build-release.ps1 -Version X.Y.Z
 
 输出在 `artifacts/release/X.Y.Z/`。发行内容包含 GPL 许可证和第三方声明；发布二进制时还需提供对应源码。
 
-[Release 工作流](../.github/workflows/release.yml)由新建的 `vX.Y.Z` 标签触发，从源码构建并创建草稿 Release。维护者检查后再手动发布。需要重建同版本时，维护者可手动运行该工作流，从选定的提交构建、签名并下载 Actions 产物，再核对校验值和对应源码。手动运行只生成待审核的产物。
+## 全平台发版与演练
+
+[Release 工作流](../.github/workflows/release.yml) 对新建的 `vX.Y.Z` 标签创建草稿，带预发行后缀的标签（如 `vX.Y.Z-rc.1`）自动标为预发布。维护者检查后手动发布。附注标签的正文作为签名清单的纯文本摘要，优先用 `docs/releases/vX.Y.Z.md` 作为发行页和各包内的 Markdown 公告。缺少该文档时使用摘要，缺少摘要时使用 `Oddward X.Y.Z`。
+
+在 Actions → Release → Run workflow 选择提交所在分支，输入不带 `v` 的 `version`（演练可用 `0.0.0-rc.1`）和纯文本 `notes`。手动运行也执行正式签名、Windows 测试、Linux 打包和两套 AUR 本地构建及开窗验证，结果只存为 Actions 构件。下载保留 7 天的 `oddward-<版本>-signed`，解压后执行 `sha256sum -c SHA256SUMS.txt`。其中包含以下 10 个文件。
+
+| 平台 | 文件 |
+| --- | --- |
+| Windows | `oddward-X.Y.Z-setup.exe`、`oddward-X.Y.Z-app.zip`、`update.json`、`update.json.sig` |
+| Linux | `Oddward-X.Y.Z-x86_64.AppImage`、`oddward-X.Y.Z-linux-amd64.tar.gz`、`oddward_X.Y.Z_amd64.deb`、`oddward-X.Y.Z-1.x86_64.rpm` |
+| 共用 | `release-notes.md`、覆盖其他九项的 `SHA256SUMS.txt` |
+
+两个平台发行构建均写入版本号和 `https://api.oddward.org`。本地复现 Linux 发行配置时，先设置 `export ODDWARD_RELEASE=1` 和 `export ODDWARD_RELEASE_NOTES=/绝对路径/release-notes.md`，再按前文执行打包和 AUR 本地构建。普通 Linux CI 和本地开发包默认关闭版本检查及统计接入。
+
+如需独立复核签名，在仓库根目录用 Go 1.27.3 执行 `go run ./tools/updatesign verify -version X.Y.Z -notes <纯文本摘要文件> -out <解压目录>`。演练使用 `release-inputs` 构件中的 `summary.txt`。该命令用内置公钥验签，校验 ZIP 摘要、每个文件和随包公告。
 
 ## 自更新
 
-只有安装布局中的正式版本，且编译时配置了更新公钥，才启用自更新。更新先验证签名和逐文件哈希，再切换版本目录；启动失败时可回退。开发构建或缺少公钥时不会接受更新。
+Windows 安装版先验证签名和逐文件哈希，再切换版本目录，启动失败时可回退。Linux 发行版验签后提示用户打开相应版本的发行页，按安装渠道手动升级。开发构建或缺少公钥时不会接受更新。
 
 当前更新源为 [nerv-base/Oddward Releases](https://github.com/nerv-base/Oddward/releases)。GitHub 镜像只改变传输地址，不跳过签名或哈希校验。

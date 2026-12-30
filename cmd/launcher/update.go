@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//go:build windows
+//go:build windows || linux
 
 package main
 
@@ -9,6 +9,7 @@ import (
 	"errors"
 	"log"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	"github.com/nerv-base/Oddward/internal/buildinfo"
@@ -21,11 +22,11 @@ import (
 	"github.com/nerv-base/Oddward/internal/selfupdate"
 )
 
-// selfUpdate wires the installed build's updater and display-only release notes
-// backend. Development builds, copies run outside the installer layout and
-// builds without a signing key report why in the version row and never check
-// for signed updates, while still allowing the About changelog viewer to work.
-func selfUpdate(s *launcher.Shell, executable, dataRoot string, db *database.DB, network *netcfg.Network, store *launchsettings.Store, saved launchsettings.Settings) {
+// 仅由 Linux 发行构建注入，带测试版本号的 CI 包也保持关闭。
+var linuxRelease string
+
+// 两个平台共用签名检查、公告和阅读偏好。只有 Windows 安装版会切换版本目录。
+func selfUpdate(s *launcher.Shell, executable, cacheRoot string, db *database.DB, network *netcfg.Network, store *launchsettings.Store, saved launchsettings.Settings) {
 	u := &s.Model.Update
 	u.Current, u.Skipped = buildinfo.Version, saved.SkippedVersion
 	if curV, cerr := selfupdate.ParseVersion(u.Current); cerr == nil && u.Skipped != "" {
@@ -35,6 +36,10 @@ func selfUpdate(s *launcher.Shell, executable, dataRoot string, db *database.DB,
 	}
 
 	layout, key, err := updateIdentity(executable, buildinfo.Version, buildinfo.UpdatePublicKey)
+	localDir := layout.Dir
+	if runtime.GOOS == "linux" && filepath.IsAbs(executable) {
+		localDir = filepath.Join(filepath.Dir(executable), "..", "share", "doc", "oddward")
+	}
 	ua := "Oddward"
 	if buildinfo.Version != "" {
 		ua = "Oddward/" + buildinfo.Version
@@ -44,10 +49,11 @@ func selfUpdate(s *launcher.Shell, executable, dataRoot string, db *database.DB,
 			HTTP:       network.Client(0),
 			Repository: buildinfo.Repository,
 			UserAgent:  ua,
-			CacheDir:   filepath.Join(dataRoot, "cache", "release-notes"),
+			CacheDir:   filepath.Join(cacheRoot, "cache", "release-notes"),
 		},
-		DB:       db,
-		LocalDir: layout.Dir,
+		DB:           db,
+		LocalDir:     localDir,
+		LocalVersion: buildinfo.Version,
 	}
 	s.UpdateNotesBackend = notesBackend
 
@@ -76,7 +82,7 @@ func selfUpdate(s *launcher.Shell, executable, dataRoot string, db *database.DB,
 				}
 			}
 		} else if prefs.HasExistingProfile && prefs.ShowNotesAfterUpdate {
-			// Upgraded from a version that predated app_meta last-seen tracking.
+			// 兼容尚未记录已读版本的旧档案。
 			s.PostUpdatePromptPending = true
 			s.PostUpdatePromptFrom = ""
 		} else {
@@ -88,6 +94,10 @@ func selfUpdate(s *launcher.Shell, executable, dataRoot string, db *database.DB,
 	s.UpdateBackend = &system.SystemUpdater{
 		Updater: &selfupdate.Updater{HTTP: network.Client(0), Repository: buildinfo.Repository, PublicKey: key, Layout: layout},
 		Store:   store,
+	}
+	if runtime.GOOS == "linux" {
+		u.External = true
+		return
 	}
 	s.Shown = func() {
 		// Reaching the first frame proves this version starts; only then is
@@ -114,6 +124,13 @@ func updateIdentity(executable, version, publicKey string) (selfupdate.Layout, [
 	}
 	if key == nil {
 		return selfupdate.Layout{}, nil, errNoUpdateKey
+	}
+	if runtime.GOOS == "linux" {
+		if linuxRelease != "1" {
+			return selfupdate.Layout{}, nil, selfupdate.ErrDevelopmentBuild
+		}
+		v, err := selfupdate.ParseVersion(version)
+		return selfupdate.Layout{Version: v}, key, err
 	}
 	layout, err := selfupdate.Discover(executable, version)
 	if err != nil {

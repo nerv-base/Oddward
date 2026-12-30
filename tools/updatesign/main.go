@@ -5,6 +5,7 @@
 //
 //	updatesign keygen
 //	updatesign release -app DIR -version X.Y.Z -notes FILE -out DIR
+//	updatesign verify -version X.Y.Z -notes FILE -out DIR
 //
 // release reads the private key from ODDWARD_UPDATE_KEY and refuses to sign
 // unless it matches the public key compiled into this build.
@@ -12,6 +13,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -36,17 +38,23 @@ func main() {
 	switch os.Args[1] {
 	case "keygen":
 		err = keygen()
-	case "release":
-		fs := flag.NewFlagSet("release", flag.ExitOnError)
+	case "release", "verify":
+		fs := flag.NewFlagSet(os.Args[1], flag.ExitOnError)
 		var o options
-		fs.StringVar(&o.app, "app", "", "app folder to package")
+		if fs.Name() == "release" {
+			fs.StringVar(&o.app, "app", "", "app folder to package")
+		}
 		fs.StringVar(&o.version, "version", "", "release version without v")
 		fs.StringVar(&o.notes, "notes", "", "UTF-8 release notes file")
 		fs.StringVar(&o.out, "out", "", "output folder")
 		fs.Parse(os.Args[2:])
-		o.repository, o.publicKey, o.privateKey = buildinfo.Repository, buildinfo.UpdatePublicKey, os.Getenv("ODDWARD_UPDATE_KEY")
-		o.now = time.Now
-		err = release(o)
+		o.repository, o.publicKey = buildinfo.Repository, buildinfo.UpdatePublicKey
+		if fs.Name() == "verify" {
+			err = verifyRelease(o)
+		} else {
+			o.privateKey, o.now = os.Getenv("ODDWARD_UPDATE_KEY"), time.Now
+			err = release(o)
+		}
 	default:
 		usage()
 	}
@@ -57,7 +65,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: updatesign keygen | release -app DIR -version X.Y.Z -notes FILE -out DIR")
+	fmt.Fprintln(os.Stderr, "usage: updatesign keygen | (release -app DIR | verify) -version X.Y.Z -notes FILE -out DIR")
 	os.Exit(2)
 }
 
@@ -128,6 +136,46 @@ func release(o options) error {
 		}
 	}
 	return nil
+}
+
+func verifyRelease(o options) error {
+	pub, err := selfupdate.ParsePublicKey(o.publicKey)
+	if err != nil {
+		return err
+	}
+	data, err := os.ReadFile(filepath.Join(o.out, selfupdate.ManifestAsset))
+	if err != nil {
+		return err
+	}
+	sig, err := os.ReadFile(filepath.Join(o.out, selfupdate.SignatureAsset))
+	if err != nil {
+		return err
+	}
+	m, err := selfupdate.Verify(data, sig, pub, o.repository)
+	if err != nil {
+		return err
+	}
+	notes, err := os.ReadFile(o.notes)
+	if err != nil {
+		return err
+	}
+	if m.Version != o.version || m.Package.Name != "oddward-"+o.version+"-app.zip" || m.Notes != string(bytes.TrimSpace(notes)) {
+		return errors.New("signed version, package name or summary differs from release inputs")
+	}
+	if err := selfupdate.VerifyPackage(context.Background(), filepath.Join(o.out, m.Package.Name), m); err != nil {
+		return err
+	}
+	rich, err := os.ReadFile(filepath.Join(o.out, selfupdate.ReleaseNotesAsset))
+	if err != nil {
+		return err
+	}
+	for _, file := range m.Files {
+		if file.Path == selfupdate.ReleaseNotesAsset && file.SHA256 == sha(rich) {
+			fmt.Printf("Verified signed release %s (%d files)\n", m.Version, len(m.Files))
+			return nil
+		}
+	}
+	return errors.New("release notes differ from signed package")
 }
 
 func sha(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }

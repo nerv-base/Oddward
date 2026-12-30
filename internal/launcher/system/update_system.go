@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//go:build windows
+//go:build windows || linux
 
 package system
 
@@ -46,9 +46,10 @@ const (
 // SystemUpdateNotes serves display-only Markdown release notes, allowlisted
 // cover illustrations, and post-update reading preferences stored in app_meta.
 type SystemUpdateNotes struct {
-	Client   *selfupdate.NotesClient
-	DB       *database.DB
-	LocalDir string
+	Client       *selfupdate.NotesClient
+	DB           *database.DB
+	LocalDir     string
+	LocalVersion string
 }
 
 // UpdateNotesPrefs holds the persisted post-update changelog preferences.
@@ -82,12 +83,17 @@ func (u *SystemUpdateNotes) FetchNotes(ctx context.Context, q launcher.UpdateNot
 	if u == nil || u.Client == nil {
 		return launcher.UpdateNotesResult{}, errors.New("更新公告服务未初始化")
 	}
+	// 新版公告获取失败时只回退到该版本的签名摘要，避免展示旧版随包公告。
+	localDir := u.LocalDir
+	if q.To != "" && q.To != u.LocalVersion {
+		localDir = ""
+	}
 	res, err := u.Client.FetchNotes(ctx, selfupdate.NotesQuery{
 		FromVersion:    q.From,
 		ToVersion:      q.To,
 		IncludeHistory: q.IncludeHistory,
 		FallbackNotes:  q.Fallback,
-		LocalDir:       u.LocalDir,
+		LocalDir:       localDir,
 	})
 	if err != nil {
 		return launcher.UpdateNotesResult{}, err
@@ -136,6 +142,9 @@ func (u *SystemUpdateNotes) SaveShowNotesAfterUpdate(ctx context.Context, enable
 }
 
 func (u *SystemUpdater) Stage(ctx context.Context, progress func(done, total int64)) error {
+	if u.Updater.Layout.Root == "" {
+		return selfupdate.ErrNotInstalled
+	}
 	u.mu.Lock()
 	m := u.manifest
 	u.mu.Unlock()
@@ -146,8 +155,16 @@ func (u *SystemUpdater) Stage(ctx context.Context, progress func(done, total int
 	return err
 }
 
-func (u *SystemUpdater) Restart() error { return u.Updater.Layout.Restart() }
+func (u *SystemUpdater) Restart() error {
+	if u.Updater.Layout.Root == "" {
+		return selfupdate.ErrNotInstalled
+	}
+	return u.Updater.Layout.Restart()
+}
 
 func (u *SystemUpdater) SaveSkipped(ctx context.Context, version string) error {
+	if u.Store == nil {
+		return nil
+	}
 	return u.Store.Update(ctx, func(s *launchsettings.Settings) { s.SkippedVersion = version })
 }

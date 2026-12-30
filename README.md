@@ -40,7 +40,11 @@ Linux 版本提供启动器主界面、Proton 启动与原生登录窗口、本�
 
 Linux 使用 XDG 目录：设置、`radio.json` 与 `proton.json` 位于 `$XDG_CONFIG_HOME/oddward`，数据库、账号、下载状态、默认 Prefix（`prefix/nte`）与相册自定义背景位于 `$XDG_DATA_HOME/oddward`，主题/公告/抽卡图标/相册缩略图缓存位于 `$XDG_CACHE_HOME/oddward/cache`；游戏默认安装到 `~/Games/NevernessToEverness`。仅当存在有效 home 且上述数据、配置、缓存目录均通过私有目录安全检查时才启用磁盘持久化；否则使用内存会话。
 
-**下载试用**　从 [Linux CI](https://github.com/nerv-base/Oddward/actions/workflows/linux.yml) 下载 x86_64 构件，解压后在构件目录执行 `sha256sum -c SHA256SUMS.txt`。所有包都包含 Windows 登录助手 `cnhelper.exe`，启动游戏另需已有的 Proton。动态背景使用系统 GStreamer 和相应的视频解码插件。
+**下载与升级**　Windows 和 Linux x86_64 共用版本号和[发行页](https://github.com/nerv-base/Oddward/releases)。选择含 Linux 附件的版本，推荐下载 `Oddward-<版本>-x86_64.AppImage`。同时下载 `SHA256SUMS.txt`，在同一目录运行 `sha256sum --check --ignore-missing SHA256SUMS.txt`，确认所选文件显示 `OK`。所有 Linux 包都包含 Windows 登录助手 `cnhelper.exe`，启动游戏另需已有的 Proton。动态背景使用系统 GStreamer 和相应的视频解码插件。
+
+Linux 发行版支持启动时检查更新、忽略版本和「关于 → 更新日志」。点击「下载 Linux 发行包」打开对应版本的发行页。AppImage 和 tar.gz 用户退出后替换文件或整个程序目录，DEB 和 RPM 用户安装对应的新包，AUR 用户通过原包管理工具升级。
+
+**开发快照**　[Linux CI](https://github.com/nerv-base/Oddward/actions/workflows/linux.yml) 提供两组测试构件，解压后在构件目录执行 `sha256sum -c SHA256SUMS.txt`。
 
 - `oddward-linux-amd64-*` 提供 AppImage、tar.gz、DEB 和 RPM。Ubuntu / Debian 可用 `sudo apt install ./oddward_*_amd64.deb`，Fedora 可用 `sudo dnf install ./oddward-*-1.x86_64.rpm`。原生包要求系统 GTK ≥ 4.14。
 - `oddward-arch-x86_64-*` 提供 Arch 的 `oddward-bin` 二进制包和 `oddward` 源码构建包，附两套 PKGBUILD、.SRCINFO 和构建归档。任选一种安装，详见[原生包说明](docs/building.md#linux-原生包)。

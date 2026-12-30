@@ -447,6 +447,14 @@ func TestRenderMockStateFrames(t *testing.T) {
 			s.Model.Update = previewUpdate(state.SelfUpdateAvailable, 0)
 			s.Dispatch(state.Event{Kind: state.OpenOverlay, Overlay: state.UpdateDetails})
 		}},
+		{"27-linux-release", func(s *Shell, _ *ui.Tester) {
+			loaded(s)
+			preloadPreviewUpdateCover(s)
+			s.OpenURL = func(string) {}
+			s.Model.Update = previewUpdate(state.SelfUpdateAvailable, 0)
+			s.Model.Update.External, s.Model.Update.Size = true, 0
+			s.Dispatch(state.Event{Kind: state.OpenOverlay, Overlay: state.UpdateDetails})
+		}},
 		{"27b-update-panel-scrolled", func(s *Shell, tt *ui.Tester) {
 			loaded(s)
 			preloadPreviewUpdateCover(s)

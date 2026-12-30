@@ -93,6 +93,32 @@ func updatableShell(t *testing.T, f *fakeUpdates, w, h int) (*Shell, *ui.Tester)
 	return s, tt
 }
 
+func TestUpdateExternalOpensVerifiedRelease(t *testing.T) {
+	f := &fakeUpdates{offer: UpdateOffer{Version: "0.2.0", Notes: "修复启动问题", Size: 8 << 20, Newer: true}}
+	m := settled(state.Ready)
+	m.Update = state.UpdateState{Phase: state.SelfUpdateIdle, Current: "0.1.0", External: true}
+	s := NewShell(m)
+	t.Cleanup(s.Dispose)
+	s.UpdateBackend = f
+	var opened string
+	s.OpenURL = func(url string) { opened = url }
+	tt := ui.NewTester(s.View, 1120, 680)
+	tt.Frame()
+	waitFor(t, tt, "update check", func() bool { return s.Model.Update.Phase == state.SelfUpdateAvailable })
+	if err := tt.Click("Oddward 新版本 v0.2.0"); err != nil {
+		t.Fatal(err)
+	}
+	if tt.HasText("更新体积") || tt.HasText("立即更新") || !tt.HasText("修复启动问题") {
+		t.Fatal("expected the notes without a Windows download")
+	}
+	if err := tt.Click("下载 Linux 发行包"); err != nil {
+		t.Fatal(err)
+	}
+	if opened != "https://github.com/nerv-base/Oddward/releases/tag/v0.2.0" || f.count(&f.stages) != 0 {
+		t.Fatalf("opened %q, staged %d", opened, f.count(&f.stages))
+	}
+}
+
 func TestUpdatePillWalksTheReleaseToARestart(t *testing.T) {
 	f := &fakeUpdates{offer: UpdateOffer{Version: "0.2.0", Notes: "修复了若干问题", Size: 8 << 20, Newer: true}, restartOK: true}
 	s, tt := updatableShell(t, f, 1280, 720)

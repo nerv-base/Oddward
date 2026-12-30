@@ -777,6 +777,7 @@ func main() {
 		Kind: state.DownloadSettingsLoaded, DownloadSettings: state.DownloadPreferences{RateLimitKiB: downloadPrefs.RateLimitKiB},
 	})
 	mainShell.Model.Network = netState
+	selfUpdate(mainShell, exe, cacheRoot, db, network, settingsStore, saved)
 	if settingsStore != nil {
 		mainShell.NetworkBackend = system.SystemNetwork{Network: network, Store: settingsStore}
 	} else {
