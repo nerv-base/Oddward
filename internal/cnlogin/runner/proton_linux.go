@@ -269,9 +269,12 @@ func (p Proton) command(ctx context.Context, helperPath string, helperEnv []stri
 
 // Process is one started Proton helper process tree.
 type Process struct {
-	pid     int
-	done    chan struct{}
-	waitErr error
+	pid        int
+	started    uint64
+	compatData string
+	compatDir  os.FileInfo
+	done       chan struct{}
+	waitErr    error
 }
 
 // PID reports the process group id of the started Proton runner.
@@ -323,10 +326,16 @@ func Start(ctx context.Context, p Proton, helperPath string, helperEnv []string)
 	if err != nil {
 		return nil, err
 	}
+	compat := filepath.Clean(p.CompatData)
+	dir, err := os.Stat(compat)
+	if err != nil || !dir.IsDir() {
+		return nil, ErrInvalidConfig
+	}
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("%w: could not start proton", ErrProton)
 	}
-	proc := &Process{pid: cmd.Process.Pid, done: make(chan struct{})}
+	proc := &Process{pid: cmd.Process.Pid, done: make(chan struct{}), compatData: compat, compatDir: dir}
+	proc.started = groupLeaderStart(proc.pid)
 	go func() {
 		proc.waitErr = cmd.Wait()
 		close(proc.done)

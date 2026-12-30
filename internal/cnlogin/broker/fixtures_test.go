@@ -41,13 +41,17 @@ func getFrame(t *testing.T, c net.Conn) wireFrame {
 }
 func startedClient(t *testing.T) (*Client, net.Conn) {
 	t.Helper()
+	return startedClientWithControl(t, false)
+}
+func startedClientWithControl(t *testing.T, canClose bool) (*Client, net.Conn) {
+	t.Helper()
 	a, b := net.Pipe()
 	c := newClient(a)
 	t.Cleanup(func() { _ = c.Close(); _ = b.Close() })
 	done := make(chan error, 1)
 	go func() { done <- c.call(testContext(t), "start", startPayload{Root: `C:\synthetic`}) }()
 	f := getFrame(t, b)
-	sendFrame(t, b, "started", f.ID, startedPayload{Identity: process.Identity{PID: 123, CreationTime: 456}, InstalledVersion: "2.0.9"})
+	sendFrame(t, b, "started", f.ID, startedPayload{Identity: process.Identity{PID: 123, CreationTime: 456}, InstalledVersion: "2.0.9", CanCloseGame: canClose})
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}

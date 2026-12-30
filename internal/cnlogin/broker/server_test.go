@@ -67,11 +67,12 @@ func (h *fakeHost) CompleteLoginRequest() {}
 func (h *fakeHost) Close() error          { h.closed.Store(true); return nil }
 
 type fakeGame struct {
-	exit     chan uint32
-	waiting  chan struct{}
-	closed   atomic.Bool
-	once     sync.Once
-	failWait atomic.Bool
+	closeRequests atomic.Int32
+	exit          chan uint32
+	waiting       chan struct{}
+	closed        atomic.Bool
+	once          sync.Once
+	failWait      atomic.Bool
 }
 
 func (g *fakeGame) Identity() process.Identity { return process.Identity{PID: 123, CreationTime: 456} }
@@ -87,7 +88,38 @@ func (g *fakeGame) Wait(ctx context.Context) (uint32, error) {
 		return 0, ctx.Err()
 	}
 }
-func (g *fakeGame) Close() error { g.closed.Store(true); return nil }
+func (g *fakeGame) Close() error       { g.closed.Store(true); return nil }
+func (g *fakeGame) CanCloseGame() bool { return true }
+func (g *fakeGame) RequestGameClose(context.Context, process.Identity, bool) error {
+	g.closeRequests.Add(1)
+	return nil
+}
+
+func TestCloseGameBrokerRequiresSessionIdentity(t *testing.T) {
+	host := &fakeHost{events: make(chan sdkhost.Event)}
+	client, game, done := fakeSession(t, host, nil)
+	wrong := client.Identity()
+	wrong.CreationTime++
+	if err := client.call(t.Context(), "closegame", closeGamePayload{Identity: wrong, Force: true}); !errors.Is(err, process.ErrIdentityMismatch) {
+		t.Fatalf("身份失配: %v", err)
+	}
+	if err := client.RequestGameClose(t.Context(), game.Identity(), false); err != nil {
+		t.Fatal(err)
+	}
+	if game.closeRequests.Load() != 1 {
+		t.Fatal("宿主需要精确校验身份")
+	}
+	if game.closed.Load() || host.closed.Load() {
+		t.Fatal("还未收到退出就清理了宿主")
+	}
+	game.exit <- 0
+	if code, err := client.Wait(testContext(t)); code != 0 || err != nil {
+		t.Fatalf("退出观察: %v %v", code, err)
+	}
+	if err := <-done; err != nil || !game.closed.Load() || !host.closed.Load() {
+		t.Fatalf("退出清理: %v", err)
+	}
+}
 
 func fakeSession(t *testing.T, host *fakeHost, setupErr error) (*Client, *fakeGame, <-chan error) {
 	t.Helper()

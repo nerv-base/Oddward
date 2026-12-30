@@ -205,6 +205,10 @@ func (s *Shell) homeNormalDockMount() {
 			primary := state.Present(s.Model)
 			p := state.PresentDownload(s.Model)
 			preload := state.PresentPreload(s.Model)
+			if game := s.Model.Managed; game.Phase == state.ManagedRunning && game.Error != "" {
+				ui.Text(localizedFeedback(game.Error)).Key("close-game-error").Style(style.Width(actionWidth), style.Padding(8, 12), style.Radius(12), style.Background(albumBase), style.TextColor(warning), style.FontSize(13), style.LineHeight(1.5))
+				ui.Box().Style(style.Height(homeDownloadGap))
+			}
 			height := s.dockHeight()
 			ui.Row().Key("home-dock-actions").Style(style.Height(height), style.Align(style.Center), style.Gap(homePreloadChipGap)).Children(func() {
 				if preload.Visible && !s.radioHome() && !p.ShowTransfer {
@@ -357,6 +361,29 @@ func (s *Shell) homeDockPrimary(p state.Presentation, d state.DownloadPresentati
 			glyph(icon, 18)
 			ui.Text(Localize(p.Primary)).Style(style.FontSize(17), style.FontWeight(600), style.SingleLine(true)).PassThrough(true)
 		})
+	} else if s.Model.HasGameControl() {
+		labelSize, timeSize := closeGameLabelSize, closeGameTimeSize
+		if s.radioHome() {
+			labelSize, timeSize = stationCloseGameLabelSize, stationCloseGameTimeSize
+			b.Style(style.Padding(0, 12))
+		}
+		stopColor := fg
+		if !p.Enabled {
+			stopColor = muted
+		}
+		b.Children(func() {
+			ui.Box().Style(style.Width(labelSize*.8), style.Height(labelSize*.8), style.Radius(3), style.Background(stopColor)).PassThrough(true)
+			ui.Column().Style(style.Align(style.Center)).PassThrough(true).Children(func() {
+				ui.Text(Localize(p.Primary)).Style(style.FontSize(labelSize), style.FontWeight(700), style.SingleLine(true))
+				if since := s.Model.Download.GameSince; !since.IsZero() {
+					mono(formatDuration(max(0, int64(c.Now().Sub(since).Seconds()))), timeSize)
+				}
+			})
+		})
+		// 捕获绘制时的会话，避免旧按钮回调在退出或重新启动后执行其他操作。
+		token := s.Model.Managed.Request
+		b.OnClick(func() { s.Dispatch(state.Event{Kind: state.ManagedRequestClose, Token: token}) })
+		return
 	} else if p.Primary == "游戏运行中" && !s.Model.Download.GameSince.IsZero() {
 		elapsed := c.Now().Sub(s.Model.Download.GameSince)
 		if elapsed < 0 {

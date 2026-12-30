@@ -176,9 +176,5 @@ func (p nativePlan) Start(ctx context.Context) (launcher.GameSession, error) {
 	if started == nil {
 		return nil, launcher.ErrGameUnobserved
 	}
-	var sess nativeSessionAPI = started
-	if p.playTime != nil {
-		sess = p.playTime.trackSession(ctx, started)
-	}
-	return nativeSession{session: sess}, nil
+	return NewGameSession(ctx, started, p.playTime), nil
 }

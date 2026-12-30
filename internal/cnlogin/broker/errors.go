@@ -7,6 +7,7 @@ import (
 	"errors"
 
 	"github.com/nerv-base/Oddward/internal/cnlogin/launch"
+	"github.com/nerv-base/Oddward/internal/process"
 )
 
 // errorCode converts helper-side errors to a finite set of protocol codes.
@@ -18,6 +19,10 @@ func errorCode(err error) string {
 	switch {
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return "canceled"
+	case errors.Is(err, process.ErrIdentityMismatch):
+		return "game_identity"
+	case errors.Is(err, launch.ErrCloseDenied):
+		return "close_permission"
 	case errors.Is(err, launch.ErrPatcherRuntime):
 		return "patcher_runtime"
 	case errors.Is(err, launch.ErrPatcherConfig):
@@ -39,6 +44,10 @@ func replyErrorFromCode(code string) (error, bool) {
 		return errRemote, true
 	case "canceled":
 		return context.Canceled, true
+	case "game_identity":
+		return process.ErrIdentityMismatch, true
+	case "close_permission":
+		return launch.ErrCloseDenied, true
 	case "patcher_runtime":
 		return launch.ErrPatcherRuntime, true
 	case "patcher_config":

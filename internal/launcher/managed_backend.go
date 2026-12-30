@@ -41,6 +41,8 @@ func (s *Shell) applyManagedEffect(f state.Effect) bool {
 		s.beginManagedPrepare(f.Token)
 	case state.LaunchManagedHost:
 		s.beginManagedStart(f.Token)
+	case state.CloseManagedGame:
+		s.beginCloseGame(f.Token)
 	case state.CancelManagedWork:
 		s.cancelManagedWork()
 	case state.SaveManagedSettings:

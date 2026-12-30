@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/nerv-base/Oddward/internal/cnlogin/launch"
+	"github.com/nerv-base/Oddward/internal/process"
 )
 
 func TestErrorCodeMapsKnownErrorsWithoutLeakingDetails(t *testing.T) {
@@ -24,6 +25,8 @@ func TestErrorCodeMapsKnownErrorsWithoutLeakingDetails(t *testing.T) {
 		{fmt.Errorf("%w: /secret/sdk", launch.ErrUnsupportedSDK), "unsupported_sdk", launch.ErrUnsupportedSDK},
 		{context.Canceled, "canceled", context.Canceled},
 		{context.DeadlineExceeded, "canceled", context.Canceled},
+		{process.ErrIdentityMismatch, "game_identity", process.ErrIdentityMismatch},
+		{launch.ErrCloseDenied, "close_permission", launch.ErrCloseDenied},
 		{errors.New("/secret/path permission denied"), "failed", errRemote},
 	}
 	for _, tc := range cases {

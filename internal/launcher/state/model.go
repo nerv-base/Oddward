@@ -57,6 +57,7 @@ const (
 	GameSettings
 	ConfirmDownloadCancel
 	NotificationCenter
+	ConfirmCloseGame
 )
 
 type Media uint8
@@ -918,6 +919,13 @@ type Presentation struct {
 }
 
 func Present(m Model) Presentation {
+	// 下载监测也会看见本次启动的游戏，关闭操作只由本次会话决定。
+	if m.HasGameControl() {
+		if m.Managed.Closing {
+			return Presentation{Primary: "关闭中…", Status: "游戏运行中"}
+		}
+		return Presentation{Primary: "关闭游戏", Status: "游戏运行中", Enabled: true, Detail: "关闭本次启动的游戏"}
+	}
 	if m.Download.Phase == DownloadRecoveryRequired {
 		return Presentation{Primary: "完成上次更新", Status: "上次更新未完成", Detail: DownloadNoteText("recovery-required"), Enabled: true}
 	}

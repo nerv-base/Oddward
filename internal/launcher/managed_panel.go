@@ -234,11 +234,25 @@ func (s *Shell) managedNoticePanel() {
 	})
 }
 
+func (s *Shell) closeGamePanel() {
+	token := s.Model.Managed.Request
+	ui.Text(Localize("未保存的进度可能丢失。如果游戏在 5 秒内没有退出，启动器将强制结束本次游戏。")).
+		Style(style.FontSize(downloadBodySize), style.TextColor(paper), style.LineHeight(1.6))
+	ui.Box().Style(style.Grow(1))
+	ui.Row().Style(style.Width(style.Fill), style.Gap(downloadGap), style.Justify(style.End)).Children(func() {
+		s.quietButton("keep-game", Localize("取消"), false).Style(style.Height(downloadButtonHeight)).
+			OnClick(func() { s.Dispatch(state.Event{Kind: state.Dismiss}) })
+		s.quietButton("confirm-close-game", Localize("确认关闭"), false).Style(style.Height(downloadButtonHeight), style.TextColor(warning)).
+			OnClick(func() { s.Dispatch(state.Event{Kind: state.ManagedConfirmClose, Token: token}) })
+	})
+}
+
 func (s *Shell) managedActionNote(presentation state.Presentation) {
 	p := s.Model.Managed
 	waiting := s.Model.Login.Phase == state.LoginWaiting
 	preparing := p.Phase == state.ManagedPreparing || p.Phase == state.ManagedLocating
-	if p.Error == "" && !waiting && !preparing {
+	showError := p.Error != "" && p.Phase != state.ManagedRunning
+	if !showError && !waiting && !preparing {
 		return
 	}
 	bottom := homeBottom + s.dockHeight() + 14
@@ -246,7 +260,7 @@ func (s *Shell) managedActionNote(presentation state.Presentation) {
 		bottom += deckHeight + deckGap
 	}
 	ui.Column().Key("managed-status").Style(style.Position(style.Absolute), style.Right(dockRight), style.Bottom(bottom), style.Width(actionWidth), style.Gap(8), style.Align(style.End)).Children(func() {
-		if p.Error != "" {
+		if showError {
 			ui.Box().Style(style.Width(style.Fill), style.Padding(8, 12), style.Radius(12)).
 				Style(style.Background(albumBase)).Children(func() {
 				ui.Text(localizedFeedback(p.Error)).Style(style.FontSize(12), style.TextColor(warning), style.LineHeight(1.5))

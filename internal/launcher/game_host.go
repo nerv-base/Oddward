@@ -30,6 +30,12 @@ type GameSession interface {
 	Close() error // stops hosting and observing; never terminates the game
 }
 
+// GameCloser 只关闭持有的游戏会话。Close 仍然只负责释放观察资源。
+type GameCloser interface {
+	CanCloseGame() bool
+	CloseGame(context.Context) error
+}
+
 // GameNotice is a change in the game's login request. LoginRequested false
 // means the game no longer waits for a login.
 type GameNotice struct {
@@ -40,6 +46,8 @@ type GameNotice struct {
 // ErrGameUnobserved marks a start whose outcome cannot be confirmed. The
 // launcher keeps its start lock rather than risk a second game.
 var ErrGameUnobserved = errors.New("无法确认游戏是否已启动")
+
+var ErrGameOwnership = errors.New("无法确认本次游戏的进程归属，已停用关闭操作。")
 
 // GameExitError is a confirmed non-zero game exit.
 type GameExitError struct{ Code uint32 }
@@ -79,8 +87,14 @@ func (s *Shell) beginManagedStart(token uint64) {
 			postManaged(ctx, out, wake, managedResult{event: state.Event{Kind: kind, Token: token, Message: message}})
 			return
 		}
-		defer session.Close()
-		postManaged(ctx, out, wake, managedResult{event: state.Event{Kind: state.ManagedHostStarted, Token: token}, session: session})
+		started := state.Event{Kind: state.ManagedHostStarted, Token: token}
+		if closer, ok := session.(GameCloser); ok {
+			started.Enabled = closer.CanCloseGame()
+			if !started.Enabled {
+				started.Message = ErrGameOwnership.Error()
+			}
+		}
+		postManaged(ctx, out, wake, managedResult{event: started, session: session})
 		exited := make(chan error, 1)
 		go func() { exited <- session.Wait(ctx) }()
 		notices := session.Notices()
@@ -97,6 +111,8 @@ func (s *Shell) beginManagedStart(token uint64) {
 				}
 				postManaged(ctx, out, wake, managedResult{event: e, session: session})
 			case err := <-exited:
+				// 等待会话清理与启动锁释放后才允许下一次启动。
+				_ = session.Close()
 				if ctx.Err() != nil {
 					return
 				}
@@ -112,6 +128,28 @@ func (s *Shell) beginManagedStart(token uint64) {
 				postManaged(ctx, out, wake, managedResult{event: state.Event{Kind: kind, Token: token, Message: message}, session: session})
 				return
 			}
+		}
+	}()
+}
+
+func (s *Shell) beginCloseGame(token uint64) {
+	if token != s.Model.Managed.Request || !s.Model.Managed.Closing {
+		return
+	}
+	closer, ok := s.gameSession.(GameCloser)
+	if !ok {
+		s.Dispatch(state.Event{Kind: state.ManagedCloseFailed, Token: token, Message: ErrGameOwnership.Error()})
+		return
+	}
+	ctx, out, wake := s.ctx, s.managedOut, s.wake
+	go func() {
+		work, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		// 关闭请求不能替代 Wait，真实退出仍只走原有的观察和计时路径。
+		if err := closer.CloseGame(work); err != nil && ctx.Err() == nil {
+			retry := !errors.Is(err, ErrGameOwnership) && closer.CanCloseGame()
+			e := state.Event{Kind: state.ManagedCloseFailed, Token: token, Message: state.BriefError(err), Enabled: retry}
+			postManaged(ctx, out, wake, managedResult{event: e})
 		}
 	}()
 }

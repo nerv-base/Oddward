@@ -256,7 +256,9 @@ type fakeGame struct {
 	closed bool
 }
 
-func (g *fakeGame) Identity() process.Identity { return g.identity }
+func (g *fakeGame) Identity() process.Identity                                     { return g.identity }
+func (g *fakeGame) CanCloseGame() bool                                             { return false }
+func (g *fakeGame) RequestGameClose(context.Context, process.Identity, bool) error { return ErrClosed }
 
 func (g *fakeGame) Wait(ctx context.Context) (uint32, error) {
 	select {

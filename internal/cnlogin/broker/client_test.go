@@ -13,6 +13,36 @@ import (
 	"github.com/nerv-base/Oddward/internal/process"
 )
 
+func TestCloseGameClientKeepsWaitAuthoritative(t *testing.T) {
+	legacy, _ := startedClient(t)
+	if legacy.CanCloseGame() || !errors.Is(legacy.RequestGameClose(testContext(t), legacy.Identity(), false), process.ErrIdentityMismatch) {
+		t.Fatal("旧助手未声明关闭能力")
+	}
+	c, peer := startedClientWithControl(t, true)
+	ctx := testContext(t)
+	for _, force := range []bool{false, true} {
+		done := make(chan error, 1)
+		go func() { done <- c.RequestGameClose(ctx, c.Identity(), force) }()
+		f := getFrame(t, peer)
+		var p closeGamePayload
+		if f.Kind != "closegame" || decode(f.Payload, &p) != nil || p.Identity != c.Identity() || p.Force != force {
+			t.Fatalf("关闭请求内容错误: %+v", p)
+		}
+		if force {
+			// 在最后一次请求到达后，游戏可能先自行退出。
+			sendFrame(t, peer, "exited", 0, exitPayload{Code: 13})
+		} else {
+			sendFrame(t, peer, "reply", f.ID, replyPayload{})
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if code, err := c.Wait(ctx); err != nil || code != 13 || c.CanCloseGame() {
+		t.Fatalf("未采用真实退出结果: %d %v", code, err)
+	}
+}
+
 func TestStartedRequiresFullProcessIdentity(t *testing.T) {
 	for _, id := range []process.Identity{{PID: 123}, {CreationTime: 456}} {
 		c := &Client{next: 1, pending: &pendingCall{id: 1, kind: "start", reply: make(chan error, 1)}}
@@ -189,10 +219,13 @@ func TestClientEOFIsNotGameExit(t *testing.T) {
 }
 
 func TestDisconnectAfterStartedIsUnobserved(t *testing.T) {
-	c, peer := startedClient(t)
+	c, peer := startedClientWithControl(t, true)
 	_ = peer.Close()
 	if code, err := c.Wait(testContext(t)); code != 0 || !errors.Is(err, ErrUnobserved) {
 		t.Fatalf("disconnect after started forged exit: code=%d err=%v", code, err)
+	}
+	if c.CanCloseGame() {
+		t.Fatal("助手断连后仍允许关闭游戏")
 	}
 }
 

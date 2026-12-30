@@ -47,6 +47,56 @@ func (f *trackedSessionFake) Close() error {
 	return nil
 }
 
+type manualGame struct {
+	*trackedSessionFake
+	closeErr error
+}
+
+func (g *manualGame) CanCloseGame() bool              { return true }
+func (g *manualGame) CloseGame(context.Context) error { return g.closeErr }
+
+func TestCloseGameOnlySettlesPlayTimeOnObservedExit(t *testing.T) {
+	ctx := t.Context()
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	backend, err := newPlayTimeBackend(ctx, dbtest.Open(t), func() time.Time { return now }, time.UTC, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backend.Close()
+	for i := 1; i <= 2; i++ {
+		game := &manualGame{trackedSessionFake: &trackedSessionFake{identity: process.Identity{PID: 42, CreationTime: uint64(i)}, release: make(chan struct{})}}
+		s := NewGameSession(ctx, game, backend)
+		control, ok := s.(launcher.GameCloser)
+		if !ok || !control.CanCloseGame() {
+			t.Fatal("计时包装丢失关闭能力")
+		}
+		game.closeErr = process.ErrIdentityMismatch
+		if !errors.Is(control.CloseGame(ctx), launcher.ErrGameOwnership) {
+			t.Fatal("身份错误未传递")
+		}
+		game.closeErr = nil
+		if err := control.CloseGame(ctx); err != nil {
+			t.Fatal(err)
+		}
+		snap, err := backend.Load(ctx, launcher.PlayTimeQuery{Year: 2026, Month: 12})
+		if err != nil || !snap.Summary.ActiveRunning || game.closed != 0 {
+			t.Fatalf("提前结算: %+v %v", snap.Summary, err)
+		}
+		now = now.Add(time.Minute)
+		close(game.release)
+		if err := s.Wait(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Close(); err != nil || game.closed != 1 {
+			t.Fatalf("清理次数 %d: %v", game.closed, err)
+		}
+		snap, err = backend.Load(ctx, launcher.PlayTimeQuery{Year: 2026, Month: 12})
+		if err != nil || snap.Summary.ActiveRunning || len(snap.Sessions) != i || snap.Summary.TotalDuration != time.Duration(i)*time.Minute {
+			t.Fatalf("计时重复或丢失: %+v %v", snap.Summary, err)
+		}
+	}
+}
+
 func TestPlayTimeBackendTracksCleanCrashAndInterruptedSessions(t *testing.T) {
 	ctx := context.Background()
 	db := dbtest.Open(t)

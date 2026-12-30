@@ -29,6 +29,7 @@ type linuxHelperServer interface {
 
 type linuxHelperProcess interface {
 	Terminate(time.Duration) error
+	SessionGuard() func() bool
 }
 
 // Test seams for helper startup failure classification.
@@ -175,6 +176,7 @@ func (p *Plan) Start(ctx context.Context) (*Session, error) {
 		cleanup()
 		return nil, err
 	}
+	ownsRunner := proc.SessionGuard()
 	root := strings.TrimSpace(p.windowsRoot)
 	if root == "" {
 		root, err = launch.ResolveWindowsRoot(p.info.Root, pc.CompatData, pc.WindowsRoot)
@@ -204,7 +206,9 @@ func (p *Plan) Start(ctx context.Context) (*Session, error) {
 	p.proc = proc
 	p.client = client
 	p.info.InstalledVersion = client.InstalledVersion()
-	s := newSession(p.deps(newBrokerHost(client), client))
+	d := p.deps(newBrokerHost(client), client)
+	d.ownsRunner = ownsRunner
+	s := newSession(d)
 	go s.loop()
 	return s, nil
 }

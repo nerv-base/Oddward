@@ -272,35 +272,8 @@ func (p linuxGamePlan) Start(ctx context.Context) (launcher.GameSession, error) 
 	if started == nil {
 		return nil, launcher.ErrGameUnobserved
 	}
-	var tracked system.PlayTimeTrackedSession = started
-	if p.playTime != nil {
-		tracked = p.playTime.TrackSession(ctx, started)
-	}
-	return linuxGameSession{session: tracked}, nil
+	return system.NewGameSession(ctx, started, p.playTime), nil
 }
-
-type linuxGameSession struct{ session system.PlayTimeTrackedSession }
-
-func (s linuxGameSession) SendCode(context.Context, string) error { return errLinuxNativeLogin }
-func (s linuxGameSession) LoginPhone(context.Context, string, string, bool) error {
-	return errLinuxNativeLogin
-}
-func (s linuxGameSession) LoginSaved(context.Context, string) error { return errLinuxNativeLogin }
-func (s linuxGameSession) Forget(context.Context, string) error     { return errLinuxNativeLogin }
-func (s linuxGameSession) Notices() <-chan launcher.GameNotice      { return nil }
-func (s linuxGameSession) Wait(ctx context.Context) error {
-	code, err := s.session.Wait(ctx)
-	if err != nil {
-		return err
-	}
-	if code != 0 {
-		return &launcher.GameExitError{Code: code}
-	}
-	return nil
-}
-func (s linuxGameSession) Close() error { return s.session.Close() }
-
-var errLinuxNativeLogin = errors.New("登录由原生登录窗口处理")
 
 func linuxPrepareError(err error) error {
 	switch {

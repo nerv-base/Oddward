@@ -20,11 +20,12 @@ const (
 )
 
 type ManagedState struct {
-	Phase                ManagedPhase
-	Root, Message, Error string
-	Request              uint64
-	RiskAccepted         bool
-	Downloaded, Total    int64
+	Phase                 ManagedPhase
+	Root, Message, Error  string
+	Request               uint64
+	RiskAccepted          bool
+	CanCloseGame, Closing bool
+	Downloaded, Total     int64
 	// restoredConsentRoot binds a saved confirmation to its unadopted path until
 	// inspection completes. Root remains empty while that saved path is untrusted.
 	restoredConsentRoot string
@@ -50,6 +51,9 @@ const (
 	ManagedResume
 	ManagedPickerCancelled
 	ManagedSaveFailed
+	ManagedRequestClose
+	ManagedConfirmClose
+	ManagedCloseFailed
 	// TrayLaunch is the dedicated tray "启动游戏" action. It must never reuse
 	// Primary, whose action depends on the current download state.
 	TrayLaunch
@@ -63,6 +67,7 @@ const (
 	LaunchManagedHost
 	CancelManagedWork
 	SaveManagedSettings
+	CloseManagedGame
 )
 
 // ManagedConsentVersion identifies the launch risk notice the user accepted.
@@ -76,8 +81,12 @@ func InitialNormal() Model {
 	return m
 }
 
+func (m Model) HasGameControl() bool {
+	return m.NormalMode && m.Managed.Phase == ManagedRunning && m.Managed.CanCloseGame
+}
+
 func reduceManaged(m Model, e Event) (Model, []Effect, bool) {
-	recognized := e.Kind >= ManagedLoad && e.Kind <= ManagedSaveFailed
+	recognized := e.Kind >= ManagedLoad && e.Kind <= ManagedCloseFailed
 	if e.Kind == ManagedResume {
 		if ManagedActive(m.Managed.Phase) {
 			return m, nil, true
@@ -265,9 +274,35 @@ func reduceManaged(m Model, e Event) (Model, []Effect, bool) {
 			break
 		}
 		p.Phase = ManagedRunning
+		p.CanCloseGame, p.Error = e.Enabled, e.Message
 		p.Message = "登录组件运行中；请在组件窗口完成登录。游戏状态尚未确认。"
-	case ManagedHostExited, ManagedHostFailed:
+	case ManagedRequestClose:
+		if current && m.Page == Home && m.Overlay == NoOverlay && m.HasGameControl() && !p.Closing {
+			m.Overlay = ConfirmCloseGame
+		}
+	case ManagedConfirmClose:
+		if !current || m.Overlay != ConfirmCloseGame || !m.HasGameControl() || p.Closing {
+			break
+		}
+		m.Overlay = NoOverlay
+		p.Closing, p.Error = true, ""
+		return m, []Effect{{Kind: CloseManagedGame, Token: p.Request}}, true
+	case ManagedCloseFailed:
+		if current && p.Phase == ManagedRunning && p.Closing {
+			p.Closing, p.CanCloseGame, p.Error = false, e.Enabled, e.Message
+		}
+	case ManagedHostExited, ManagedHostFailed, ManagedHostUnobserved:
 		if !current || (p.Phase != ManagedStarting && p.Phase != ManagedRunning) {
+			break
+		}
+		if m.Overlay == ConfirmCloseGame {
+			m.Overlay = NoOverlay
+		}
+		p.Closing, p.CanCloseGame, p.Error = false, false, ""
+		if e.Kind == ManagedHostUnobserved {
+			p.Phase = ManagedUnobserved
+			p.Error = e.Message
+			p.Message = "组件状态无法确认；保持启动锁，避免重复启动。"
 			break
 		}
 		p.Phase = ManagedExited
@@ -276,13 +311,6 @@ func reduceManaged(m Model, e Event) (Model, []Effect, bool) {
 			p.Error = e.Message
 		}
 		p.Message = "登录组件已退出，尚未确认游戏登录状态。"
-	case ManagedHostUnobserved:
-		if !current || (p.Phase != ManagedStarting && p.Phase != ManagedRunning) {
-			break
-		}
-		p.Phase = ManagedUnobserved
-		p.Error = e.Message
-		p.Message = "组件状态无法确认；保持启动锁，避免重复启动。"
 	case ManagedCancel:
 		if p.Phase != ManagedPreparing && p.Phase != ManagedLocating && p.Phase != ManagedLoading {
 			break

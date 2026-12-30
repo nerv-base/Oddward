@@ -169,6 +169,11 @@ type startPayload struct {
 type startedPayload struct {
 	Identity         process.Identity `json:"identity"`
 	InstalledVersion string           `json:"installed_version"`
+	CanCloseGame     bool             `json:"can_close_game,omitempty"`
+}
+type closeGamePayload struct {
+	Identity process.Identity `json:"identity"`
+	Force    bool             `json:"force"`
 }
 type exitPayload struct {
 	Code uint32 `json:"code"`

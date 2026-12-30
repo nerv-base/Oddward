@@ -27,6 +27,9 @@ type helperReport struct {
 
 func TestMain(m *testing.M) {
 	if os.Getenv("ODDWARD_LAUNCH_HELPER") == "1" {
+		if os.Getenv("SYNTHETIC_WINDOW") == "1" {
+			os.Exit(waitForWindowClose())
+		}
 		if bootstrap := os.Getenv("SYNTHETIC_BOOTSTRAP_REPORT"); bootstrap != "" {
 			exe, err := os.Executable()
 			if err != nil || os.WriteFile(bootstrap, []byte(strconv.Itoa(os.Getpid())), 0600) != nil {

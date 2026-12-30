@@ -161,14 +161,15 @@ func (p *Prepared) Start(ctx context.Context, o Options) (*Game, error) {
 // that handle's PID and raw FILETIME, never a fresh PID lookup. Wait cancellation
 // stops only observation; Close refuses while the process still runs.
 type Game struct {
-	mu       sync.Mutex
-	handle   windows.Handle
-	identity process.Identity
-	image    string
-	logs     *privateLogs
-	gate     *instanceGate
-	closed   bool
-	closeErr error
+	mu         sync.Mutex
+	handle     windows.Handle
+	identity   process.Identity
+	forceAfter time.Time
+	image      string
+	logs       *privateLogs
+	gate       *instanceGate
+	closed     bool
+	closeErr   error
 }
 
 func (g *Game) Identity() process.Identity { return g.identity }

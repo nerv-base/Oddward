@@ -192,6 +192,12 @@ const (
 	updateCoverReadMaxHeight   float32 = 300
 	locateGameDialogWidth      float32 = 548
 	locateGameDialogHeight     float32 = 520
+	closeGameDialogWidth       float32 = 464
+	closeGameDialogHeight      float32 = 284
+	closeGameLabelSize         float32 = 17
+	closeGameTimeSize          float32 = 12
+	stationCloseGameLabelSize  float32 = 23
+	stationCloseGameTimeSize   float32 = 14
 	gameSettingsWidthRatio     float32 = 2.0 / 3.0
 	gameSettingsHeightRatio    float32 = .72
 	gameSettingsNavWidth       float32 = 148

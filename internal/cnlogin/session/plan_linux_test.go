@@ -22,6 +22,7 @@ import (
 	"github.com/nerv-base/Oddward/internal/cnlogin/launch"
 	"github.com/nerv-base/Oddward/internal/cnlogin/loginui"
 	"github.com/nerv-base/Oddward/internal/cnlogin/runner"
+	"github.com/nerv-base/Oddward/internal/process"
 )
 
 func writeLinuxSessionFile(t *testing.T, path, content string, mode os.FileMode) {
@@ -193,6 +194,54 @@ func TestPlanStartRejectsInvalidProtonConfig(t *testing.T) {
 	}
 }
 
+func TestCloseGameProtonIsolatesOtherSessions(t *testing.T) {
+	prefix, _, helper := linuxSessionFixture(t)
+	otherPrefix, _, _ := linuxSessionFixture(t)
+	proton := filepath.Join(t.TempDir(), "proton")
+	writeLinuxSessionFile(t, proton, "#!/bin/sh\nexec sleep 30\n", 0700)
+	// 用真实的独立进程组代替三个 Proton 实例，游戏只通过会话接口接收关闭请求。
+	start := func(root string) *runner.Process {
+		t.Helper()
+		p, err := runner.Start(t.Context(), runner.Proton{Path: proton, CompatData: root}, helper, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = p.Terminate(time.Second) })
+		return p
+	}
+	current, samePrefix, separate := start(prefix), start(prefix), start(otherPrefix)
+	guards := []func() bool{current.SessionGuard(), samePrefix.SessionGuard(), separate.SessionGuard()}
+	game := &controlledGame{fakeGame: &fakeGame{identity: process.Identity{PID: 27, CreationTime: 42}, wait: make(chan struct{})}, requests: make(chan bool, 2)}
+	s := newSession(deps{host: newFakeHost(), game: game, ownsRunner: guards[0]})
+	go s.loop()
+	defer s.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- s.CloseGame(ctx) }()
+	select {
+	case force := <-game.requests:
+		if force {
+			t.Fatal("跳过正常关闭")
+		}
+	case err := <-done:
+		t.Fatalf("请求提前返回: %v", err)
+	}
+	if err := current.Terminate(time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, process.ErrIdentityMismatch) || len(game.requests) != 0 {
+		t.Fatalf("丢失进程组后仍尝试强制结束: %v", err)
+	}
+	if !guards[1]() || !guards[2]() {
+		t.Fatal("其他实例受影响")
+	}
+	close(game.wait)
+	if _, err := s.Wait(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestPlanStartCancellationCleansUpHelperProcess(t *testing.T) {
 	prefix, root, helper := linuxSessionFixture(t)
 	proton := filepath.Join(t.TempDir(), "proton")
@@ -271,6 +320,8 @@ func (c *fakeLinuxConn) Close() error                { c.closed = true; return n
 
 type fakeLinuxProcess struct{ terminates int }
 
+func (*fakeLinuxProcess) SessionGuard() func() bool { return func() bool { return false } }
+
 func (p *fakeLinuxProcess) Terminate(time.Duration) error {
 	p.terminates++
 	return nil
@@ -292,8 +343,9 @@ type exitedLinuxHelperProcess struct {
 	err  error
 }
 
-func (p *exitedLinuxHelperProcess) Done() <-chan struct{} { return p.done }
-func (p *exitedLinuxHelperProcess) Wait() error           { return p.err }
+func (p *exitedLinuxHelperProcess) Done() <-chan struct{}   { return p.done }
+func (p *exitedLinuxHelperProcess) Wait() error             { return p.err }
+func (*exitedLinuxHelperProcess) SessionGuard() func() bool { return func() bool { return false } }
 func (p *exitedLinuxHelperProcess) Terminate(time.Duration) error {
 	return nil
 }

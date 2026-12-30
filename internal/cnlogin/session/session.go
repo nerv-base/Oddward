@@ -11,6 +11,7 @@ import (
 	"github.com/nerv-base/Oddward/internal/cnlogin/accounts"
 	"github.com/nerv-base/Oddward/internal/cnlogin/cnproto"
 	"github.com/nerv-base/Oddward/internal/cnlogin/laohu"
+	"github.com/nerv-base/Oddward/internal/cnlogin/launch"
 	"github.com/nerv-base/Oddward/internal/cnlogin/loginui"
 	"github.com/nerv-base/Oddward/internal/cnlogin/weboverlay"
 	"github.com/nerv-base/Oddward/internal/process"
@@ -96,6 +97,7 @@ type Host interface {
 
 // Game is the started game process. *launch.Game implements it on Windows.
 type Game interface {
+	launch.GameControl
 	Identity() process.Identity
 	Wait(ctx context.Context) (uint32, error)
 	Close() error
@@ -112,6 +114,7 @@ type UI interface {
 type deps struct {
 	host       Host
 	game       Game
+	ownsRunner func() bool
 	accounts   Accounts
 	ui         func(ctx context.Context, model loginui.Model) (UI, error)
 	welcome    func(ctx context.Context, model loginui.Model) (UI, error)
@@ -126,7 +129,9 @@ type deps struct {
 
 // Session runs one game with its login flow.
 type Session struct {
-	deps deps
+	deps        deps
+	gameID      process.Identity
+	closeGameMu sync.Mutex
 
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -154,6 +159,7 @@ func newSession(d deps) *Session {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Session{
 		deps:        d,
+		gameID:      d.game.Identity(),
 		ctx:         ctx,
 		cancel:      cancel,
 		loopDone:    make(chan struct{}),
@@ -166,7 +172,7 @@ func (s *Session) Identity() process.Identity {
 	if s == nil || s.deps.game == nil {
 		return process.Identity{}
 	}
-	return s.deps.game.Identity()
+	return s.gameID
 }
 
 // InstalledVersion returns the game version recorded for this launch session.

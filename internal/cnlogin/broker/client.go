@@ -42,6 +42,7 @@ type Client struct {
 	identity         process.Identity
 	installedVersion string
 	started          bool
+	canCloseGame     bool
 	exited           bool
 	exitCode         uint32
 }
@@ -53,6 +54,31 @@ func newClient(conn io.ReadWriteCloser) *Client {
 	return c
 }
 func (c *Client) Identity() process.Identity { c.mu.Lock(); defer c.mu.Unlock(); return c.identity }
+
+func (c *Client) CanCloseGame() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	select {
+	case <-c.done:
+		return false
+	default:
+		return c.canCloseGame && !c.exited
+	}
+}
+
+func (c *Client) RequestGameClose(ctx context.Context, id process.Identity, force bool) error {
+	if !c.CanCloseGame() || c.Identity() != id {
+		return process.ErrIdentityMismatch
+	}
+	err := c.call(ctx, "closegame", closeGamePayload{Identity: id, Force: force})
+	// 游戏可能先于请求的应答退出，只有已收到 exited 时才可忽略断连。
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.exited {
+		return nil
+	}
+	return err
+}
 
 // InstalledVersion is the metadata rechecked by the elevated launch.Prepare.
 func (c *Client) InstalledVersion() string {
@@ -275,6 +301,7 @@ func (c *Client) receive(f wireFrame) bool {
 				return false
 			}
 			c.identity = v.Identity
+			c.canCloseGame = v.CanCloseGame
 			c.installedVersion = v.InstalledVersion
 			c.started = true
 		} else {

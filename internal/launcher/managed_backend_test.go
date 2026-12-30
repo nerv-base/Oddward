@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -310,13 +311,17 @@ func TestManagedWorkerPrepareDeadlineReachesUI(t *testing.T) {
 }
 
 func TestManagedWorkerRestoreAndOverrideBindConsentToRoot(t *testing.T) {
+	saved, normalized := `C:\saved`, `c:\SAVED\.`
+	if runtime.GOOS == "linux" {
+		saved, normalized = "/games/saved", "/games/saved/."
+	}
 	for _, tt := range []struct {
 		name, saved, override, inspected string
 		wantConsent                      bool
 	}{
 		{"saved-root", `C:\saved`, "", `C:\saved`, true},
-		{"saved-root-normalized", `C:\saved`, "", `c:\SAVED\.`, true},
-		{"same-root-override", `C:\saved`, `c:\SAVED\.`, `C:\saved`, true},
+		{"saved-root-normalized", saved, "", normalized, true},
+		{"same-root-override", saved, normalized, saved, true},
 		{"new-root-override", `C:\saved`, `C:\different`, `C:\different`, false},
 		{"new-inspected-root", `C:\saved`, "", `C:\different`, false},
 		{"consent-without-root", "", `C:\different`, `C:\different`, false},

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nerv-base/Oddward/internal/cnlogin/cnproto"
+	"github.com/nerv-base/Oddward/internal/cnlogin/launch"
 	"github.com/nerv-base/Oddward/internal/cnlogin/sdkhost"
 	"github.com/nerv-base/Oddward/internal/process"
 )
@@ -27,6 +28,7 @@ type host interface {
 	Close() error
 }
 type game interface {
+	launch.GameControl
 	Identity() process.Identity
 	Wait(context.Context) (uint32, error)
 	Close() error
@@ -131,7 +133,7 @@ func (l *link) read() {
 			return
 		}
 		switch f.Kind {
-		case "start", "sendlogin", "reply", "completelogin", "bindoverlay", "webviewopened", "webviewclosed", "jscallgame", "nativetojsresp":
+		case "start", "closegame", "sendlogin", "reply", "completelogin", "bindoverlay", "webviewopened", "webviewclosed", "jscallgame", "nativetojsresp":
 		default:
 			f.zero()
 			return
@@ -255,9 +257,7 @@ func serve(ctx context.Context, conn io.ReadWriteCloser, start startOwned) error
 	// Past this point initialization cancellation and parent EOF must never
 	// destroy host objects or the game handle before a successful Wait.
 	stopInit()
-	defer o.game.Close()
-	defer o.host.Close()
-	l.send("started", id, startedPayload{Identity: o.game.Identity(), InstalledVersion: o.installedVersion})
+	l.send("started", id, startedPayload{Identity: o.game.Identity(), InstalledVersion: o.installedVersion, CanCloseGame: o.game.CanCloseGame()})
 	if err != nil {
 		l.send("failure", 0, replyPayload{ErrorCode: "failed"})
 	}
@@ -306,6 +306,9 @@ func serve(ctx context.Context, conn io.ReadWriteCloser, start startOwned) error
 				l.send("failure", 0, replyPayload{ErrorCode: "failed"})
 				continue
 			}
+			// 等 SDK 宿主和游戏启动锁释放完毕，客户端收到退出才可以再次启动。
+			_ = o.host.Close()
+			_ = o.game.Close()
 			l.sendFinal("exited", 0, exitPayload{Code: result.code})
 			return nil
 		}
@@ -317,6 +320,15 @@ func execute(r request, o *owned) error {
 		return err
 	}
 	switch r.frame.Kind {
+	case "closegame":
+		var p closeGamePayload
+		if decode(r.frame.Payload, &p) != nil {
+			return errProtocol
+		}
+		if p.Identity != o.game.Identity() || p.Identity.PID == 0 || p.Identity.CreationTime == 0 {
+			return process.ErrIdentityMismatch
+		}
+		return o.game.RequestGameClose(r.ctx, p.Identity, p.Force)
 	case "bindoverlay":
 		var p overlayPayload
 		if decode(r.frame.Payload, &p) != nil || !p.valid() {

@@ -55,7 +55,7 @@ func (s *Shell) overlaySheet(ov state.Overlay) {
 	enterPose, exitPose := style.X(sheetEnterDistance), style.X(sheetExitDistance)
 	gameSettings := s.Model.GameSettingsVisible()
 	cancelDownload := ov == state.ConfirmDownloadCancel
-	centered := gameSettings || ov == state.LocateGame || cancelDownload
+	centered := gameSettings || ov == state.LocateGame || cancelDownload || ov == state.ConfirmCloseGame
 	switch ov {
 	case state.Scenarios:
 		align, leftInset = style.Start, railWidth+sheetInset
@@ -70,6 +70,8 @@ func (s *Shell) overlaySheet(ov state.Overlay) {
 		title = Localize("退出启动器？")
 	case state.ConfirmDownloadCancel:
 		title = Localize("取消当前任务？")
+	case state.ConfirmCloseGame:
+		title = Localize("关闭游戏？")
 	case state.NewsDetails:
 		title = Localize("官方公告")
 	case state.GameSettings, state.LocateGame:
@@ -144,6 +146,8 @@ func (s *Shell) overlaySheet(ov state.Overlay) {
 					style.Width(func() style.Length { return style.Px(c.Size().Get().Width * gameSettingsWidthRatio) }),
 					style.Height(func() style.Length { return style.Px(c.Size().Get().Height * gameSettingsHeightRatio) }),
 				)
+			case ov == state.ConfirmCloseGame:
+				panelAttrs = append(panelAttrs, style.Width(closeGameDialogWidth), style.Height(closeGameDialogHeight))
 			case centered:
 				panelAttrs = append(panelAttrs,
 					style.Width(func() style.Length { return style.Px(min(locateGameDialogWidth, c.Size().Get().Width-2*sheetInset)) }),
@@ -221,6 +225,8 @@ func (s *Shell) overlaySheet(ov state.Overlay) {
 							ui.Box().Style(style.Grow(1))
 						case state.ConfirmDownloadCancel:
 							s.downloadCancelPanel()
+						case state.ConfirmCloseGame:
+							s.closeGamePanel()
 						case state.NewsDetails:
 							s.newsDetailsPanel()
 						case state.LaunchNotice:

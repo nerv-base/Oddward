@@ -530,6 +530,20 @@ func TestRenderMockStateFrames(t *testing.T) {
 			loaded(s)
 			s.Model.NormalMode, s.Model.Managed = true, normalFixture(state.ManagedRunning).Managed
 		}},
+		{"close-game-home", func(s *Shell, _ *ui.Tester) {
+			loaded(s)
+			s.Model.NormalMode, s.Model.Managed = true, normalFixture(state.ManagedRunning).Managed
+			s.Model.Managed.CanCloseGame = true
+			s.Model.Station.Classic, s.Model.AccentFollow = false, false
+			s.Model.Download.GameRunning = true
+			s.Model.Download.GameSince = s.now.Add(-95 * time.Second)
+		}},
+		{"close-game-confirm", func(s *Shell, _ *ui.Tester) {
+			loaded(s)
+			s.Model.NormalMode, s.Model.Managed = true, normalFixture(state.ManagedRunning).Managed
+			s.Model.Managed.CanCloseGame = true
+			s.Dispatch(state.Event{Kind: state.ManagedRequestClose, Token: s.Model.Managed.Request})
+		}},
 		{"prebuild-settings", func(s *Shell, _ *ui.Tester) {
 			s.Model = downloadFixture(state.DownloadRunning, state.StageNetwork)
 			s.Model.Download.Reused = 21 << 30
