@@ -12,7 +12,12 @@ directory. Paths in the tables below are relative to that license directory.
 `Oddward.LICENSE.txt` is also copied there at build time from the repository's
 `LICENSE`.
 
-## Portable Linux packages
+## Linux packages
+
+DEB, RPM and both Arch packages install the program licenses and notices in
+`/usr/share/licenses/oddward/`. They use the system's GTK libraries.
+
+### Portable packages
 
 The launcher and helper notices are in `share/licenses/oddward/`. GLib, GObject,
 GModule and GIO come from [Debian glib2.0 2.88.3-2](https://snapshot.debian.org/package/glib2.0/2.88.3-2/)

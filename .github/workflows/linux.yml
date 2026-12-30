@@ -144,14 +144,20 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
             binutils patchelf squashfs-tools desktop-file-utils fuse3 xvfb xauth xdotool dbus-daemon \
+            jq rpm rpm2cpio cpio libarchive-tools makepkg pacman-package-manager fakeroot zstd \
             libvulkan1 libwayland-egl1 libxinerama1 libxkbcommon0 libfontconfig1 \
             libxcursor1 libxdamage1 libxi6 libxrandr2 fonts-dejavu-core libgtk-4-1 \
             gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav
-      - name: Build Linux launcher, Windows helper and portable packages
+          # 初始化空的 Arch 软件包数据库，供 makepkg 读取构建环境信息。
+          sudo pacman -Dk
+      - name: Build Linux launcher, Windows helper, portable packages, DEB and RPM
         run: |
           version="0.0.0-ci.g${GITHUB_SHA::12}"
           echo "VERSION=$version" >> "$GITHUB_ENV"
           bash scripts/build-linux.sh "$version"
+          apt-get --simulate --no-install-recommends install "./artifacts/linux/$version/oddward_${version}_amd64.deb"
+      - name: Build both AUR recipes from the checkout and portable archive
+        run: bash scripts/build-aur.sh "$VERSION" --local
       - name: Verify system GTK, cached video playback and portable fallbacks offline
         run: |
           # 仅给合成视频和开窗测试工具保留被屏蔽的库，启动 Oddward 前清除库路径。
@@ -162,16 +168,17 @@ jobs:
             uid=$1 gid=$2 tools=$3 version=$4
             verify() {
               setpriv --reuid="$uid" --regid="$gid" --init-groups env XDG_CACHE_HOME="$tools/cache" LD_LIBRARY_PATH="$tools" \
-                xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- bash scripts/verify-linux.sh "$version" "$1"
+                xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- bash "$@"
             }
             ip link set lo up
-            verify system
+            verify scripts/verify-linux-native.sh "$version" --window
+            verify scripts/verify-linux.sh "$version" system
             mount --bind /dev/null /usr/lib/x86_64-linux-gnu/libgtk-4.so.1
-            verify mixed
+            verify scripts/verify-linux.sh "$version" mixed
             mount --bind /dev/null /usr/lib/x86_64-linux-gnu/libgio-2.0.so.0
-            verify bundled-video
+            verify scripts/verify-linux.sh "$version" bundled-video
             mount --bind /dev/null /usr/lib/x86_64-linux-gnu/libselinux.so.1
-            verify bundled
+            verify scripts/verify-linux.sh "$version" bundled
           ' _ "$(id -u)" "$(id -g)" "$tools" "$VERSION"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -179,7 +186,17 @@ jobs:
           path: |
             artifacts/linux/${{ env.VERSION }}/*.AppImage
             artifacts/linux/${{ env.VERSION }}/*.tar.gz
+            artifacts/linux/${{ env.VERSION }}/*.deb
+            artifacts/linux/${{ env.VERSION }}/*.rpm
             artifacts/linux/${{ env.VERSION }}/SHA256SUMS.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: oddward-arch-x86_64-${{ env.VERSION }}
+          path: artifacts/linux/${{ env.VERSION }}/aur/
+          include-hidden-files: true
           if-no-files-found: error
           compression-level: 0
           retention-days: 14

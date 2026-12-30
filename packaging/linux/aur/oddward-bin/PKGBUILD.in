@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+pkgname=oddward-bin
+pkgver=@PKGVER@
+pkgrel=1
+pkgdesc='Native launcher for Neverness to Everness (CN) with Proton support (binary)'
+arch=('x86_64')
+url='https://github.com/nerv-base/Oddward'
+license=('GPL-3.0-or-later')
+depends=('glibc' 'gtk4>=4.14' 'vulkan-icd-loader')
+optdepends=('gst-plugins-good: MP4 playback' 'gst-libav: video codecs')
+provides=("oddward=$pkgver")
+conflicts=('oddward')
+options=('!strip' '!debug')
+source=('@SOURCE@')
+sha256sums=('@SHA256@')
+
+package() {
+    cd "$srcdir/oddward-@VERSION@"
+    # 从便携包中只安装程序和应用自身的数据，GTK 由系统包管理器提供。
+    install -Dm755 bin/oddward "$pkgdir/usr/bin/oddward"
+    install -Dm755 lib/oddward/cnhelper.exe "$pkgdir/usr/lib/oddward/cnhelper.exe"
+    mkdir -p "$pkgdir/usr/share/licenses"
+    cp -a share/licenses/oddward "$pkgdir/usr/share/licenses/"
+    cp -a share/applications share/icons "$pkgdir/usr/share/"
+    cp -a share/doc "$pkgdir/usr/share/"
+}

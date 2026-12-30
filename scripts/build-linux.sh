@@ -8,11 +8,7 @@ if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
     echo 'Usage: bash scripts/build-linux.sh X.Y.Z[-prerelease]' >&2
     exit 2
 fi
-export GOTOOLCHAIN=local GOOS=linux GOARCH=amd64 CGO_ENABLED=0
-if [[ $(go env GOVERSION) != go1.27.3 ]]; then
-    echo 'Go 1.27.3 is required' >&2
-    exit 1
-fi
+export GOTOOLCHAIN=local
 
 out="$PWD/artifacts/linux/$version"
 mkdir -p "$out"
@@ -22,19 +18,11 @@ app=$work/Oddward.AppDir
 prefix=$app/usr
 licenses=$prefix/share/licenses
 id=org.oddward.Oddward
-mkdir -p "$prefix/bin" "$prefix/lib/oddward" "$work/publish"
+mkdir -p "$work/publish"
 
 # 一次构建主程序与助手。保留相对目录，挂载路径和解包位置都可以变化。
-flags=(-mod=readonly -trimpath -tags mygo_noinspector)
-ldflags="-s -w -X github.com/nerv-base/Oddward/internal/buildinfo.Version=$version"
-go build "${flags[@]}" -ldflags "$ldflags -X main.portableGTK=../lib/oddward/gtk/libgtk-4.so.1" -o "$prefix/bin/oddward" ./cmd/launcher
-GOOS=windows go build "${flags[@]}" -ldflags '-s -w -H=windowsgui' -o "$prefix/lib/oddward/cnhelper.exe" ./cmd/cnhelper
-pwsh -NoProfile -File scripts/copy-licenses.ps1 -Destination "$licenses/oddward"
-install -Dm644 "packaging/linux/$id.desktop" "$prefix/share/applications/$id.desktop"
-install -Dm644 internal/branding/icon.png "$prefix/share/icons/hicolor/1024x1024/apps/$id.png"
-if [[ -f docs/releases/v$version.md ]]; then
-    install -Dm644 "docs/releases/v$version.md" "$prefix/share/doc/oddward/release-notes.md"
-fi
+bash scripts/stage-linux.sh "$version" "$prefix" --portable
+bash scripts/package-linux-native.sh "$version" "$work"
 
 fetch() {
     local url=$1 target=$2 digest=$3
@@ -68,7 +56,7 @@ while read -r digest path libraries; do
         src=usr/lib/x86_64-linux-gnu/$soname
         if [[ ! -f $work/packages/$src ]]; then src=lib/x86_64-linux-gnu/$soname; fi
         install -m644 "$work/packages/$src" "$gtk/$soname"
-        patchelf --set-rpath '$ORIGIN' "$gtk/$soname"
+        patchelf --set-rpath "\$ORIGIN" "$gtk/$soname"
     done
 done < packaging/linux/gtk.lock
 install -m644 packaging/linux/gtk.lock "$licenses/gtk.lock"
@@ -91,5 +79,6 @@ cat "$work/runtime" "$work/root.squashfs" > "$work/publish/$image"
 chmod 755 "$work/publish/$image"
 
 cd "$work/publish"
-sha256sum "$archive" "$image" > SHA256SUMS.txt
-flock "$out" mv -f -- "$archive" "$image" SHA256SUMS.txt "$out/"
+packages=("$archive" "$image" "oddward_${version}_amd64.deb" "oddward-$version-1.x86_64.rpm")
+sha256sum "${packages[@]}" > SHA256SUMS.txt
+flock "$out" mv -f -- "${packages[@]}" SHA256SUMS.txt "$out/"

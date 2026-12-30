@@ -35,9 +35,9 @@ pwsh -File scripts/build-launcher.ps1 -Output artifacts/local/Oddward.exe
 
 ## Linux 构建与运行
 
-### 便携包
+### 统一构建
 
-Linux CI 的 `package` 作业和本地打包共用 `scripts/build-linux.sh`。在 Ubuntu 24.04 x86_64 上准备 Go 1.27.3、PowerShell 7、curl、dpkg、patchelf、squashfs-tools 和常用 GNU 命令行工具。脚本使用 `CGO_ENABLED=0` 和 `mygo_noinspector` 构建一次 Linux 主程序及 Windows 登录助手，下载并验证锁定的 GTK 运行库和 AppImage 运行时。
+Linux CI 的 `package` 作业和本地打包共用 `scripts/build-linux.sh`。在 Ubuntu 24.04 x86_64 上准备 Go 1.27.3、curl、jq、dpkg、rpm、binutils、patchelf、squashfs-tools 和常用 GNU 命令行工具。脚本使用 `CGO_ENABLED=0` 和 `mygo_noinspector` 构建一次 Linux 主程序及 Windows 登录助手，先生成 DEB、RPM，再下载并验证锁定的 GTK 运行库和 AppImage 运行时，制作两个便携包。
 
 ```bash
 version=0.0.0-local
@@ -48,7 +48,11 @@ chmod +x "Oddward-$version-x86_64.AppImage"
 ./Oddward-"$version"-x86_64.AppImage
 ```
 
-Linux CI 使用 `0.0.0-ci.g<检出提交前 12 位>`，将两个包及 `SHA256SUMS.txt` 作为 Actions 构件保留 14 天。普通用户可直接运行 AppImage。没有可用的 FUSE 时，添加 `--appimage-extract-and-run`，或用 `tar -xzf "oddward-$version-linux-amd64.tar.gz"` 解压后运行 `"./oddward-$version/bin/oddward"`。
+Linux CI 使用 `0.0.0-ci.g<检出提交前 12 位>`。`oddward-linux-amd64-*` 提供上述四个包及 `SHA256SUMS.txt`，`oddward-arch-x86_64-*` 提供两套 Arch 包、配方和对应的输入归档，两个构件均保留 14 天。
+
+### 便携包
+
+普通用户可直接运行 AppImage。没有可用的 FUSE 时，添加 `--appimage-extract-and-run`，或用 `tar -xzf "oddward-$version-linux-amd64.tar.gz"` 解压后运行 `"./oddward-$version/bin/oddward"`。
 
 两种格式都内置 GTK 4、GLib、Pango 和 Cairo。启动器优先使用系统 GTK 4.14 及以上版本。仅缺 GTK 时，优先让包内 GTK 和系统 GStreamer 共用兼容的系统 GLib。组合不可用时回退到包内运行库，无需设置 `LD_LIBRARY_PATH`。主机仍需 glibc ≥ 2.38、X11 和 Wayland 客户端库、Fontconfig、Vulkan 加载器及可用的图形会话。
 
@@ -75,6 +79,30 @@ CI 在独立挂载和网络命名空间内离线测试四种场景。验包脚�
 - `bundled` 进一步屏蔽 `libselinux.so.1`，检查无缓存视频时能否开窗。
 
 前三组用 GStreamer 合成 MP4，经经典主题缓存加载并核实解码帧，需要 `gstreamer1.0-tools`、`gstreamer1.0-plugins-base`、`gstreamer1.0-plugins-good` 和 `gstreamer1.0-libav`。脚本使用独立的插件缓存，检查启动日志中的缺失符号错误，覆盖视频能播放但可选插件加载失败的情况。Ubuntu 测试工具使用单独的 GIO 和 libselinux 副本，启动 Oddward 前清除 `LD_LIBRARY_PATH`。游戏启动和登录另需实机验证。
+
+### Linux 原生包
+
+在构件目录校验 `sha256sum -c SHA256SUMS.txt` 后，按发行版任选一个包安装。原生包要求系统 GTK ≥ 4.14 和 Vulkan 加载器，安装后以普通用户运行 `oddward`。游戏和用户数据由用户管理，卸载程序包会移除启动器、助手、图标、桌面入口和随包文档。
+
+| 发行版 | 安装或用新包升级 |
+|---|---|
+| Ubuntu / Debian | `sudo apt install ./oddward_*_amd64.deb` |
+| Fedora | `sudo dnf install ./oddward-*-1.x86_64.rpm` |
+| openSUSE | `sudo zypper install ./oddward-*-1.x86_64.rpm` |
+| Arch / CachyOS | `sudo pacman -U ./oddward-bin/*.pkg.tar.zst` 或 `sudo pacman -U ./oddward/*.pkg.tar.zst` |
+
+**Arch 配方**　`oddward-bin` 使用便携归档中的程序和助手，`oddward` 用 Go 1.27.3 和 jq 从源码归档编译。两者安装位置相同，只选其一。可从 Arch 构件对应目录中用普通用户执行 `makepkg -sif` 重新构建和安装。
+
+本地验包需在仓库根目录执行下列命令。先用同一版本完成统一构建。Ubuntu 另需 git、makepkg、pacman-package-manager、fakeroot、zstd、libarchive-tools、rpm2cpio、cpio、file 和 desktop-file-utils，首次使用 pacman 可用 `sudo pacman -Dk` 初始化空数据库。
+
+```bash
+bash scripts/build-aur.sh "$version" --local
+bash scripts/verify-linux-native.sh "$version"
+```
+
+`--local` 使用 Git HEAD 的源码和刚构建的 tar.gz。输出目录为 `artifacts/linux/<版本>/aur/{oddward,oddward-bin}/`。CI 在独立 X11 桌面用 `--window` 逐个启动解包后的程序，检查系统 GTK、助手路径、图标、桌面文件和许可证，并核对预编译二进制与便携版一致。
+
+**准备 AUR 发布**　正式版源码标签、tar.gz 和校验清单公开后，在 Arch 上运行 `bash scripts/build-aur.sh X.Y.Z`。脚本下载对应归档、校验二进制包摘要，生成带上游 URL 和 SHA-256 的 `PKGBUILD` 及 `.SRCINFO`，再用 makepkg 构建。维护者审核后将每套配方的这两个文本文件分别同步到相应 AUR 仓库。
 
 ### 开发构建
 

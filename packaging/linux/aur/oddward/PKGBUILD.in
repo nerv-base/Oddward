@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+pkgname=oddward
+pkgver=@PKGVER@
+pkgrel=1
+pkgdesc='Native launcher for Neverness to Everness (CN) with Proton support'
+arch=('x86_64')
+url='https://github.com/nerv-base/Oddward'
+license=('GPL-3.0-or-later')
+depends=('glibc' 'gtk4>=4.14' 'vulkan-icd-loader')
+optdepends=('gst-plugins-good: MP4 playback' 'gst-libav: video codecs')
+makedepends=('go' 'jq')
+options=('!strip' '!debug')
+source=('@SOURCE@')
+sha256sums=('@SHA256@')
+
+build() {
+    cd "$srcdir/Oddward-@VERSION@"
+    GOTOOLCHAIN=go1.27.3 bash scripts/stage-linux.sh '@VERSION@' "$srcdir/stage/usr"
+}
+
+package() {
+    cp -a "$srcdir/stage/usr" "$pkgdir/"
+}

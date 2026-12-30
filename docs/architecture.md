@@ -277,6 +277,8 @@ Windows 前台默认从一个重建任务开始。系统确认工作卷没有寻
 
 ## 依赖与许可
 
+`scripts/stage-linux.sh` 在 Linux 上统一编译启动器和 Proton 助手，按 `licenses/SOURCES.json` 的原始 SHA-256 校验并复制许可证。`scripts/package-linux-native.sh` 在加入私有库前用 dpkg-deb 和 rpmbuild 打包，`oddward-bin` 从 tar.gz 提取同一组程序和应用数据。`oddward` 的源码配方从对应源码归档重新执行暂存脚本。四个原生包都使用系统 GTK ≥ 4.14 和 Vulkan 加载器，将主程序与助手分别安装到 `/usr/bin/oddward` 和 `/usr/lib/oddward/cnhelper.exe`，许可位于 `/usr/share/licenses/oddward/`。DEB、RPM 用 `~` 标记预发行版，Arch 用紧跟补丁号的 `pre.` 前缀，让同版本的正式包可以直接升级覆盖预发行包。
+
 Linux 便携包由 `scripts/build-linux.sh` 从同一份目录生成。`packaging/linux/gtk.lock` 固定 36 个二进制包、SHA-256 和 38 个库名。[Debian 快照](https://snapshot.debian.org/package/glib2.0/2.88.3-2/) 的 glib2.0 2.88.3-2（LGPL-2.1-or-later）提供 GLib、GObject、GModule 和 GIO，包含 GStreamer 所需的 `g_sort_array` 与 libnice 0.1.24 所需的 `g_ip_tos_message_get_type`，同时兼容 glibc 2.38。其余包取自 [Ubuntu 快照](https://snapshot.ubuntu.com/ubuntu/20261227T000000Z/)，libmount、libblkid 2.41 来自 Questing，GTK 4.14.5（LGPL-2.1-or-later）等来自 Noble。libatomic 的许可声明与 GCC 运行库例外 3.1 来自同版本的 gcc-14-base。私有库的 RUNPATH 指向 `$ORIGIN`。
 
 便携包在链接时写入备用 GTK 相对路径。`cmd/launcher` 在进入主窗口、登录或密码窗口前通过独立子进程试加载 GTK，避免探测时加载的旧库占用同名符号。系统 GTK 4.14 及以上版本交由 MyGo 正常加载。系统 GTK 加载失败时先试系统 GIO 与包内 GTK 组合，立即解析动态符号，兼容时保留系统 GLib 供 GStreamer 使用。系统 GTK 过旧、组合不兼容或探测超时（5 秒）时整组回退到包内库。`AppRun` 清除镜像定位变量，Proton 和游戏沿用宿主库搜索环境。
