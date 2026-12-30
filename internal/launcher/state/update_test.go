@@ -21,9 +21,60 @@ func TestUpdateExternalOffersReleaseWithoutStaging(t *testing.T) {
 	m.Update.External = true
 	m, _ = Reduce(m, Event{Kind: UpdateCheck})
 	m = offer(m, "0.2.0", true)
+	label, hint := m.Update.DownloadPrompt()
+	if label != "下载 Linux 发行包" || hint != "请选择原安装格式，AUR 用户请用包管理器升级。" {
+		t.Fatalf("external prompt: %q %q", label, hint)
+	}
 	m, fx := Reduce(m, Event{Kind: UpdateDownload})
 	if m.Update.Phase != SelfUpdateAvailable || m.Update.Size != 0 || len(fx) != 1 || fx[0].Kind != OpenUpdateRelease || fx[0].Path != "0.2.0" {
 		t.Fatalf("external release: %+v %+v", m.Update, fx)
+	}
+}
+
+func TestUpdateExternalKeepsPostUpdateNotesDuringCheck(t *testing.T) {
+	m := updatable()
+	m.Update.External = true
+	m, _ = Reduce(m, Event{Kind: UpdateOpenChangelog, Path: "0.0.9", Enabled: true})
+	m, _ = Reduce(m, Event{Kind: UpdateCheck})
+	notes := Event{Kind: UpdateNotesLoaded, Token: m.Update.NotesRequest, Body: "本次更新内容", Message: "github-api", UpdateNotesVersions: 2}
+	check := Event{Kind: UpdateChecked, Token: m.Update.Request, Message: "0.2.0", Body: "下版摘要", Enabled: true}
+	for _, tc := range []struct {
+		name          string
+		first, second Event
+	}{
+		{"notes first", notes, check},
+		{"check first", check, notes},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, _ := Reduce(m, tc.first)
+			got, _ = Reduce(got, tc.second)
+			u := got.Update
+			if got.Overlay != UpdateDetails || u.DialogMode != UpdateDialogChangelog || u.LastSeenVersion != u.Current ||
+				u.NotesTo != u.Current || u.NotesStatus != UpdateNotesReady || u.NotesMarkdown != notes.Body || u.NotesVersions != 2 {
+				t.Fatalf("post-update notes lost: %+v", u)
+			}
+			if u.Phase != SelfUpdateAvailable || u.Version != check.Message || u.Notes != check.Body {
+				t.Fatalf("newer release lost: %+v", u)
+			}
+		})
+	}
+}
+
+func TestUpdateExternalClearsOldNotesWhenSwitchingTargets(t *testing.T) {
+	m := updatable()
+	m.Update.External = true
+	m, _ = Reduce(m, Event{Kind: UpdateCheck})
+	m = offer(m, "0.2.0", true)
+	m, _ = Reduce(m, Event{Kind: UpdateOpenChangelog, Enabled: true})
+	m, _ = Reduce(m, Event{Kind: UpdateNotesLoaded, Token: m.Update.NotesRequest, Body: "旧版公告", Message: "github-api", UpdateNotesVersions: 2})
+	m, _ = Reduce(m, Event{Kind: Dismiss})
+	m, fx := Reduce(m, Event{Kind: OpenOverlay, Overlay: UpdateDetails})
+	u := m.Update
+	if u.NotesStatus != UpdateNotesLoading || u.NotesMarkdown != "" || u.NotesSource != "" || u.NotesVersions != 0 {
+		t.Fatalf("previous notes still visible: %+v", u)
+	}
+	if len(fx) != 1 || fx[0].Kind != FetchUpdateNotes || fx[0].UpdateNotes.To != u.Version || fx[0].UpdateNotes.Fallback != u.Notes {
+		t.Fatalf("new release notes request: %+v", fx)
 	}
 }
 
@@ -92,6 +143,9 @@ func TestUpdatePanelOffersDownloadSkipAndLater(t *testing.T) {
 	later, _ := Reduce(m, Event{Kind: Dismiss})
 	if later.Update.Phase != SelfUpdateAvailable || later.Overlay != NoOverlay {
 		t.Fatal("later must keep the offer")
+	}
+	if label, hint := m.Update.DownloadPrompt(); label != "立即更新" || hint != "" {
+		t.Fatalf("installed prompt: %q %q", label, hint)
 	}
 	m, fx = Reduce(m, Event{Kind: UpdateDownload})
 	if m.Update.Phase != SelfUpdateDownloading || len(fx) != 1 || fx[0].Kind != StageUpdate || fx[0].Token != m.Update.Request {

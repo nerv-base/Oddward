@@ -570,13 +570,12 @@ func (s *Shell) updateOfferLeftPane(c *ui.Context, hero releaseHeroCover) {
 
 	switch u.Phase {
 	case state.SelfUpdateAvailable:
-		label := Localize("立即更新")
-		if u.External {
-			label = Localize("下载 Linux 发行包")
-			ui.Text(Localize("请选择原安装格式，AUR 用户请用包管理器升级。")).Style(style.FontSize(12), style.TextColor(muted), style.LineHeight(1.5))
+		label, hint := u.DownloadPrompt()
+		if hint != "" {
+			ui.Text(Localize(hint)).Style(style.FontSize(12), style.TextColor(muted), style.LineHeight(1.5))
 			ui.Box().Style(style.Height(8))
 		}
-		s.accentButton("update-now", label).Style(style.Height(38), style.Radius(19), style.Width(style.Fill)).AutoFocus().OnClick(func() {
+		s.accentButton("update-now", Localize(label)).Style(style.Height(38), style.Radius(19), style.Width(style.Fill)).AutoFocus().OnClick(func() {
 			s.Dispatch(state.Event{Kind: state.UpdateDownload})
 		})
 		ui.Box().Style(style.Height(8))

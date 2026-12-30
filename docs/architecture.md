@@ -273,6 +273,8 @@ Windows 和 Linux 发行版通过 `selfupdate.Updater.Check` 从同一个 Latest
 
 Windows 正式安装按版本目录存放文件。更新先验签、逐文件校验，再完成可恢复的版本切换；不会在未完成校验时覆盖旧版本。启动桩可在新版本启动失败后回退。数据库无法打开或升级失败时程序以非零状态退出且不写 `.healthy`，启动桩据此回退到上一个版本；回退期间的数据交换由镜像与导入器完成。
 
+状态层分别记录后台检查发现的版本和用户正在阅读的公告。检查完成时保留当前正文。重新请求公告时清空旧正文、来源和版本数，按请求编号接收结果。加载新版详情期间显示该版本的签名摘要。
+
 更新公告展示与验签严格解耦：`update.json` / `update.json.sig` 继续保持 Schema 1（`notes` 字段保持纯文本摘要以向后兼容旧版自更新弹窗），同时支持居中宽屏双栏（发现新版本）与单栏（升级后首次启动「最近更新内容」及「关于 → 更新日志」）原生 MyGo `ui/markdown` 渲染。公告文本优先通过 `internal/selfupdate.NotesClient` 按 `(from, to]` 区间从 GitHub Releases API 聚合多版本 Markdown，失败或限流时自动回退至走 `netcfg` 镜像的 `release-notes.md` Release 资产、版本目录内随包校验安装的 `release-notes.md` 以及已验签的 `update.json` 摘要；插画图片经仓库白名单 HTTPS、`netcfg` 与 `internal/imagecheck` 校验后缓存于 `%LOCALAPPDATA%\Oddward\cache\release-notes` 并以限高 `contain` 框呈现。窗口线程按最近使用顺序缓存至多 8 个插画槽，插画解码长边限制为 1280 像素。行内图片由 MyGo 文档持有，关闭更新弹窗或释放窗口时取消加载并清空插画缓存。升级后首次展示与开关状态写入既有 `app_meta` 表，不升数据库 Schema 版本以保持回退兼容。
 
 开发构建或未配置更新公钥时禁用更新（仍可在关于页查看更新日志）。镜像仅影响下载地址，不跳过签名、哈希或路径检查。签名私钥不进入源码和构建输出。

@@ -414,6 +414,15 @@ func solidCoverPNG(t *testing.T, w, h int, c color.RGBA) []byte {
 }
 
 func TestUpdateOfferRendersDualPaneMarkdownAndFramedCover(t *testing.T) {
+	checkUpdateOfferWithCover(t, false)
+}
+
+func TestUpdateExternalCompactCoverAndDownloadButton(t *testing.T) {
+	checkUpdateOfferWithCover(t, true)
+}
+
+func checkUpdateOfferWithCover(t *testing.T, external bool) {
+	t.Helper()
 	coverURL := "https://raw.githubusercontent.com/nerv-base/Oddward/v0.4.1/docs/screenshots/oddward-v0.4.1-cover.png"
 	coverShade := color.RGBA{R: 35, G: 215, B: 115, A: 255}
 	notesBackend := &fakeUpdateNotes{
@@ -435,6 +444,7 @@ func TestUpdateOfferRendersDualPaneMarkdownAndFramedCover(t *testing.T) {
 		restartOK: true,
 	}
 	s, tt := updatableShell(t, f, 1280, 720)
+	s.Model.Update.External = external
 	s.UpdateNotesBackend = notesBackend
 	var openedURL string
 	s.OpenURL = func(raw string) { openedURL = raw }
@@ -476,7 +486,23 @@ func TestUpdateOfferRendersDualPaneMarkdownAndFramedCover(t *testing.T) {
 		t.Fatal("expected cover illustration pixels inside update dialog")
 	}
 
-	if err := tt.Click("在 GitHub 查看 Release"); err != nil {
+	link := "在 GitHub 查看 Release"
+	if external {
+		link = "下载 Linux 发行包"
+		cover, ok := tt.AccessByRole(ui.RoleImage, "测试插画")
+		if !ok || !near(cover.Bounds.H, updatePosterCompactHeight, 2) {
+			t.Fatalf("compact cover: found=%v bounds=%+v", ok, cover.Bounds)
+		}
+		button, ok := tt.AccessByRole(ui.RoleButton, link)
+		b, d := button.Bounds, dialog.Bounds
+		if !ok || b.X < d.X || b.X+b.W > d.X+d.W || b.Y < cover.Bounds.Y+cover.Bounds.H || b.Y+b.H > d.Y+d.H {
+			t.Fatalf("download button: found=%v bounds=%+v dialog=%+v", ok, b, d)
+		}
+		if !tt.HasText("请选择原安装格式，AUR 用户请用包管理器升级。") {
+			t.Fatal("missing Linux upgrade instructions")
+		}
+	}
+	if err := tt.Click(link); err != nil {
 		t.Fatal(err)
 	}
 	if openedURL != "https://github.com/nerv-base/Oddward/releases/tag/v0.4.1" {

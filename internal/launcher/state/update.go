@@ -124,6 +124,14 @@ func UpdateOffered(p UpdatePhase) bool {
 	return p == SelfUpdateAvailable || p == SelfUpdateDownloading || p == SelfUpdateReady
 }
 
+// DownloadPrompt 返回更新按钮文案和对应安装方式的提示。
+func (u UpdateState) DownloadPrompt() (label, hint string) {
+	if u.External {
+		return "下载 Linux 发行包", "请选择原安装格式，AUR 用户请用包管理器升级。"
+	}
+	return "立即更新", ""
+}
+
 // UpdateBlocked reports whether restarting into a new version now would cut
 // off a running game, login or task the launcher is watching.
 func UpdateBlocked(m Model) bool {
@@ -241,9 +249,6 @@ func reduceUpdate(m Model, e Event) (Model, []Effect, bool) {
 			u.Phase = SelfUpdateCurrent
 			break
 		}
-		if u.Version != e.Message {
-			u.NotesStatus, u.NotesMarkdown, u.NotesSource, u.NotesVersions, u.NotesError = UpdateNotesIdle, "", "", 0, ""
-		}
 		u.Phase, u.Version, u.Notes, u.Published, u.Size, u.Downloaded = SelfUpdateAvailable, e.Message, e.Body, e.UpdatePublished, e.Total, 0
 		if u.External {
 			u.Size = 0 // 签名清单中的大小属于 Windows 更新包。
@@ -303,7 +308,9 @@ func reduceUpdate(m Model, e Event) (Model, []Effect, bool) {
 func requestUpdateNotes(m Model, fallback string) (Model, []Effect, bool) {
 	u := &m.Update
 	u.NotesRequest++
+	// 后台检查和升级后阅读可以同时进行。仅在请求公告时清空上一份正文和来源。
 	u.NotesStatus = UpdateNotesLoading
+	u.NotesMarkdown, u.NotesSource, u.NotesVersions = "", "", 0
 	u.NotesError = ""
 	return m, []Effect{{
 		Kind:  FetchUpdateNotes,
