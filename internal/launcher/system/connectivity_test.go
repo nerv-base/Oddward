@@ -321,9 +321,9 @@ func TestCheckConnectivityRefusesNonHTTPSOrCredentialedTargets(t *testing.T) {
 // TestCheckConnectivityTargetsAreOfficialPublicHTTPS 证明产品使用的四个
 // 探测地址都是官方公开 HTTPS 站点，顺序为资源、公告、更新、塔吉多。
 func TestCheckConnectivityTargetsAreOfficialPublicHTTPS(t *testing.T) {
-	targets := connectivityTargets()
+	targets := connectivityTargets(&http.Client{})
 	// 顺序：资源、公告、更新、塔吉多。
-	wantHosts := [4]string{"yhcdn1.wmupd.com", "yh.wanmei.com", "github.com", "bbs-api.tajiduo.com"}
+	wantHosts := [4]string{"yhcdn1.wmupd.com", "yh.wanmei.com", "dl.oddward.org", "bbs-api.tajiduo.com"}
 	for i, raw := range targets {
 		u, err := url.Parse(raw)
 		if err != nil {

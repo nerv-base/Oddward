@@ -28,7 +28,8 @@ for (const width of [390, 1280]) {
     });
     try {
       page.setDefaultTimeout(3500);
-      await page.goto(url);
+      // Windows CI 首次导航还要等待本地资源打包和浏览器冷启动。
+      await page.goto(url, { timeout: 15000 });
       const frames = page.locator(".shots img");
       expect(await frames.count()).toBe(7);
       const sources = await frames.evaluateAll(async images => Promise.all(images.map(async image => {
@@ -127,7 +128,7 @@ for (const width of [390, 1280]) {
     } finally {
       await page.close();
     }
-  }, 18000);
+  }, 35000);
 }
 
 for (const width of [390, 1280]) {
@@ -318,8 +319,8 @@ for (const width of [375,1280]) {
       const position = (await mascot.boundingBox())!;
       expect(position.x).toBeGreaterThanOrEqual(0);
       expect(position.x + position.width).toBeLessThanOrEqual(width);
-      expect(await footer.locator('a[href$=".AppImage"]').count()).toBe(1);
-      expect(await footer.locator('a[href$="-setup.exe"]').count()).toBe(1);
+      expect(new URL((await footer.locator('.secondary').getAttribute('href'))!).pathname).toEndWith('.AppImage');
+      expect(new URL((await footer.locator('.primary').getAttribute('href'))!).pathname).toEndWith('-setup.exe');
       await footer.getByRole('link', {name:'回到顶部'}).click();
       await page.waitForFunction(() => window.scrollY === 0);
       await footer.getByRole('link', {name:'开发者文档'}).click();

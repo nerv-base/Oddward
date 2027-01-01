@@ -60,6 +60,10 @@ jobs:
       - run: bun run sync
         env:
           GH_TOKEN: ${{ github.token }}
+          # 只有部署分支可向 Oddward 下载桶补齐已发布的安装包。PR 只读公开镜像。
+          ODDWARD_R2_ACCOUNT_ID: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/pages') && secrets.ODDWARD_R2_ACCOUNT_ID || '' }}
+          ODDWARD_R2_ACCESS_KEY_ID: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/pages') && secrets.ODDWARD_R2_ACCESS_KEY_ID || '' }}
+          ODDWARD_R2_SECRET_ACCESS_KEY: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/pages') && secrets.ODDWARD_R2_SECRET_ACCESS_KEY || '' }}
       - run: bun run typecheck
       - run: bun run render
       - run: bun run build

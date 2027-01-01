@@ -11,6 +11,7 @@ test('首页与文档跨域跳转，章节可直达，图片从官网加载', as
   const browser = await chromium.launch({ channel: Bun.env.BROWSER_CHANNEL || 'msedge' });
   const page = await browser.newPage({ reducedMotion: 'reduce' });
   page.setDefaultTimeout(4500);
+  page.setDefaultNavigationTimeout(15000);
   const errors: string[] = [];
   const { setup: installer, appImage } = edition.packages;
   page.on('pageerror', error => errors.push(error.message));
@@ -36,8 +37,10 @@ test('首页与文档跨域跳转，章节可直达，图片从官网加载', as
     expect(await page.locator('footer').innerText()).toContain('Oddward ' + version);
     expect(await page.locator('.download .primary').getAttribute('href')).toBe(installer);
     const links = await page.locator('#packages a').evaluateAll(items => items.map(a => (a as HTMLAnchorElement).href));
-    const downloads = links.filter(link => link.startsWith(repo + '/releases/download/v' + version + '/'));
+    const downloads = links.filter(link => link.startsWith(repo + '/releases/download/v' + version + '/')
+      || link.startsWith('https://dl.oddward.org/releases/v' + version + '/'));
     expect(downloads.sort()).toEqual(Object.values(edition.packages).sort());
+    expect(await page.locator('#packages').getByText('GitHub 备用下载').getAttribute('href')).toBe(release);
     expect(await page.locator('#edition').innerText()).toBe('v' + covers[0].version + ' 封面');
     expect(await page.locator('.flips a').innerText()).toBe('@' + covers[0].artist);
     await page.locator('.cover').evaluateAll(images => Promise.all(images.map(img => (img as HTMLImageElement).decode())));
@@ -49,6 +52,7 @@ test('首页与文档跨域跳转，章节可直达，图片从官网加载', as
     await page.goto(docs);
     expect(await page.locator('.reader h1').innerText()).toBe('快速开始');
     expect(await page.locator('.breadcrumb a').innerText()).toBe('Oddward ' + version);
+    expect(await page.locator('.reader').getByText('GitHub 备用下载').getAttribute('href')).toBe(release);
     await Promise.all([
       page.waitForRequest(installer),
       page.locator('.downloads').getByText('Windows').click(),
@@ -60,7 +64,10 @@ test('首页与文档跨域跳转，章节可直达，图片从官网加载', as
     await page.locator('#guide-menu a[href="#docs/linux"]').click();
     const linux = page.locator('.reader');
     expect(await linux.getByText('x86_64 AppImage').getAttribute('href')).toBe(appImage);
-    expect(await linux.locator('pre code').first().innerText()).toContain('./' + appImage.split('/').pop());
+    for (const label of ['deb', 'rpm', 'archive'] as const) {
+      expect(await linux.locator('a[href="' + edition.packages[label] + '"]').count()).toBe(1);
+    }
+    expect(await linux.locator('pre code').first().innerText()).toContain('./' + new URL(appImage).pathname.split('/').pop());
     expect(await linux.getByText('发行页').getAttribute('href')).toBe(release);
     await page.locator('#guide-menu a[href="#docs/preload"]').click();
     await page.locator('#outline a[href="#docs/preload/rebuild"]').click();
@@ -80,4 +87,4 @@ test('首页与文档跨域跳转，章节可直达，图片从官网加载', as
   } finally {
     await browser.close();
   }
-}, 20000);
+}, 60000);

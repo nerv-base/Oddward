@@ -8,6 +8,7 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +18,10 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
+
+	"github.com/nerv-base/Oddward/internal/buildinfo"
+	"github.com/nerv-base/Oddward/internal/netcfg"
 )
 
 // ErrNoSpace means the disk cannot hold the package and the unpacked folder.
@@ -25,8 +30,7 @@ var ErrNoSpace = errors.New("磁盘空间不足，无法下载更新")
 // spaceMargin is kept free on top of the package and the unpacked files.
 const spaceMargin = 64 << 20
 
-// Updater checks GitHub Releases for a signed manifest and stages new app
-// folders next to the running one. It never modifies the running version.
+// Updater 从 CDN 或 GitHub 获取签名更新，在运行版本旁暂存新版。
 type Updater struct {
 	HTTP       *http.Client
 	Repository string
@@ -44,26 +48,83 @@ func (u *Updater) assetURL(tag, name string) string {
 	return "https://github.com/" + u.Repository + "/releases/download/" + tag + "/" + name
 }
 
-// Check fetches the latest signed manifest and reports whether it is newer
-// than the running version. A build without a signing key never fetches.
+const (
+	cdnOrigin           = "https://dl.oddward.org"
+	downloadIdleTimeout = 25 * time.Second
+)
+
+// 每次操作重新读取网络偏好。显式启用的 GitHub 镜像由 netcfg 改写原始地址。
+func (u *Updater) useCDN() bool {
+	if u.Repository != buildinfo.Repository || u.HTTP == nil {
+		return false
+	}
+	network, ok := u.HTTP.Transport.(*netcfg.Network)
+	return !ok || !network.Settings().Mirror
+}
+
+// CheckURL 也供连通性诊断探测当前首选的更新入口。
+func (u *Updater) CheckURL() string {
+	if u.useCDN() {
+		return cdnOrigin + "/updates/latest.json"
+	}
+	return u.assetURL("", ManifestAsset)
+}
+
+// Check 只比较通过公钥验签的版本。没有公钥时不发请求。
 func (u *Updater) Check(ctx context.Context) (Manifest, bool, error) {
 	if len(u.PublicKey) != ed25519.PublicKeySize {
 		return Manifest{}, false, errMissing
 	}
-	data, err := u.fetch(ctx, u.assetURL("", ManifestAsset), maxManifest)
-	if err != nil {
-		return Manifest{}, false, err
-	}
-	sig, err := u.fetch(ctx, u.assetURL("", SignatureAsset), maxSignature)
-	if err != nil {
-		return Manifest{}, false, err
-	}
-	m, err := Verify(data, sig, u.PublicKey, u.Repository)
+	m, err := u.latestManifest(ctx)
 	if err != nil {
 		return Manifest{}, false, err
 	}
 	v, _ := ParseVersion(m.Version)
 	return m, v.Compare(u.Layout.Version) > 0, nil
+}
+
+func (u *Updater) latestManifest(ctx context.Context) (Manifest, error) {
+	source := u.assetURL("", ManifestAsset)
+	if first := u.CheckURL(); first != source {
+		for _, url := range []string{first, first + "?mirror=global"} {
+			if ctx.Err() != nil {
+				return Manifest{}, ctx.Err()
+			}
+			attempt, cancel := context.WithTimeout(ctx, 10*time.Second)
+			m, err := u.cdnManifest(attempt, url)
+			cancel()
+			if err == nil {
+				return m, nil
+			}
+		}
+	}
+	if ctx.Err() != nil {
+		return Manifest{}, ctx.Err()
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	data, err := u.fetch(ctx, source, maxManifest)
+	if err != nil {
+		return Manifest{}, err
+	}
+	sig, err := u.fetch(ctx, u.assetURL("", SignatureAsset), maxSignature)
+	if err != nil {
+		return Manifest{}, err
+	}
+	return Verify(data, sig, u.PublicKey, u.Repository)
+}
+
+func (u *Updater) cdnManifest(ctx context.Context, url string) (Manifest, error) {
+	// 外层只用于传输两份原文。限制转义后的总大小，拆开后仍按原协议验签。
+	body, err := u.fetch(ctx, url, 2*(maxManifest+maxSignature)+128)
+	if err != nil {
+		return Manifest{}, err
+	}
+	var pair struct{ Manifest, Signature string }
+	if err := json.Unmarshal(body, &pair); err != nil {
+		return Manifest{}, err
+	}
+	return Verify([]byte(pair.Manifest), []byte(pair.Signature), u.PublicKey, u.Repository)
 }
 
 // Stage makes app-<version> ready beside the running version: it downloads
@@ -183,14 +244,48 @@ func (u *Updater) fetch(ctx context.Context, url string, limit int64) ([]byte, e
 	return body, nil
 }
 
-// download writes the package under .updates and returns its path once its
-// size and digest match the manifest.
+func (u *Updater) packageURLs(m Manifest) []string {
+	tag := "v" + m.Version
+	source := u.assetURL(tag, m.Package.Name)
+	if !u.useCDN() || strings.Contains(m.Version, "-") || m.Package.Name != "oddward-"+m.Version+"-app.zip" {
+		return []string{source}
+	}
+	cdn := cdnOrigin + "/releases/" + tag + "/" + m.Package.SHA256 + "/" + m.Package.Name
+	return []string{cdn, cdn + "?mirror=global", source}
+}
+
+// 每条线路使用独立的临时文件，只有长度与摘要都匹配的包才可用于解压。
 func (u *Updater) download(ctx context.Context, m Manifest, progress func(done, total int64)) (string, error) {
 	dir := filepath.Join(u.Layout.Root, updatesDir)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
-	res, err := u.open(ctx, u.assetURL("v"+m.Version, m.Package.Name))
+	var lastErr error
+	for _, url := range u.packageURLs(m) {
+		pkg, err := u.downloadFrom(ctx, url, dir, m, progress)
+		if err == nil {
+			return pkg, nil
+		}
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		// 本地文件错误无法靠切换下载源修复。
+		var pathErr *os.PathError
+		if errors.As(err, &pathErr) {
+			return "", err
+		}
+		lastErr = err
+	}
+	return "", lastErr
+}
+
+func (u *Updater) downloadFrom(ctx context.Context, url, dir string, m Manifest, progress func(done, total int64)) (string, error) {
+	// 只限制无进度的等待时间，低速但持续下载的连接可以完成。
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	timer := time.AfterFunc(downloadIdleTimeout, cancel)
+	defer timer.Stop()
+	res, err := u.open(ctx, url)
 	if err != nil {
 		return "", err
 	}
@@ -201,7 +296,7 @@ func (u *Updater) download(ctx context.Context, m Manifest, progress func(done, 
 	}
 	name := f.Name()
 	h := sha256.New()
-	w := &progressWriter{ctx: ctx, w: io.MultiWriter(f, h), total: m.Package.Size, report: progress}
+	w := &progressWriter{ctx: ctx, w: io.MultiWriter(f, h), total: m.Package.Size, report: progress, timer: timer}
 	n, err := io.Copy(w, io.LimitReader(res.Body, m.Package.Size+1))
 	if cerr := f.Close(); err == nil {
 		err = cerr
@@ -219,6 +314,7 @@ func (u *Updater) download(ctx context.Context, m Manifest, progress func(done, 
 type progressWriter struct {
 	ctx    context.Context
 	w      io.Writer
+	timer  *time.Timer
 	done   int64
 	total  int64
 	report func(done, total int64)
@@ -229,6 +325,7 @@ func (p *progressWriter) Write(b []byte) (int, error) {
 		return 0, err
 	}
 	n, err := p.w.Write(b)
+	p.timer.Reset(downloadIdleTimeout)
 	p.done += int64(n)
 	if p.report != nil {
 		p.report(p.done, p.total)
