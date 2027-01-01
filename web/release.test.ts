@@ -1,6 +1,6 @@
-import { expect, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
 import { selectRelease, type Release } from './release';
-import { originRequest } from './cdn/origin';
+import worker, { originRequest } from './cdn/origin';
 
 const repo = 'https://github.com/nerv-base/Oddward';
 const cdn = 'https://dl.oddward.org/releases/';
@@ -22,6 +22,23 @@ test('EdgeOne 只按 Oddward 安装包路径回源，保留断点续传并强制
   expect(originRequest(new Request(base + path, { method: 'PUT' }))).toBeNull();
   expect(originRequest(new Request(base + 'other/file'))).toBeNull();
   expect(originRequest(new Request(base + path + '/extra'))).toBeNull();
+});
+
+test('EdgeOne 条件请求返回 304 时仍保留不可变缓存，错误响应不缓存', async () => {
+  const path = 'https://origin-dl.nerv-base.com/oddward/releases/v1.10.0/' + hash + '/oddward-1.10.0-setup.exe';
+  const request = new Request(path, { headers: { 'If-None-Match': '"abc"' } });
+  const upstream = spyOn(globalThis, 'fetch');
+  try {
+    for (const status of [200, 206, 304, 404, 502]) {
+      upstream.mockResolvedValueOnce(new Response(null, { status, headers: { ETag: '"abc"' } }));
+      const response = await worker.fetch(request);
+      expect(response.status).toBe(status);
+      expect(response.headers.get('ETag')).toBe('"abc"');
+      expect(response.headers.get('Cache-Control')).toBe(status < 400 ? 'public, max-age=31536000, immutable' : 'no-store');
+    }
+  } finally {
+    upstream.mockRestore();
+  }
 });
 
 function published(version: string): Release {
@@ -120,6 +137,56 @@ test('大陆节点校验失败时只给该文件固定全球线路，绕过地�
   });
   expect(result.packages.setup).toBe(cdn + 'v1.10.0/' + hash + '/' + latest.assets[0].name + '?mirror=global');
   expect(result.packages.appImage).toBe(cdn + 'v1.10.0/' + hash + '/' + latest.assets[1].name);
+});
+
+test('大陆线路首次读取超时时重试一次，连续超时只回退受影响的包', async () => {
+  const latest = published('1.10.0');
+  const history = [published('1.9.0'), published('1.8.0')];
+  let setupAttempts = 0;
+  let debAttempts = 0;
+  const result = await selectRelease(latest, history, () => true, {
+    async get(url: string) {
+      if (url.startsWith(china)) {
+        if (url.endsWith('.exe') && ++setupAttempts === 1) throw new DOMException('timeout', 'TimeoutError');
+        if (url.endsWith('.deb')) {
+          debAttempts++;
+          throw new DOMException('timeout', 'TimeoutError');
+        }
+      }
+      return new Response(bytes);
+    },
+  });
+  expect(setupAttempts).toBe(2);
+  expect(debAttempts).toBe(2);
+  expect(result.packages.setup).toEndWith('.exe');
+  expect(result.packages.deb).toEndWith('.deb?mirror=global');
+});
+
+test('同步回退报告具体原因，上传错误只展示错误码', async () => {
+  const latest = published('1.10.0');
+  const history = [published('1.9.0'), published('1.8.0')];
+  const warnings = spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    await selectRelease(latest, history, () => true, {
+      async get(url: string) {
+        if (url.startsWith(repo)) return new Response(bytes);
+        const path = new URL(url).pathname;
+        if (path.endsWith('.exe')) return new Response(null, { status: 502 });
+        if (path.endsWith('.deb')) return new Response('oddward');
+        if (path.endsWith('.rpm')) throw new DOMException('timeout', 'TimeoutError');
+        return new Response(null, { status: 404 });
+      },
+      async put() { throw Object.assign(new Error('private request details'), { code: 'AccessDenied' }); },
+    });
+    const log = warnings.mock.calls.flat().join(' ');
+    expect(log).toContain('HTTP 502');
+    expect(log).toContain('SHA-256 不一致');
+    expect(log).toContain('TimeoutError');
+    expect(log).toContain('AccessDenied');
+    expect(log).not.toContain('private request details');
+  } finally {
+    warnings.mockRestore();
+  }
 });
 
 test('源文件缺摘要、大小或哈希不符时不上传，上传后仍须验证 CDN 内容', async () => {

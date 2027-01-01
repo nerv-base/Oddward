@@ -39,12 +39,22 @@ export function websiteMirror(): Mirror {
   return mirror;
 }
 
+class VerificationError extends Error {}
+
+// SDK 的原始错误可能包含请求细节。只记录校验原因、错误码或异常类型。
+function reason(error: unknown) {
+  if (error instanceof VerificationError) return error.message;
+  if (!(error instanceof Error)) return '未知错误';
+  if ('code' in error && typeof error.code === 'string' && /^[A-Za-z0-9_]{1,64}$/.test(error.code)) return error.code;
+  return error.name;
+}
+
 async function verified(response: Response, asset: Asset) {
-  if (response.status !== 200) throw new Error('HTTP ' + response.status);
+  if (response.status !== 200) throw new VerificationError('HTTP ' + response.status);
   const bytes = await response.bytes();
-  if (bytes.length !== asset.size) throw new Error('文件长度不一致');
+  if (bytes.length !== asset.size) throw new VerificationError('文件长度不一致');
   const hash = new Bun.CryptoHasher('sha256').update(bytes).digest('hex');
-  if ('sha256:' + hash !== asset.digest) throw new Error('SHA-256 不一致');
+  if ('sha256:' + hash !== asset.digest) throw new VerificationError('SHA-256 不一致');
   return bytes;
 }
 
@@ -73,16 +83,21 @@ export async function packageUrl(asset: Asset, tag: string, mirror?: Mirror) {
     }
     stage = '校验全球镜像';
     await verified(response, asset);
-  } catch {
-    console.warn(asset.name, stage + '失败，使用 GitHub');
+  } catch (error) {
+    console.warn(asset.name, stage + '失败（' + reason(error) + '），使用 GitHub');
     return source;
   }
-  try {
-    await verified(await mirror.get(chinaOrigin + key), asset);
-    console.log(asset.name, 'Cloudflare 和 EdgeOne 校验通过');
-    return url;
-  } catch {
-    console.warn(asset.name, '大陆镜像校验失败，使用全球线路');
-    return globalUrl;
+  // 境外构建机访问大陆线路可能在首次回源时超时。只重试读取，避免重复上传。
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      await verified(await mirror.get(chinaOrigin + key), asset);
+      console.log(asset.name, 'Cloudflare 和 EdgeOne 校验通过');
+      return url;
+    } catch (error) {
+      if (attempt === 1 && error instanceof Error && ['TimeoutError', 'AbortError'].includes(error.name)) continue;
+      console.warn(asset.name, '大陆镜像校验失败（' + reason(error) + '），使用全球线路');
+      break;
+    }
   }
+  return globalUrl;
 }

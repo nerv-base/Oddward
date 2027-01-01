@@ -28,7 +28,8 @@ for (const width of [390, 1280]) {
     });
     try {
       page.setDefaultTimeout(3500);
-      await page.goto(url);
+      // Windows CI 首次导航还要等待本地资源打包和浏览器冷启动。
+      await page.goto(url, { timeout: 15000 });
       const frames = page.locator(".shots img");
       expect(await frames.count()).toBe(7);
       const sources = await frames.evaluateAll(async images => Promise.all(images.map(async image => {
@@ -127,7 +128,7 @@ for (const width of [390, 1280]) {
     } finally {
       await page.close();
     }
-  }, 18000);
+  }, 35000);
 }
 
 for (const width of [390, 1280]) {

@@ -11,6 +11,7 @@ test('首页与文档跨域跳转，章节可直达，图片从官网加载', as
   const browser = await chromium.launch({ channel: Bun.env.BROWSER_CHANNEL || 'msedge' });
   const page = await browser.newPage({ reducedMotion: 'reduce' });
   page.setDefaultTimeout(4500);
+  page.setDefaultNavigationTimeout(15000);
   const errors: string[] = [];
   const { setup: installer, appImage } = edition.packages;
   page.on('pageerror', error => errors.push(error.message));
@@ -86,4 +87,4 @@ test('首页与文档跨域跳转，章节可直达，图片从官网加载', as
   } finally {
     await browser.close();
   }
-}, 20000);
+}, 60000);

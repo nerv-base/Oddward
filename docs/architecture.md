@@ -301,7 +301,7 @@ Windows 安装版从已有的 Schema 8 至 13 升到 14 时，先应用新增表
 
 [下载镜像](../web/mirror.ts) 的对象键为 `releases/vX.Y.Z/<SHA-256>/<文件名>`。同一版本替换附件会生成新地址。`main` 和 `pages` 部署时，只有同步步骤接收 R2 配置。遇到缺失的对象，脚本从 GitHub 下载并核对长度和 SHA-256，用 Bun 的 S3 客户端写入 `oddward-dl`。PR 和未配置密钥的本地构建只读取公开文件。脚本逐包下载两条线路的文件，按 GitHub 发布摘要校验后再生成链接。大陆线路校验失败时该包固定走全球线路，全球线路不可用或缺少摘要时使用 GitHub 原始地址。
 
-- `dl.oddward.org` 是 R2 自定义域名。Cloudflare 缓存规则只匹配该域名的 `/releases/`，成功响应的边缘缓存期为一年，状态码 300 及以上不缓存。
+- `dl.oddward.org` 是 R2 自定义域名。Cloudflare 缓存规则只匹配该域名的 `/releases/`，成功响应的边缘缓存期为一年，304 沿用缓存策略，其他 3xx 和错误响应不缓存。
 - Cloudflare 单条重定向规则将这个前缀下来自 `CN` 的请求用 302 转到 `https://download.nerv-base.com/oddward` 加原路径。查询串 `mirror=cn` 或 `mirror=global` 可分别指定大陆或全球线路，重定向时丢弃查询串。
 - 腾讯云 EdgeOne 从 `origin-dl.nerv-base.com` 回源。[回源 Worker](../web/cdn/origin.ts) 只接管 `/oddward/releases/*`，保留分段与条件请求头，通过 `?mirror=global` 读取同一份 R2 对象，避免循环跳转。修改 Worker 时，在 `web/cdn` 下执行 `bun install --frozen-lockfile --ignore-scripts`、`bun run cf deploy --dry-run` 和 `bun run cf deploy`。日常发版只同步安装包。
 

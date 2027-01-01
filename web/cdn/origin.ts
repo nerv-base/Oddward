@@ -18,7 +18,9 @@ export default {
     if (!origin) return new Response(null, { status: 404 });
     const upstream = await fetch(origin);
     const response = new Response(upstream.body, upstream);
-    response.headers.set('Cache-Control', upstream.ok ? 'public, max-age=31536000, immutable' : 'no-store');
+    // 304 会更新缓存对象的响应头，沿用完整文件的缓存期。
+    const cacheable = upstream.ok || upstream.status === 304;
+    response.headers.set('Cache-Control', cacheable ? 'public, max-age=31536000, immutable' : 'no-store');
     return response;
   },
 };
