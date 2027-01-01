@@ -6,6 +6,8 @@ import (
 	"context"
 	"image"
 	"log"
+	"runtime"
+	"time"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -222,13 +224,49 @@ func (s *Shell) OpenLocalBackground(path string) error {
 		return err
 	}
 	s.localVideoPath = path
-	s.Player = player.SetLoop(true).SetMuted(true)
+	s.Player = player.SetMuted(true)
 	return nil
+}
+
+func (s *Shell) mountBackgroundLoop(player *ui.VideoPlayer) {
+	// GStreamer 按帧唤醒窗口。Windows 的 Media Foundation 另有每秒 60 次的帧定时器。
+	player.SetLoop(runtime.GOOS != "windows")
+	if player.Loop() {
+		return
+	}
+	c, sig := ui.Current(), s.rx.sig
+	ui.Watch(player.Ended, func(ended, wasEnded bool) {
+		if s.Player != player || s.ctx.Err() != nil {
+			return
+		}
+		switch {
+		case ended:
+			// 片尾唤醒和上一轮已排队的取帧回调可能同时存在。让旧回调在停止
+			// 状态下跑完，再按当前窗口和动效设置决定是否重播。
+			sig.videoReplayCancel = c.After(time.Second/60, func() {
+				sig.videoReplayCancel = nil
+				if s.Player == player {
+					s.syncMediaPlayState()
+				}
+			})
+		case wasEnded && player.Playing() && player.Duration() <= time.Second:
+			// MyGo 在重播定位后还会取帧一秒。极短片在此期间用原生循环，
+			// 避免每次片尾都重新延长取帧时间，导致上轮回调始终无法退出。
+			player.SetLoop(true)
+			ui.OnCleanup(c.After(time.Second, func() {
+				if s.Player == player {
+					player.SetLoop(false)
+				}
+			}))
+		}
+	})
+	ui.OnCleanup(func() { cancelTimer(&sig.videoReplayCancel) })
 }
 
 func (s *Shell) closeBackgroundPlayers() {
 	if sig := s.rx.sig; sig != nil {
 		cancelTimer(&sig.videoReleaseCancel)
+		cancelTimer(&sig.videoReplayCancel)
 	}
 	if s.Player != nil {
 		s.Player.Close()
@@ -292,7 +330,7 @@ func (s *Shell) openBackgroundVideo(data []byte) {
 		log.Printf("official background video unavailable: %v", err)
 		return
 	}
-	player.SetLoop(true).SetMuted(true)
+	player.SetMuted(true)
 	if s.Player == nil {
 		s.Player = player
 		if !s.Model.MediaPreview && s.Model.Media == state.MediaUnavailable {

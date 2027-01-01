@@ -517,6 +517,7 @@ func (s *Shell) stageMount() {
 			if player == nil {
 				return
 			}
+			s.mountBackgroundLoop(player)
 			ui.Video(player).Fit(ui.Cover).Label(Localize("背景视频")).Style(
 				style.Position(style.Absolute), style.Left(0), style.Top(0), style.Right(0), style.Bottom(0),
 				style.Opacity(func() float32 {

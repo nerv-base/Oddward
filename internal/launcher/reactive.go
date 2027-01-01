@@ -107,6 +107,7 @@ type shellSignals struct {
 	canvasLoop          *ui.FrameLoop
 	visibilityCancel    func()
 	videoReleaseCancel  func()
+	videoReplayCancel   func()
 	secondCancel        func()
 	mediaReadyCancel    func()
 	brandingRetryCancel func()
@@ -585,6 +586,7 @@ func (s *Shell) stopAllTimers() {
 	}
 	cancelTimer(&sig.visibilityCancel)
 	cancelTimer(&sig.videoReleaseCancel)
+	cancelTimer(&sig.videoReplayCancel)
 	cancelTimer(&sig.secondCancel)
 	cancelTimer(&sig.mediaReadyCancel)
 	cancelTimer(&sig.brandingRetryCancel)
@@ -758,7 +760,7 @@ func (s *Shell) syncMediaPlayState() {
 	visible := !s.rx.suspended && s.backgroundVisible()
 	if p := s.Player; p != nil {
 		play := visible && s.Model.AnimateBackground()
-		if play && !p.Playing() {
+		if play && !p.Playing() && (s.rx.sig == nil || s.rx.sig.videoReplayCancel == nil) {
 			p.Play()
 		} else if !play && p.Playing() {
 			p.Pause()
