@@ -35,12 +35,19 @@ type BackgroundSource interface {
 }
 
 type backgroundResult struct {
-	source BackgroundSource
 	assets BackgroundAssets
 	tone   style.Color
 	err    error
 	final  bool
 }
+
+type videoLoad uint8
+
+const (
+	noVideo videoLoad = iota
+	refreshVideo
+	cachedVideo
+)
 
 // stagedBackgroundSource is an optional optimization implemented by the
 // production background backend so the small poster preview paints immediately
@@ -60,7 +67,8 @@ func (s *Shell) resetBackgroundLoad() {
 		s.backgroundCancel()
 	}
 	s.backgroundCancel = nil
-	s.deferredVideo = nil
+	s.deferredVideo = noVideo
+	s.activeBackground = nil
 	s.backgroundOut = nil
 }
 
@@ -68,10 +76,11 @@ func (s *Shell) wantsBackgroundVideo() bool {
 	return !s.rx.suspended && s.backgroundVisible() && s.Model.Motion && s.motion()
 }
 
-func (s *Shell) startBackgroundLoad(source BackgroundSource, video bool) {
+func (s *Shell) startBackgroundLoad(source BackgroundSource, mode videoLoad) {
 	s.resetBackgroundLoad()
-	if !video {
-		s.deferredVideo = source
+	s.activeBackground = source
+	if mode == noVideo {
+		s.deferredVideo = refreshVideo
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
 	s.backgroundCancel = cancel
@@ -81,21 +90,31 @@ func (s *Shell) startBackgroundLoad(source BackgroundSource, video bool) {
 	go func() {
 		// 最多发送缓存海报、缓存视频和一次刷新。旧请求使用独立通道，切换后不会覆盖新结果。
 		send := func(assets BackgroundAssets, err error, final bool) {
-			if !video {
+			if mode == noVideo {
 				assets.Video = nil
 			}
 			if ctx.Err() != nil {
 				return
 			}
-			out <- backgroundResult{source: source, assets: assets, tone: artworkAccent(assets.Poster), err: err, final: final}
+			out <- backgroundResult{assets: assets, tone: artworkAccent(assets.Poster), err: err, final: final}
 			wake()
+		}
+		// 恢复时只重读本地视频，沿用已有海报和取色，不重复请求清单。
+		if mode == cachedVideo {
+			if staged, ok := source.(stagedBackgroundSource); ok {
+				send(BackgroundAssets{Video: staged.CachedVideo()}, nil, true)
+			} else {
+				cached, err := source.Cached()
+				send(BackgroundAssets{Video: cached.Video}, err, true)
+			}
+			return
 		}
 		if staged, ok := source.(stagedBackgroundSource); ok {
 			poster, err := staged.CachedPoster()
 			if poster != nil || err != nil {
 				send(BackgroundAssets{Poster: poster}, err, false)
 			}
-			if video && ctx.Err() == nil {
+			if mode == refreshVideo && ctx.Err() == nil {
 				if data := staged.CachedVideo(); len(data) > 0 {
 					send(BackgroundAssets{Video: data}, nil, false)
 				}
@@ -109,7 +128,7 @@ func (s *Shell) startBackgroundLoad(source BackgroundSource, video bool) {
 		}
 		var update BackgroundRefresh
 		var err error
-		if refresh, ok := source.(posterRefreshSource); ok && !video {
+		if refresh, ok := source.(posterRefreshSource); ok && mode == noVideo {
 			update, err = refresh.RefreshPoster(ctx)
 		} else {
 			update, err = source.Refresh(ctx)
@@ -129,14 +148,12 @@ func (s *Shell) syncBackground() {
 		return
 	}
 	if s.BackgroundSource != nil {
-		s.startBackgroundLoad(s.BackgroundSource, s.wantsBackgroundVideo())
-		s.BackgroundSource = nil
-	} else if s.deferredVideo != nil && s.wantsBackgroundVideo() {
-		// 首次切换立即读缓存，无需等待之前的海报联网请求完成。
-		s.startBackgroundLoad(s.deferredVideo, true)
-		if s.Model.Media == state.MediaUnavailable {
-			s.Dispatch(state.Event{Kind: state.MediaRetry})
+		mode := noVideo
+		if s.wantsBackgroundVideo() {
+			mode = refreshVideo
 		}
+		s.startBackgroundLoad(s.BackgroundSource, mode)
+		s.BackgroundSource = nil
 	}
 	for {
 		select {
@@ -162,24 +179,56 @@ func (s *Shell) syncBackground() {
 			if len(result.assets.Video) > 0 {
 				if !s.wantsBackgroundVideo() {
 					// 请求期间若切回电台或隐藏，只保留来源，后续按需重读已验证缓存。
-					s.deferredVideo = result.source
+					s.deferredVideo = cachedVideo
 					continue
 				}
-				s.deferredVideo = nil
+				s.deferredVideo = noVideo
 				s.openBackgroundVideo(result.assets.Video)
 				s.markDirty(dirtyStage)
 			}
 		default:
+			s.resumeBackgroundVideo()
 			return
 		}
 	}
 }
 
-// applyCustomStaticBackgroundWithTone switches the live launcher backdrop to a
-// validated gallery photo and updates the derived accent color on the UI thread.
-func (s *Shell) applyCustomStaticBackgroundWithTone(img image.Image, tone style.Color) {
-	if img == nil {
+func (s *Shell) resumeBackgroundVideo() {
+	if s.deferredVideo == noVideo || !s.wantsBackgroundVideo() {
 		return
+	}
+	// 首次切换可打断海报刷新。已有视频刷新仍在写缓存时，等它送回最终结果。
+	if s.deferredVideo == cachedVideo && s.backgroundOut != nil {
+		return
+	}
+	if s.Player == nil {
+		s.Dispatch(state.Event{Kind: state.MediaRetry})
+	}
+	if s.localVideoPath != "" {
+		s.deferredVideo = noVideo
+		if err := s.OpenLocalBackground(s.localVideoPath); err != nil {
+			log.Printf("background unavailable: %v", err)
+		}
+		s.markDirty(dirtyStage)
+		return
+	}
+	s.startBackgroundLoad(s.activeBackground, s.deferredVideo)
+}
+
+// OpenLocalBackground 打开命令行指定的本地视频，休眠后可按原路径重新打开。
+func (s *Shell) OpenLocalBackground(path string) error {
+	player, err := video.Open(path)
+	if err != nil {
+		return err
+	}
+	s.localVideoPath = path
+	s.Player = player.SetLoop(true).SetMuted(true)
+	return nil
+}
+
+func (s *Shell) closeBackgroundPlayers() {
+	if sig := s.rx.sig; sig != nil {
+		cancelTimer(&sig.videoReleaseCancel)
 	}
 	if s.Player != nil {
 		s.Player.Close()
@@ -189,6 +238,15 @@ func (s *Shell) applyCustomStaticBackgroundWithTone(img image.Image, tone style.
 		s.nextPlayer.Close()
 		s.nextPlayer = nil
 	}
+}
+
+// 将相册照片设为静态背景，清除待恢复的视频来源。
+func (s *Shell) applyCustomStaticBackgroundWithTone(img image.Image, tone style.Color) {
+	if img == nil {
+		return
+	}
+	s.closeBackgroundPlayers()
+	s.localVideoPath = ""
 	s.resetBackgroundLoad()
 	s.BackgroundSource = nil
 	s.Poster = ui.NewBitmap(img)

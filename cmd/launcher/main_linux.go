@@ -965,9 +965,7 @@ func main() {
 	}
 	if *background != "" {
 		if info, statErr := os.Stat(*background); statErr == nil && !info.IsDir() {
-			if player, openErr := video.Open(*background); openErr == nil {
-				mainShell.Player = player.SetLoop(true).SetMuted(true)
-			} else {
+			if openErr := mainShell.OpenLocalBackground(*background); openErr != nil {
 				log.Printf("background unavailable: %v", openErr)
 			}
 		} else {

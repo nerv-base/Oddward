@@ -128,7 +128,7 @@ func (s *Shell) mediaControl() {
 	if !s.Model.AnimateBackground() {
 		status = Localize("播放动态背景 · 静音循环")
 	}
-	if s.Model.Media == state.MediaLoading && s.deferredVideo == nil {
+	if s.Model.Media == state.MediaLoading && s.deferredVideo == noVideo {
 		status = Localize("正在加载视频，暂显静态背景")
 	}
 	if s.Model.Media == state.MediaUnavailable {
@@ -148,6 +148,6 @@ func (s *Shell) mediaControl() {
 		attrs = append(attrs, tr)
 	}
 	b := ui.ButtonBase().Key("motion").Label(label).Tooltip(status).Style(attrs...).
-		Disabled(s.Model.Media == state.MediaUnavailable || s.Model.Media == state.MediaLoading && s.deferredVideo == nil || s.Model.ReducedMotion || s.Model.SystemReducedMotion)
+		Disabled(s.Model.Media == state.MediaUnavailable || s.Model.Media == state.MediaLoading && s.deferredVideo == noVideo || s.Model.ReducedMotion || s.Model.SystemReducedMotion)
 	b.Children(func() { glyph(icon, 15) }).OnClick(func() { s.Dispatch(state.Event{Kind: state.ToggleMotion}) })
 }

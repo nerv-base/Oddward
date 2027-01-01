@@ -21,10 +21,24 @@ import (
 	"github.com/nerv-base/Oddward/internal/news"
 )
 
-// adoptTimeout bounds the whole adoption pass. Every importer is a one-shot read of
-// files this or an older build wrote, so a slow or hung disk must not delay the
-// window forever: whatever is not adopted now is retried on the next start.
+// 设置和后续各领域的导入都限制等待时间，启动失败时下次重试。
 const adoptTimeout = 2 * time.Minute
+
+// 网络传输和界面都会保留启动时的设置快照，必须先接纳旧版或回滚版本的写入。
+func loadStartupSettings(db *database.DB, settings *launchsettings.Store) (launchsettings.Settings, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), adoptTimeout)
+	defer cancel()
+	if _, err := db.RunImport(ctx, launchsettings.Domain, launchsettings.ImportVersion, settings.ImportLegacy); err != nil {
+		return launchsettings.Settings{}, err
+	}
+	// 导入失败必须让启动桩回滚。已入库的目录后来失效时，仍允许用户重新选择。
+	saved, err := settings.Load(ctx)
+	if err != nil {
+		log.Printf("settings unreadable, using defaults: %v", err)
+		return launchsettings.Settings{}, nil
+	}
+	return saved, nil
+}
 
 // adoptLegacyRecords makes the database the authority for records an older build
 // left in files. Each domain importer is idempotent and reconciles the mirror a
@@ -39,7 +53,6 @@ const adoptTimeout = 2 * time.Minute
 // startup stub then falls back to the build that owns those files.
 func adoptLegacyRecords(
 	db *database.DB,
-	settings *launchsettings.Store,
 	archives *system.WishArchives,
 	accountStore *accounts.Store,
 	records *checkin.Store,
@@ -63,10 +76,6 @@ func adoptLegacyRecords(
 		fatal bool
 		run   func() error
 	}{
-		{"launcher settings", true, func() error {
-			_, err := db.RunImport(ctx, launchsettings.Domain, launchsettings.ImportVersion, settings.ImportLegacy)
-			return err
-		}},
 		{"gacha archives", true, func() error { return archives.ImportLegacy(ctx) }},
 		{"account records", true, func() error { return accountStore.ImportLegacy(ctx) }},
 		{"check-in records", true, func() error { return records.ImportLegacy(ctx) }},

@@ -156,7 +156,9 @@ type Shell struct {
 	NewBackgroundSource   func() BackgroundSource
 	backgroundOut         chan backgroundResult
 	backgroundCancel      context.CancelFunc
-	deferredVideo         BackgroundSource
+	activeBackground      BackgroundSource
+	localVideoPath        string
+	deferredVideo         videoLoad
 	Slogan                *ui.Bitmap
 	Logo                  *ui.Bitmap
 	News                  *ui.Bitmap
@@ -533,14 +535,7 @@ func (s *Shell) Dispose() {
 	s.cancelManagedWork()
 	s.pending = nil
 	s.newsPending, s.detailPending, s.brandingPending = false, false, false
-	if s.Player != nil {
-		s.Player.Close()
-		s.Player = nil
-	}
-	if s.nextPlayer != nil {
-		s.nextPlayer.Close()
-		s.nextPlayer = nil
-	}
+	s.closeBackgroundPlayers()
 }
 
 // beginNews reads the official feed off the UI thread. The result is handed
@@ -883,7 +878,7 @@ func (s *Shell) tick(c *ui.Context) {
 	}
 	s.clockPaused = s.Model.DemoPaused
 	if !s.Model.MediaPreview {
-		if s.Player == nil && s.backgroundOut == nil && s.deferredVideo == nil && s.Model.Media == state.MediaLoading {
+		if s.Player == nil && s.backgroundOut == nil && s.deferredVideo == noVideo && s.Model.Media == state.MediaLoading {
 			s.Dispatch(state.Event{Kind: state.MediaFailed})
 		} else if s.Player != nil {
 			if s.Player.Err() != nil && s.Model.Media != state.MediaUnavailable {

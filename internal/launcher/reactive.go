@@ -106,6 +106,7 @@ type shellSignals struct {
 	demoLoop            *ui.FrameLoop
 	canvasLoop          *ui.FrameLoop
 	visibilityCancel    func()
+	videoReleaseCancel  func()
 	secondCancel        func()
 	mediaReadyCancel    func()
 	brandingRetryCancel func()
@@ -583,6 +584,7 @@ func (s *Shell) stopAllTimers() {
 		sig.canvasLoop.Stop()
 	}
 	cancelTimer(&sig.visibilityCancel)
+	cancelTimer(&sig.videoReleaseCancel)
 	cancelTimer(&sig.secondCancel)
 	cancelTimer(&sig.mediaReadyCancel)
 	cancelTimer(&sig.brandingRetryCancel)

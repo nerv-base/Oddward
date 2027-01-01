@@ -50,7 +50,10 @@ func (s *Shell) checkVisibility(c *ui.Context) {
 		}
 	}
 	s.rx.suspended = suspended
-	if !suspended {
+	if suspended {
+		s.scheduleVideoRelease(c)
+	} else {
+		cancelTimer(&sig.videoReleaseCancel)
 		mask := s.rx.pendingDirty
 		s.rx.pendingDirty = 0
 		s.markDirty(mask)
@@ -62,8 +65,28 @@ func (s *Shell) checkVisibility(c *ui.Context) {
 
 func (s *Shell) needsVisibilityCheck() bool {
 	video := s.backgroundVisible() && s.Model.Motion && s.motion() &&
-		(s.Player != nil || s.nextPlayer != nil || s.BackgroundSource != nil || s.deferredVideo != nil || s.backgroundOut != nil)
+		(s.Player != nil || s.nextPlayer != nil || s.BackgroundSource != nil || s.deferredVideo != noVideo || s.backgroundOut != nil)
 	gallery := s.gallery.viewer.videoPlayer
 	return video || s.canRotateBanners() || s.needsSecond() || gallery != nil && gallery.Playing() ||
 		s.pending != nil && !s.Model.DemoPaused || !s.transferHistory.expires.IsZero() || s.Model.Bar == state.MediaBarLeaving
+}
+
+// 短暂切窗只暂停。持续不可见时关闭原生解码器，保留海报和可重读的来源。
+func (s *Shell) scheduleVideoRelease(c *ui.Context) {
+	if s.Model.MediaPreview || s.Player == nil && s.nextPlayer == nil {
+		return
+	}
+	if s.activeBackground == nil && s.localVideoPath == "" {
+		return
+	}
+	sig := s.rx.sig
+	sig.videoReleaseCancel = c.After(10*time.Second, func() {
+		sig.videoReleaseCancel = nil
+		if !s.rx.suspended || s.ctx.Err() != nil || s.Model.MediaPreview {
+			return
+		}
+		s.closeBackgroundPlayers()
+		s.deferredVideo = cachedVideo
+		s.markDirty(dirtyStage)
+	})
 }

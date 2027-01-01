@@ -3,14 +3,104 @@
 package launcher
 
 import (
+	"context"
 	"image"
 	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/nerv-base/Oddward/internal/launcher/state"
 )
+
+type resumableArtwork struct {
+	stagedArtworkProbe
+	refreshes atomic.Int32
+}
+
+func (p *resumableArtwork) Refresh(context.Context) (BackgroundRefresh, error) {
+	p.refreshes.Add(1)
+	return BackgroundRefresh{}, nil
+}
+
+func TestHiddenBackgroundReleasesAndReloadsCache(t *testing.T) {
+	s := visibleVideoBoard(t)
+	s.Model.Download.GameRunning = false
+	s.Model.Station.HideNews = true
+	source := &resumableArtwork{}
+	s.BackgroundSource = source
+	covered := false
+	s.WindowOccluded = func() bool { return covered }
+	tt := ui.NewTester(s.View, 1024, 631)
+	waitFor(t, tt, "缓存海报", func() bool { return s.Poster != nil && s.backgroundOut == nil })
+	poster, player := s.Poster, s.Player
+	tt.SetWindowHidden(true)
+	tt.Advance(3 * time.Second)
+	tt.SetWindowHidden(false)
+	tt.Advance(time.Minute)
+	if s.Player != player || !player.Playing() || source.reads.Load() != 1 {
+		t.Fatal("短暂隐藏不应重建播放器")
+	}
+	covered = true
+	tt.Advance(time.Second)
+	next, err := ui.NewVideoPlayer(&posterProbeDecoder{frame: image.NewRGBA(image.Rect(0, 0, 16, 9))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.nextPlayer = next
+	tt.Advance(time.Minute)
+	if s.Player != nil || s.nextPlayer != nil || !player.Ended() || !next.Ended() || s.Poster != poster || source.reads.Load() != 1 {
+		t.Fatal("持续遮挡应关闭正在播放和预载的播放器并保留海报")
+	}
+	covered = false
+	tt.Advance(time.Second)
+	waitFor(t, tt, "重新读取本地视频", func() bool { return source.reads.Load() == 2 && s.backgroundOut == nil })
+	tt.Advance(time.Minute)
+	if source.refreshes.Load() != 1 || source.reads.Load() != 2 || s.Poster != poster || s.Model.Media != state.MediaUnavailable {
+		t.Fatal("缓存丢失后应回退海报，恢复时不应联网或反复重试")
+	}
+}
+
+func TestHiddenBackgroundReleaseLifetime(t *testing.T) {
+	for _, action := range []string{"切换照片", "销毁", "减少动态效果", "媒体预览"} {
+		t.Run(action, func(t *testing.T) {
+			s := visibleVideoBoard(t)
+			source := &resumableArtwork{}
+			s.BackgroundSource = source
+			tt := ui.NewTester(s.View, 1024, 631)
+			waitFor(t, tt, "海报", func() bool { return s.Poster != nil && s.backgroundOut == nil })
+			if action == "媒体预览" {
+				s.Model.MediaPreview = true
+			}
+			player := s.Player
+			tt.SetWindowHidden(true)
+			switch action {
+			case "切换照片":
+				s.applyCustomStaticBackgroundWithTone(image.NewRGBA(image.Rect(0, 0, 3, 2)), s.Accent)
+			case "销毁":
+				s.Dispose()
+			case "减少动态效果":
+				tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+			}
+			if action != "减少动态效果" && s.rx.sig.videoReleaseCancel != nil {
+				t.Error("不应保留旧视频的延迟释放任务")
+			}
+			tt.Advance(11 * time.Second)
+			tt.SetWindowHidden(false)
+			tt.Frame()
+			if action == "媒体预览" {
+				if s.Player != player {
+					t.Fatal("媒体预览影响了真实播放器")
+				}
+				return
+			}
+			if s.Player != nil || s.backgroundOut != nil || source.reads.Load() != 1 {
+				t.Fatal("恢复后意外重新加载了旧视频")
+			}
+		})
+	}
+}
 
 func visibleVideoBoard(t *testing.T) *Shell {
 	t.Helper()

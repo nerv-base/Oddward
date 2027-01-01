@@ -120,10 +120,9 @@ func main() {
 		log.Fatal(err)
 	}
 	_, priorSettingsErr := os.Stat(settingsPath)
-	saved, err := store.Load(context.Background())
+	saved, err := loadStartupSettings(db, store)
 	if err != nil {
-		log.Printf("settings unreadable, using defaults: %v", err)
-		saved = launchsettings.Settings{}
+		log.Fatalf("launcher settings unavailable: %v", err)
 	}
 	// One transport carries every request, so the proxy and mirror chosen in
 	// the network panel apply to updates and announcements alike.
@@ -171,7 +170,7 @@ func main() {
 	feed := news.NewClient()
 	feed.HTTP.Transport = network
 	announcements := system.NewLauncherNews(db, feed, filepath.Join(dataRoot, "cache", "news"))
-	if err := adoptLegacyRecords(db, store, wishArchives, accountStore, checkInRecords, downloads, announcements, brandingStore); err != nil {
+	if err := adoptLegacyRecords(db, wishArchives, accountStore, checkInRecords, downloads, announcements, brandingStore); err != nil {
 		// User data the previous build wrote could not be adopted. Writing now would
 		// overwrite it, so the launcher exits without touching the files: the stub
 		// falls back to the build that owns them.
@@ -440,9 +439,7 @@ func main() {
 		}
 		if *background != "" {
 			if info, err := os.Stat(*background); err == nil && !info.IsDir() {
-				if p, err := video.Open(*background); err == nil {
-					s.Player = p.SetLoop(true).SetMuted(true)
-				} else {
+				if err := s.OpenLocalBackground(*background); err != nil {
 					log.Printf("background unavailable: %v", err)
 				}
 			} else {
