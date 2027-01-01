@@ -6,6 +6,9 @@
 
 **《异环》国服官方渠道的免费开源第三方启动器**
 
+[![Listed in Awesome NTE](https://raw.githubusercontent.com/zzstar101/awesome-nte/main/assets/badge-listed.svg)](https://github.com/zzstar101/awesome-nte)
+[![Listed on Awesome MyGo](https://awesomemygo.dev/badge.svg)](https://awesomemygo.dev/apps/oddward)
+
 [官网下载](https://oddward.org/) · [GitHub 发行版](https://github.com/nerv-base/Oddward/releases/latest) · [使用文档](https://docs.oddward.org/) · [开发指南](https://docs.oddward.org/#docs/build) · [问题反馈](https://github.com/nerv-base/Oddward/issues)
 
 </div>
@@ -112,6 +115,3 @@ Oddward 原创代码采用 [GPL-3.0-or-later](LICENSE)。分发构建产物时�
 Oddward 独立于《异环》的开发、发行和运营方。游戏文件和官方登录 SDK 由官方渠道提供。游戏名称、商标及素材归各自权利人所有。
 
 感谢 [Starward](https://github.com/Scighost/Starward) 提供项目灵感，Oddity 和 [Hi3Helper.Plugin.NTE](https://github.com/maxinglo/Hi3Helper.Plugin.NTE) 提供实现参考，以及 [MyGo](https://github.com/egoist/mygo) 提供原生 UI 框架。
-
-[![Listed in Awesome NTE](https://raw.githubusercontent.com/zzstar101/awesome-nte/main/assets/badge-listed.svg)](https://github.com/zzstar101/awesome-nte)
-[![Listed on Awesome MyGo](https://awesomemygo.dev/badge.svg)](https://awesomemygo.dev/apps/oddward)
