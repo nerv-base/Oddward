@@ -152,6 +152,8 @@ for (const width of [390, 1280]) {
       if (width < 760) await page.click('#open-guide-menu');
       await page.locator('#guide-menu a[href="#docs/start"]').click();
       await page.waitForURL('**/#docs/start');
+      // hash 先于 React 提交变化，等当前文章的首节挂载后再读取标题。
+      await page.locator('[id="docs/start/download"]').waitFor();
       expect(await page.locator('#guide h1:visible').innerText()).toBe('快速开始');
       await page.click('#guide-search');
       await search.fill('不存在的内容');
