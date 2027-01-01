@@ -96,6 +96,20 @@ func TestCheckInSourceLineClearsContentCard(t *testing.T) {
 	}
 }
 
+func TestCheckInNoticeFitsCompactWindow(t *testing.T) {
+	for _, follow := range []bool{false, true} {
+		m := normalFixture(state.ManagedReady)
+		m.Page, m.AccentFollow, m.CheckIn = state.CheckIn, follow, previewCheckIn()
+		s := NewShell(m)
+		defer s.Dispose()
+		tt := ui.NewTester(s.View, 1024, 631)
+		notice, ok := tt.Find("自动签到仅在主页点击「启动游戏」时触发，每项每日至多一次，不注册后台计划任务。")
+		if !ok || notice.Y+notice.H > 631-checkinBottomInset {
+			t.Errorf("主视觉取色=%t，小窗口首屏应完整显示自动签到说明，实际 %v", follow, notice)
+		}
+	}
+}
+
 func TestCheckInPageShowsOnlyServerNumbers(t *testing.T) {
 	s := NewShell(settled(state.Ready))
 	defer s.Dispose()

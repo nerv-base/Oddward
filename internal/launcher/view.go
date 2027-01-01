@@ -87,6 +87,9 @@ const (
 	stationLeft            float32 = railWidth + stationInset
 	stationTitleSize       float32 = 31
 	stationHeaderRule      float32 = 104
+	featureHeaderTop               = skyBarTop + captionPillHeight + 6
+	featureHeaderHeight    float32 = 42
+	featureHeaderRule              = featureHeaderTop + featureHeaderHeight + 8
 	stationDialSize        float32 = 54
 	stationHeroHeight      float32 = 252
 	stationThumbHeight     float32 = 218
@@ -291,7 +294,6 @@ const (
 	wishSpaceXXL               float32 = 16
 	wishSpaceHero              float32 = 18
 	wishHairlineWidth          float32 = 1
-	wishHeaderHeight           float32 = 42
 	wishActionsHeight          float32 = 38
 	wishNarrowHeaderExtra      float32 = 46
 	wishSourceDotSize          float32 = 6

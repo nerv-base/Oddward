@@ -98,27 +98,17 @@ func TestGameDataCharacterAvatarsLoadAndFallback(t *testing.T) {
 	}
 	s.Dispose()
 
-	// With WishImages wired, the character portrait loads off-thread and replaces the placeholder.
+	// 封面立绘与头像可能并发加载。只提供头像，确认立绘缺失时也能替换占位图。
 	s = NewShell(gameDataFixtureModel())
 	defer s.Dispose()
-	calls := make(chan string, 4)
-	s.WishImages = wishImageFixture{
-		data:  bannerTestImage(t, 48, 48, false, color.RGBA{220, 140, 70, 255}),
-		calls: calls,
-	}
+	s.WishImages = gameDataMapImageSource{images: map[string][]byte{
+		"1019": bannerTestImage(t, 48, 48, false, color.RGBA{220, 140, 70, 255}),
+	}}
 	tt = ui.NewTester(s.View, 1280, 720)
 	if err := tt.Click("游戏数据"); err != nil || s.Model.Page != state.GameData {
 		t.Fatalf("game data page unreachable: %v page=%v", err, s.Model.Page)
 	}
 	tt.Frame()
-	select {
-	case id := <-calls:
-		if id != "1019" {
-			t.Fatalf("requested character avatar id = %q, want 1019", id)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("game data page did not request character avatar from WishImages")
-	}
 	waitCheckIn(t, tt, func() bool {
 		return s.wishIcons.cache[portraitKeyPrefix+"1019"] != nil
 	})
@@ -126,7 +116,7 @@ func TestGameDataCharacterAvatarsLoadAndFallback(t *testing.T) {
 	if _, ok := tt.AccessByRole(ui.RoleImage, "合成角色，头像不可用"); ok {
 		t.Fatal("fallback placeholder remained visible after character avatar loaded")
 	}
-	if _, ok := tt.Find("合成角色"); !ok {
+	if _, ok := tt.AccessByRole(ui.RoleImage, "合成角色"); !ok {
 		t.Fatal("loaded character avatar label missing")
 	}
 	if err := tt.Click("主页"); err != nil {

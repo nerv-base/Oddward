@@ -7,6 +7,35 @@ import (
 	"testing"
 )
 
+func TestHomeTransferPeekRequiresTaskDetails(t *testing.T) {
+	for _, tc := range []struct {
+		phase   DownloadPhase
+		stage   DownloadStage
+		preload PreloadState
+		want    bool
+	}{
+		{DownloadIdle, StageIdle, PreloadStateUnavailable, false},
+		{DownloadIdle, StageIdle, PreloadStateAvailable, false},
+		{DownloadIdle, StageIdle, PreloadStateStale, false},
+		{DownloadIdle, StageIdle, PreloadStateCompleted, false},
+		{DownloadDone, StageIdle, PreloadStateCompleted, false},
+		{DownloadIdle, StageIdle, PreloadStatePaused, true},
+		{DownloadDone, StageIdle, PreloadStateWaitingRelease, true},
+		{DownloadIdle, StageIdle, PreloadStateReconcile, true},
+		{DownloadPreparing, StagePlanning, PreloadStateUnavailable, true},
+		{DownloadError, StageIdle, PreloadStateFailed, true},
+		{DownloadRecoveryRequired, StageIdle, PreloadStateRecoveryRequired, true},
+		{DownloadRunning, StageNetwork, PreloadStateDownloading, false},
+		{DownloadSuspended, StageNetwork, PreloadStatePaused, false},
+	} {
+		m := normalFixture(ManagedReady)
+		m.Download = DownloadState{Kind: DownloadPreload, Phase: tc.phase, Stage: tc.stage, Preload: tc.preload}
+		if got := CanPeekTransfer(m); got != tc.want {
+			t.Errorf("下载阶段 %d，预下载状态 %d，悬停详情可见性为 %t", tc.phase, tc.preload, got)
+		}
+	}
+}
+
 func TestActivePreloadProjectionExplainsGameRunningRateCap(t *testing.T) {
 	for _, tt := range []struct{ user, game, want int }{{0, 0, 0}, {2048, 0, 2048}, {0, 512, 512}, {128, 512, 128}, {2048, 512, 512}} {
 		m := downloadModel()

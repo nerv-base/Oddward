@@ -12,19 +12,12 @@ import (
 	"github.com/nerv-base/Oddward/internal/launcher/state"
 )
 
-func (s *Shell) canPeekTransfer(primary state.Presentation) bool {
-	m := s.Model
-	return m.Overlay == state.NoOverlay && !primary.LocateExisting && !state.PresentDownload(m).ShowTransfer &&
-		(primary.Task || m.Download.Phase != state.DownloadIdle && m.Download.Phase != state.DownloadDone || m.Download.Preload != state.PreloadStateUnavailable)
-}
-
 func (s *Shell) updateTransferPeek() {
 	sig := s.ensureSignals()
-	primary := state.Present(s.Model)
-	canPeek := s.canPeekTransfer(primary)
+	canPeek := state.CanPeekTransfer(s.Model)
 	bounds := sig.dockEl.Bounds()
 	onActions := sig.dockPtrInside && bounds.H > 0 && sig.dockPtrY >= bounds.H-s.dockHeight()
-	if !canPeek || s.Model.HomeAccounts.Open || !sig.dockPtrInside {
+	if !canPeek || !sig.dockPtrInside {
 		s.transferPeek = false
 	} else if onActions {
 		s.transferPeek = true
@@ -118,9 +111,7 @@ func (s *Shell) homeNormalDockMount() {
 		ui.DynamicOn(func() uint8 {
 			_ = sig.homeDock.Get()
 			peeking := sig.transferPeek.Get()
-			primary := state.Present(s.Model)
-			canPeek := s.canPeekTransfer(primary)
-			if canPeek && peeking && !s.Model.HomeAccounts.Open {
+			if peeking && state.CanPeekTransfer(s.Model) {
 				return 1
 			}
 			_, hasStamina := s.homeStaminaAvailable()

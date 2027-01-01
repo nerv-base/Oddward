@@ -15,6 +15,38 @@ import (
 	"github.com/nerv-base/Oddward/internal/launcher/state"
 )
 
+func TestHomeLaunchHoverAfterStalePreloadRestore(t *testing.T) {
+	m := normalFixture(state.ManagedReady)
+	m = send(m, state.DownloadRecoveryScanRequest)
+	m, _ = state.Reduce(m, state.Event{
+		Kind: state.DownloadRestored, Token: m.Download.Request, Path: m.Managed.Root,
+		Index: uint8(state.DownloadPreload), Stage: state.StageIdle, Body: "stale", Message: "1.5.0",
+	})
+	if m.Download.Preload != state.PreloadStateStale {
+		t.Fatal("未恢复已过期的预下载记录")
+	}
+	for _, follow := range []bool{true, false} {
+		m.AccentFollow = follow
+		s := NewShell(m)
+		defer s.Dispose()
+		s.Dispatch(state.Event{Kind: state.HomeAccountsLoaded, Path: "a", Accounts: []state.SavedAccount{{ID: "a", Label: "夜航星"}}})
+		tt := ui.NewTester(s.View, 1280, 720)
+		account, ok := tt.Find("当前账号 夜航星")
+		launch, found := tt.AccessByRole(ui.RoleButton, "启动游戏")
+		if !ok || !found {
+			t.Fatal("缺少账号或启动按钮")
+		}
+		tt.MoveTo(ui.Point{X: launch.Bounds.X + launch.Bounds.W/2, Y: launch.Bounds.Y + launch.Bounds.H/2})
+		tt.Advance(time.Second)
+		if _, visible := tt.AccessByRole(ui.RoleGroup, "下载详情"); visible || tt.HasText("尚未开始") {
+			t.Errorf("主视觉取色=%t，空闲时悬停启动按钮弹出了下载详情", follow)
+		}
+		if after, visible := tt.Find("当前账号 夜航星"); !visible || after != account {
+			t.Errorf("主视觉取色=%t，悬停后账号行被替换或移动", follow)
+		}
+	}
+}
+
 func TestHomeTransferKeepsCompactActionsAndVisibleDetails(t *testing.T) {
 	for _, size := range [][2]int{{1024, 631}, {1280, 720}, {1600, 900}} {
 		m := downloadFixture(state.DownloadRunning, state.StageNetwork)

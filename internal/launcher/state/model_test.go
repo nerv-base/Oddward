@@ -7,6 +7,27 @@ import (
 	"testing"
 )
 
+func TestStationLayoutFollowsPageAndAppearance(t *testing.T) {
+	for _, page := range []Page{Home, WishAnalysis, CheckIn, GameData, Gallery, LauncherSettings} {
+		m := Initial()
+		m.Page = page
+		m.AccentFollow = false
+		if !m.StationLayout() {
+			t.Errorf("页面 %d 未使用电台布局", page)
+		}
+		m.Station.Classic = true
+		if m.StationLayout() {
+			t.Errorf("页面 %d 未使用经典黄色布局", page)
+		}
+		// 主视觉取色开启时，之前保存的经典黄色选项应当失效。
+		m.AccentFollow = true
+		want := page == WishAnalysis || page == CheckIn || page == GameData
+		if m.StationLayout() != want {
+			t.Errorf("主视觉取色下页面 %d 布局错误", page)
+		}
+	}
+}
+
 func TestPrimaryTransitions(t *testing.T) {
 	for _, tc := range []struct {
 		from, to Flow

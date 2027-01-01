@@ -81,6 +81,14 @@ type Record struct {
 	Element, ID, RoleID string
 }
 
+// StationLayout 决定页面内容和控件布局。主视觉与电台共用三个角色相关页面，背景和取色仍由外观决定。
+func (m *Model) StationLayout() bool {
+	if m.AccentFollow {
+		return m.Page == GameData || m.Page == WishAnalysis || m.Page == CheckIn
+	}
+	return !m.Station.Classic
+}
+
 func ReportCode(i int) string {
 	codes := [...]string{"DOWNLOAD_INTERRUPTED", "SERVICE_MAINTENANCE", "RESOURCE_INVALID", "UI_ERROR", "LAUNCH_FAILED"}
 	if i < 0 || i >= len(codes) {

@@ -53,7 +53,7 @@ func (s *Shell) gameDataPageMount() {
 			key = "profile"
 		}
 		content := canvas(key)
-		if !first && s.stationTheme() {
+		if !first && s.Model.StationLayout() {
 			s.subpageArrival(content, open)
 		}
 		first = false
@@ -83,9 +83,9 @@ func (s *Shell) gameDataPage(data gameDataPageData) {
 	surface := canvas("gamedata-surface")
 	left, right, bodyTop := contentLeft, checkinInset, checkinBodyTop
 	d := data.Role.Details
-	album := s.stationTheme() && c.Size().Get().Width >= 960 && d != nil && len(d.Characters) > 0 && data.Loaded && data.Linked && !data.NeedsRelink
-	if s.stationTheme() {
-		left, right, bodyTop = stationLeft, stationInset, stationHeaderRule+24
+	album := s.Model.StationLayout() && c.Size().Get().Width >= 960 && d != nil && len(d.Characters) > 0 && data.Loaded && data.Linked && !data.NeedsRelink
+	if s.Model.StationLayout() {
+		left, right, bodyTop = stationLeft, stationInset, featureHeaderRule+24
 	}
 	surface.Children(func() {
 		refresh := func() {
@@ -93,7 +93,7 @@ func (s *Shell) gameDataPage(data gameDataPageData) {
 				s.checkInQuietButton("gamedata-refresh", Localize("刷新"), data.StatusPhase == state.CheckStatusLoading).OnClick(func() { gameDataInvoke(data.OnStatus) })
 			}
 		}
-		if s.stationTheme() {
+		if s.Model.StationLayout() {
 			s.stationHeader("gamedata-header", Localize("游戏数据"), func() { s.gameDataSourceLine(data) }, func() {
 				if album {
 					s.rosterActions(d.Characters)
@@ -246,7 +246,7 @@ func (s *Shell) gameDataAccountCard(data gameDataPageData) {
 
 func (s *Shell) gameDataRoleCard(data gameDataPageData, toneText style.Color) {
 	var card ui.Element
-	if s.stationTheme() {
+	if s.Model.StationLayout() {
 		card = ui.Column().Key("gamedata-role").Style(style.Width(style.Fill), style.Gap(18))
 	} else {
 		card = checkInCard("gamedata-role").Style(style.Padding(16, 22), style.Gap(12))
@@ -274,7 +274,7 @@ func (s *Shell) gameDataRoleCard(data gameDataPageData, toneText style.Color) {
 			}
 		}
 		meta := strings.Join(metaParts, " · ")
-		if s.stationTheme() {
+		if s.Model.StationLayout() {
 			ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Center)).Children(func() {
 				stationSection(Localize("游戏信息"), "\uE8A5", toneText)
 				ui.Text(metaParts[0]).Style(style.Grow(1), style.MinWidth(0), style.FontSize(12), style.TextAlign(style.End), style.SingleLine(true), style.TextColor(muted)).Tooltip(meta)
@@ -329,7 +329,7 @@ func (s *Shell) gameDataRoleCard(data gameDataPageData, toneText style.Color) {
 			}
 		}
 
-		if s.stationTheme() {
+		if s.Model.StationLayout() {
 			s.roleResourceGrid2x2(role, toneText)
 			if len(metaParts) > 1 {
 				ui.Text(strings.Join(metaParts[1:], " · ")).Style(style.Width(style.Fill), style.FontSize(12), style.LineHeight(1.45), style.TextColor(muted))
@@ -510,18 +510,18 @@ func (s *Shell) gameDataExplorationAndAssetsSheet(areas []state.CheckInArea, rea
 		return
 	}
 	var sheet ui.Element
-	if s.stationTheme() {
+	if s.Model.StationLayout() {
 		sheet = ui.Column().Key("gamedata-dossier-right").Style(style.Width(style.Fill), style.Gap(18))
 	} else {
 		sheet = checkInCard("gamedata-dossier-right").Style(style.Padding(16, 22), style.Gap(12))
 	}
 	sheet.Children(func() {
-		if s.stationTheme() {
+		if s.Model.StationLayout() {
 			hairlineRule()
 		}
 		if hasAreas {
 			ui.Column().Key("gamedata-areas").Label(Localize("区域探索")).Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
-				if s.stationTheme() {
+				if s.Model.StationLayout() {
 					stationSection(Localize("区域探索"), "\uE9D7", toneText)
 				} else {
 					ui.Text(Localize("区域探索")).Style(style.FontSize(14.5), style.FontWeight(700))
@@ -646,53 +646,44 @@ func (s *Shell) albumCharacter(ch state.CheckInCharacter, idx int, lookup func(s
 			art = lookup(ch.ID)
 		}
 	}
-	score := ch.CurtainScoreText(Localize)
-	if score == "" {
-		score = Localize("未装备空幕")
+	scoreLabel := ch.CurtainScoreText(Localize)
+	if scoreLabel == "" {
+		scoreLabel = Localize("未装备空幕")
 	}
+	score := scoreLabel
 	if ch.CurtainScored {
 		score = fmt.Sprintf("%.1f  %s", ch.CurtainScore, ch.CurtainGrade)
 	}
 	showArt := func() {
-		artwork := ui.Image(art).Fit(ui.Contain).Style(style.Width(style.Fill), style.Height(style.Fill))
+		if art == nil {
+			ui.Box().Role(ui.RoleImage).Label(ch.Name+Localize("，头像不可用")).Style(
+				style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.TextColor(muted),
+			).Children(func() { glyph("\uE77B", gameDataAvatarSize) })
+			return
+		}
+		artwork := ui.Image(art).Fit(ui.Contain).Label(ch.Name).Style(style.Width(style.Fill), style.Height(style.Fill))
 		if s.motion() {
 			artwork.Style(style.GroupHover(style.Scale(cardHoverScale)), style.GroupPressed(style.Scale(actionPressScale)),
 				ui.Animate(characterSelectorTransition))
 		}
 	}
-	b := ui.ButtonBase().Group().Style(s.colorTransition()).Label(Localize("角色 ")+ch.Name).Tooltip(ch.Name+"  "+score).Style(style.Height(height), style.MinWidth(0), style.Radius(14), style.Overflow(style.Clip), style.Background(albumBase), style.Hover(style.BorderWidth(1), style.BorderColor(tone)), style.FocusVisible(style.BorderWidth(2), style.BorderColor(tone)))
-	if hero {
-		b.Style(style.Width(style.Fill))
-	} else {
-		b.Style(style.Grow(1), style.Basis(0))
-	}
-	b.OnClick(func() { s.Dispatch(state.Event{Kind: state.StationOpen, StationIndex: idx}) }).Children(func() {
+	content := func() {
 		if hero {
 			stationSleeve(tone, albumBlue, tone.Mix(albumBase, .87))
 
-			ui.Box().Style(style.Position(style.Absolute), style.Right(0), style.Top(0), style.Bottom(0), style.Width(style.Percent(64))).PassThrough(true).Children(func() {
-				if art != nil {
-					showArt()
-				}
-			})
+			ui.Box().Style(style.Position(style.Absolute), style.Right(0), style.Top(0), style.Bottom(0), style.Width(style.Percent(64))).PassThrough(true).Children(showArt)
 			ui.Box().Style(style.Position(style.Absolute), style.Right(18), style.Bottom(16), style.Width(40), style.Height(40), style.Radius(20), style.Background(bezel.Alpha(.8)), style.Align(style.Center), style.Justify(style.Center)).PassThrough(true).Children(func() { glyph("", 20) })
 			ui.Column().Style(style.Position(style.Absolute), style.Left(24), style.Top(20), style.Bottom(22), style.Width(style.Percent(45)), style.Gap(8)).PassThrough(true).Children(func() {
 				mono(fmt.Sprintf("%s   /   %s   Lv.%d", gameDataQualityLabel(ch.Quality), gameDataElementLabel(ch.ElementType), ch.Level), 14)
 				ui.Text(ch.Name).Style(style.FontSize(40), style.FontWeight(800), style.Skew(-10, 0), style.SingleLine(true)).Tooltip(ch.Name)
 				ui.Box().Style(style.Grow(1))
 				ui.Text(Localize("空幕评分")).Style(style.FontSize(13), style.TextColor(paper.Alpha(.8)))
-				mono(score, 28).Style(style.LetterSpacing(-.5), style.FontWeight(800), style.TextColor(tone))
+				mono(score, 28).Label(scoreLabel).Style(style.LetterSpacing(-.5), style.FontWeight(800), style.TextColor(tone))
 			})
 			return
 		}
 		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Gap(7)).PassThrough(true).Children(func() {
-			ui.Box().Style(style.Height(138), style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), ui.GradientFill(ui.LinearGradient{From: tone.Mix(albumBase, .84), To: albumBase, Angle: 150})).Children(func() {
-				if art != nil {
-					showArt()
-				} else {
-					ui.Text(ch.Name).Style(style.FontSize(20))
-				}
-			})
+			ui.Box().Style(style.Height(138), style.Width(style.Fill), ui.GradientFill(ui.LinearGradient{From: tone.Mix(albumBase, .84), To: albumBase, Angle: 150})).Children(showArt)
 			ui.Row().Style(style.Width(style.Fill), style.Padding(0, 12), style.Align(style.Center)).Children(func() {
 				ui.Text(ch.Name).Style(style.FontWeight(700), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
 				mono(fmt.Sprintf("Lv.%d", ch.Level), 12)
@@ -701,10 +692,26 @@ func (s *Shell) albumCharacter(ch state.CheckInCharacter, idx int, lookup func(s
 				score = Localize("空幕  ") + score
 			}
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Padding(0, 14)).Children(func() {
-				ui.Text(score).Style(style.TextColor(tone), style.FontSize(13), style.Grow(1), style.MinWidth(0), style.SingleLine(true)).Tooltip(score)
+				ui.Text(score).Label(scoreLabel).Style(style.TextColor(tone), style.FontSize(13), style.Grow(1), style.MinWidth(0), style.SingleLine(true)).Tooltip(scoreLabel)
 				glyph("\uE76C", 14)
 			})
 		})
+	}
+
+	// MyGo 将按钮子节点合并为单个无障碍节点，头像和评分需与点击层并列。
+	card := ui.Box().Group().Style(style.Height(height), style.MinWidth(0), style.Radius(14), style.Overflow(style.Clip), style.Background(albumBase))
+	if hero {
+		card.Style(style.Width(style.Fill))
+	} else {
+		card.Style(style.Grow(1), style.Basis(0))
+	}
+	card.Children(func() {
+		content()
+		ui.ButtonBase().Label(Localize("角色 ")+ch.Name).Tooltip(ch.Name+"  "+scoreLabel).Style(
+			style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(0), style.Bottom(0),
+			style.Background(style.Transparent), style.Radius(14), s.colorTransition(),
+			style.Hover(style.BorderWidth(1), style.BorderColor(tone)), style.FocusVisible(style.BorderWidth(2), style.BorderColor(tone)),
+		).OnClick(func() { s.Dispatch(state.Event{Kind: state.StationOpen, StationIndex: idx}) })
 	})
 }
 

@@ -209,12 +209,12 @@ func stationWave(tone style.Color) {
 
 // 标题、来源和操作共用一条基线，右侧避开窗口按钮。
 func (s *Shell) stationHeader(key, title string, source, actions func()) {
-	ui.Row().Key(key).Style(style.Position(style.Absolute), style.Left(stationLeft), style.Right(136), style.Top(stationHeadingTop), style.Height(stationHeadingHeight), style.Gap(14), style.Align(style.Center)).Children(func() {
+	ui.Row().Key(key).Style(style.Position(style.Absolute), style.Left(stationLeft), style.Right(stationInset), style.Top(featureHeaderTop), style.Height(featureHeaderHeight), style.Gap(14), style.Align(style.Center)).Children(func() {
 		stationTitle(title, s.toneText())
 		ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Overflow(style.Clip), style.Align(style.Center)).Children(source)
 		actions()
 	})
-	ui.Box().Style(style.Position(style.Absolute), style.Left(stationLeft), style.Right(stationInset), style.Top(stationHeaderRule), style.Height(1), style.Background(hairline)).PassThrough(true)
+	ui.Box().Style(style.Position(style.Absolute), style.Left(stationLeft), style.Right(stationInset), style.Top(featureHeaderRule), style.Height(1), style.Background(hairline)).PassThrough(true)
 }
 
 func stationTitle(title string, tone style.Color) {

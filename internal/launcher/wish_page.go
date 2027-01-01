@@ -108,19 +108,18 @@ func (s *Shell) wishPage(data wishPageData) {
 	sz := c.Size().Get()
 	width, height := sz.Width, sz.Height
 	available := width - contentLeft - wishInset
-	narrow := available < 3*wishCardMinWidth+2*wishCardGap
-	album := s.stationTheme() && available >= 740 && !data.Loading && !data.Failed && !data.Corrupt && data.Archive.RoleID != ""
-	if s.stationTheme() && available >= 740 {
-		narrow = false
-	}
+	station := s.Model.StationLayout()
+	wide := station && available >= 740
+	narrow := !wide && available < 3*wishCardMinWidth+2*wishCardGap
+	album := wide && !data.Loading && !data.Failed && !data.Corrupt && data.Archive.RoleID != ""
 	cardsTop, headerTop := wishCardsTop, wishHeaderTop
-	if s.stationTheme() {
-		cardsTop -= 34
-		headerTop -= 34
+	headerRight := wishInset
+	if station {
+		headerTop, headerRight = featureHeaderTop, stationInset
+		cardsTop = headerTop + (wishCardsTop - wishHeaderTop)
 	}
 	if album {
-		cardsTop = stationHeaderRule
-		headerTop = stationHeadingTop + 8
+		cardsTop = featureHeaderRule
 	}
 	if data.ImportReported && (data.Outside > 0 || data.Conflicts > 0) {
 		cardsTop += wishImportReportHeight
@@ -131,10 +130,6 @@ func (s *Shell) wishPage(data wishPageData) {
 	if narrow {
 		cardsTop += wishNarrowHeaderExtra
 	}
-	headerRight := wishInset
-	if s.stationTheme() {
-		headerRight = 142
-	}
 	left := contentLeft
 	if album {
 		left = stationLeft
@@ -142,7 +137,7 @@ func (s *Shell) wishPage(data wishPageData) {
 	surface := canvas("wish-surface")
 	surface.Children(func() {
 		ui.Column().Key("wish-header").Style(style.Position(style.Absolute), style.Left(left), style.Right(headerRight), style.Top(headerTop), style.Gap(5)).Children(func() {
-			ui.Row().Style(style.Height(wishHeaderHeight), style.Gap(wishSpaceXL), style.Align(style.Center)).Children(func() {
+			ui.Row().Style(style.Height(featureHeaderHeight), style.Gap(wishSpaceXL), style.Align(style.Center)).Children(func() {
 				ui.Row().Style(style.Align(style.Center), style.Gap(14), style.Grow(1), style.MinWidth(0)).Children(func() {
 					if album {
 						stationTitle(Localize("抽卡分析"), toneText)
@@ -150,7 +145,7 @@ func (s *Shell) wishPage(data wishPageData) {
 					} else {
 						ui.Text(Localize("抽卡分析")).Style(style.FontSize(wishTextTitle), style.FontWeight(700), style.SingleLine(true))
 					}
-					if !s.stationTheme() {
+					if !station {
 						wishTotals(data, toneText)
 					}
 				})
@@ -258,7 +253,7 @@ func (s *Shell) wishActions(data wishPageData) {
 			})
 		}
 	})
-	if !s.stationTheme() {
+	if !s.Model.StationLayout() {
 		s.wishUpdateControl(data)
 	}
 	if data.Archive.RoleID != "" || len(data.Roles) > 0 {
@@ -276,7 +271,7 @@ func (s *Shell) wishActions(data wishPageData) {
 			})
 		})
 	}
-	if s.stationTheme() {
+	if s.Model.StationLayout() {
 		s.wishUpdateControl(data)
 	}
 }
@@ -310,7 +305,7 @@ func (s *Shell) wishUpdateControl(data wishPageData) {
 			style.Align(style.Stretch),
 			style.Hover(hoverBorder),
 		)
-		if s.stationTheme() {
+		if s.Model.StationLayout() {
 			outer.Style(style.Background(albumBase), style.BorderWidth(0))
 			if !disabled {
 				outer.Style(style.Background(s.tone()))
@@ -325,7 +320,7 @@ func (s *Shell) wishUpdateControl(data wishPageData) {
 			main.OnClick(func() { wishInvoke(t.OnUpdate) })
 			ui.Box().Style(style.Width(wishHairlineWidth), style.Height(wishActionsHeight), style.Background(style.RGBA(255, 255, 255, .12)))
 			more := s.wishSplitHalf("wish-update-more", "▾", data.Loading).Label(Localize("塔吉多关联")).Style(style.Padding(0, 11))
-			if s.stationTheme() && !disabled {
+			if s.Model.StationLayout() && !disabled {
 				main.Style(style.TextColor(s.onTone()))
 				more.Style(style.TextColor(s.onTone()))
 			}
@@ -862,7 +857,7 @@ func (s *Shell) wishSource(data wishPageData, toneText style.Color, album bool) 
 			}
 		}
 		ui.Text(source).Style(style.FontSize(wishTextBody), style.TextColor(muted), style.SingleLine(true), style.Shrink(1)).Tooltip(source)
-		if !album && s.stationTheme() {
+		if !album && s.Model.StationLayout() {
 			wishTotals(data, toneText)
 		}
 	})

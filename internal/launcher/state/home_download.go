@@ -2,6 +2,21 @@
 
 package state
 
+// CanPeekTransfer 仅在有任务详情且进度卡未常驻时允许展开，避免空闲时挤掉账号行。
+func CanPeekTransfer(m Model) bool {
+	if m.Page != Home || m.Overlay != NoOverlay || m.HomeAccounts.Open {
+		return false
+	}
+	d := &m.Download
+	hasDetails := d.Phase != DownloadIdle && d.Phase != DownloadDone
+	// 预下载在传输结束后仍可能需要继续下载、核对或应用。
+	switch d.Preload {
+	case PreloadStatePaused, PreloadStateWaitingRelease, PreloadStateReconcile, PreloadStateApplicable:
+		hasDetails = true
+	}
+	return hasDetails && !PresentDownload(m).ShowTransfer && !Present(m).LocateExisting
+}
+
 // homeDownloadPrimary shares presentation and dispatch so the main button
 // cannot say one thing and start a different operation.
 func homeDownloadPrimary(m Model) (Presentation, EventKind, bool) {

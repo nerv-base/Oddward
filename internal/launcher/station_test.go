@@ -508,6 +508,50 @@ func TestStationRolePrivacy(t *testing.T) {
 	}
 }
 
+func TestPosterAndRadioPageLayoutsMatch(t *testing.T) {
+	for _, tc := range []struct {
+		page   state.Page
+		label  string
+		role   ui.AccessRole
+		action string
+	}{
+		{state.GameData, "角色 合成角色", ui.RoleButton, "刷新"},
+		{state.CheckIn, "海特洛市民凭证", ui.RoleText, "刷新状态"},
+		{state.WishAnalysis, "限定卡池", ui.RoleButton, "塔吉多关联"},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			var radio ui.Rect
+			for _, follow := range []bool{false, true} {
+				m := gameDataFixtureModel()
+				m.Page, m.AccentFollow = tc.page, follow
+				s := NewShell(m)
+				defer s.Dispose()
+				if tc.page == state.WishAnalysis {
+					a := wishArchiveFixture()
+					s.wish.archive, s.wish.stats, s.wish.roles = a, gacha.Statistics(a), []string{a.RoleID}
+					s.Model.Wish = state.WishState{RoleID: a.RoleID, Phase: state.WishReady,
+						Link: state.WishLinkState{AccountID: "acct", RoleID: a.RoleID, Phase: state.WishLinked}}
+				}
+				tt := ui.NewTester(s.View, 1280, 720)
+				bell, bellOK := tt.Find("通知中心")
+				action, actionOK := tt.Find(tc.action)
+				if !bellOK || !actionOK || action.Y < bell.Y+bell.H {
+					t.Errorf("页眉操作 %s 应避开通知中心，操作 %v，通知 %v", tc.action, action, bell)
+				}
+				item, ok := tt.AccessByRole(tc.role, tc.label)
+				if !ok {
+					t.Fatalf("主视觉取色=%t，缺少 %s", follow, tc.label)
+				}
+				if !follow {
+					radio = item.Bounds
+				} else if item.Bounds != radio {
+					t.Errorf("主视觉与电台布局不同，主视觉 %v，电台 %v", item.Bounds, radio)
+				}
+			}
+		})
+	}
+}
+
 func TestStationResourceLayout(t *testing.T) {
 	m := gameDataFixtureModel()
 	m.AccentFollow = false

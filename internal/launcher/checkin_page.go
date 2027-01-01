@@ -82,8 +82,8 @@ func (s *Shell) checkInPage(data checkInPageData) {
 	bento := width >= 960 && data.Loaded && data.Linked && !data.NeedsRelink
 	surface := canvas("checkin-surface")
 	left, right, bodyTop := contentLeft, checkinInset, checkinBodyTop
-	if s.stationTheme() {
-		left, right, bodyTop = stationLeft, stationInset, stationHeaderRule+32
+	if s.Model.StationLayout() {
+		left, right, bodyTop = stationLeft, stationInset, featureHeaderRule+32
 	}
 	surface.Children(func() {
 		refresh := func() {
@@ -91,7 +91,7 @@ func (s *Shell) checkInPage(data checkInPageData) {
 				s.checkInQuietButton("checkin-refresh", Localize("刷新状态"), data.Loading).OnClick(func() { wishInvoke(data.OnRefresh) })
 			}
 		}
-		if s.stationTheme() {
+		if s.Model.StationLayout() {
 			s.stationHeader("checkin-header", Localize("每日签到"), func() { s.checkInSourceLine(data) }, refresh)
 		} else {
 			ui.Column().Key("checkin-header").Style(style.Position(style.Absolute), style.Left(left), style.Right(right), style.Top(checkinHeaderTop), style.Gap(5)).Children(func() {
@@ -148,14 +148,14 @@ func (s *Shell) checkInAutoNotice() {
 func (s *Shell) checkInCitizenPass(data checkInPageData) {
 	toneText := s.toneText()
 	var card ui.Element
-	if s.stationTheme() {
+	if s.Model.StationLayout() {
 		card = ui.Column().Key("checkin-account").Style(style.Background(albumBase), style.Width(style.Fill), style.Radius(14), style.Overflow(style.Clip), style.Gap(16), style.Padding(0, 0, 20, 0))
 	} else {
 		card = checkInCard("checkin-account").Style(style.Padding(22, 24), style.Gap(16))
 	}
 	card.Label(Localize("游戏账号与塔吉多关联"))
 	card.Children(func() {
-		if s.stationTheme() {
+		if s.Model.StationLayout() {
 			s.citizenTicket(data)
 		} else {
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(14)).Children(func() {
@@ -177,7 +177,7 @@ func (s *Shell) checkInCitizenPass(data checkInPageData) {
 		}
 		accentHairline(toneText)
 		status := ui.Column().Key("checkin-status").Label(Localize("游戏信息")).Style(style.Width(style.Fill), style.Gap(14))
-		if s.stationTheme() {
+		if s.Model.StationLayout() {
 			status.Style(style.Padding(0, 22))
 		}
 		status.Children(func() {
@@ -252,11 +252,11 @@ func checkInRoleMetaLine(role state.CheckInRole) string {
 // 用分隔线区分游戏与社区签到。
 func (s *Shell) checkInTasksSheet(data checkInPageData) {
 	var sheet ui.Element
-	if s.stationTheme() {
+	if s.Model.StationLayout() {
 		ui.Row().Style(style.Padding(6, 24), style.Align(style.Center)).Children(func() {
 			stationSection(Localize("今日签到"), "\uE787", s.toneText())
 		})
-		sheet = ui.Column().Style(style.Width(style.Fill), style.Gap(16))
+		sheet = ui.Column().Style(style.Width(style.Fill), style.Gap(checkinSpaceSM))
 	} else {
 		sheet = checkInCard("checkin-tasks").Style(style.Padding(0), style.Gap(0))
 	}
@@ -522,7 +522,7 @@ func (s *Shell) checkInTaskRow(data checkInPageData, k state.CheckInKind) {
 			ui.Box().Style(style.Width(22), style.Height(22), style.Justify(style.Center), style.Align(style.Center), style.TextColor(accent)).PassThrough(true).Children(func() {
 				glyph(icon, 17)
 			})
-			if s.stationTheme() {
+			if s.Model.StationLayout() {
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(5)).Children(func() {
 					ui.Text(title).Style(style.FontSize(20), style.FontWeight(700), style.TextColor(paper), style.SingleLine(true))
 					ui.Text(caption).Style(style.FontSize(13), style.TextColor(muted), style.SingleLine(true)).Tooltip(caption)
@@ -540,7 +540,7 @@ func (s *Shell) checkInTaskRow(data checkInPageData, k state.CheckInKind) {
 		detail, color, _ := s.checkInDetailLine(data, k)
 		ui.Text(detail).Style(style.FontSize(checkinTextBody), style.TextColor(color), style.LineHeight(1.55))
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(checkinSpaceSM), style.Padding(4, 0, 0, 0)).Children(func() {
-			if !s.stationTheme() {
+			if !s.Model.StationLayout() {
 				s.checkInTaskButton(data, k, key)
 			}
 			autoLabel := ui.Text(Localize("启动游戏时自动")).Style(style.FontSize(13), style.Grow(1), style.TextColor(muted)).Label(title + Localize(" · 启动游戏时自动"))
@@ -559,7 +559,7 @@ func (s *Shell) checkInTaskButton(data checkInPageData, k state.CheckInKind, key
 	} else {
 		button = s.checkInQuietButton(key+"-sign", label, disabled)
 	}
-	if s.stationTheme() {
+	if s.Model.StationLayout() {
 		button.Style(style.Radius(10), style.MinWidth(108), style.Height(38))
 	}
 	switch {
@@ -724,7 +724,7 @@ func (s *Shell) roleResourceGrid(role state.CheckInRole, toneText style.Color) {
 // roleResourceGrid2x2 arranges the four live telemetry items in an open 2x2
 // matrix divided strictly by 1px hairlines — zero inner boxes.
 func (s *Shell) roleResourceGrid2x2(role state.CheckInRole, toneText style.Color) {
-	if s.stationTheme() {
+	if s.Model.StationLayout() {
 		s.stationResources(role, toneText)
 		return
 	}

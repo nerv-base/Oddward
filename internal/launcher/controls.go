@@ -43,7 +43,7 @@ func (s *Shell) textField(value *ui.Signal[string]) *ui.TextInputElement {
 }
 
 func (s *Shell) buttonMotion() style.Attr {
-	if !s.stationTheme() || !s.motion() {
+	if !s.Model.StationLayout() || !s.motion() {
 		return s.colorTransition()
 	}
 	return style.Of(style.Pressed(style.Scale(actionPressScale)), ui.Animate(buttonPressTransition))
@@ -52,7 +52,7 @@ func (s *Shell) buttonMotion() style.Attr {
 // 只移动图形，保持关闭、翻页等小按钮的点击范围不变。
 func (s *Shell) buttonGlyph(b ui.Element, icon string, size float32) {
 	b.Group().Children(func() {
-		if !s.motion() || !s.stationTheme() {
+		if !s.motion() || !s.Model.StationLayout() {
 			glyph(icon, size)
 			return
 		}
@@ -106,7 +106,7 @@ func (s *Shell) actionButton(key, label, icon string, fill, fg style.Color, prim
 	b.Style(s.buttonMotion())
 	b.Children(func() {
 		text := func() { ui.Text(label).Style(style.FontSize(size), style.FontWeight(weight), style.SingleLine(true)) }
-		if icon == "" || !s.stationTheme() || ui.Current().Size().Get().Width < stationCompactWidth {
+		if icon == "" || !s.Model.StationLayout() || ui.Current().Size().Get().Width < stationCompactWidth {
 			text()
 			return
 		}
