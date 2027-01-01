@@ -171,11 +171,14 @@ pwsh -File scripts/build-launcher.ps1
 
 ## 官网与文档站
 
-两站共用 [web/](web/) 中的 React 和 TypeScript 代码。开发环境使用 Windows、上面的 Go 工具链、Bun 1.4.5 和 Edge。从仓库根目录执行，渲染命令用合成数据生成七个演示场景。
+两站共用 [web/](web/) 中的 React 和 TypeScript 代码。正式版发布后，[Website 工作流](.github/workflows/website.yml) 自动同步 GitHub 最新正式版的版本号、下载地址、更新日志和唱片封面。封面署名和补发步骤见[发版文档](docs/building.md#全平台发版与演练)。
+
+开发环境使用 Windows、上面的 Go 工具链、Bun 1.4.5 和 Edge。从仓库根目录执行，`sync` 从 GitHub 读取公开发行信息，`render` 用合成数据生成七个演示场景。
 
 ```powershell
 Set-Location web
 bun install --frozen-lockfile --ignore-scripts
+bun run sync
 bun run typecheck
 bun run render
 bun run build

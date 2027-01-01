@@ -10,7 +10,7 @@ import hljs from 'highlight.js/lib/core';
 import go from 'highlight.js/lib/languages/go';
 import powershell from 'highlight.js/lib/languages/powershell';
 import bash from 'highlight.js/lib/languages/bash';
-import { home } from './links';
+import { home, version } from './links';
 import { groups } from './articles';
 import { developerSections } from './development';
 import { scenes } from './assets';
@@ -204,7 +204,7 @@ function Reader({ page, direction }: { page: GuidePage; direction: number }) {
   const reduced = useReduced();
   return <motion.article className="reader" initial={reduced ? false : { transform:'translateX('+direction*32+'px)', opacity:.18 }}
     animate={{transform:'none', opacity:1}} transition={{duration:reduced ? 0 : .38, ease:[.22,1,.36,1]}}>
-    <div className="breadcrumb"><a href={home}>Oddward 1.0</a><svg aria-hidden="true"><use href="#next"/></svg>{page.group}</div>
+    <div className="breadcrumb"><a href={home}>Oddward {version}</a><svg aria-hidden="true"><use href="#next"/></svg>{page.group}</div>
     <h1 tabIndex={-1}>{page.title}</h1>
     <div className="article-content">
       <p className="summary">{page.intro}</p>

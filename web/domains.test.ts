@@ -1,9 +1,10 @@
 import { expect, test } from 'bun:test';
 import { chromium } from 'playwright-core';
+import { covers, edition } from '../artifacts/website/release';
 
 const site = 'https://oddward.org/';
 const docs = 'https://docs.oddward.org/';
-const installer = 'https://github.com/nerv-base/Oddward/releases/download/v1.0.0/oddward-1.0.0-setup.exe';
+const repo = 'https://github.com/nerv-base/Oddward';
 
 // 两个独立的 Pages 来源都指向本地构建，避免测试误读线上旧资源。
 test('首页与文档跨域跳转，章节可直达，图片从官网加载', async () => {
@@ -11,6 +12,7 @@ test('首页与文档跨域跳转，章节可直达，图片从官网加载', as
   const page = await browser.newPage({ reducedMotion: 'reduce' });
   page.setDefaultTimeout(4500);
   const errors: string[] = [];
+  const { setup: installer, appImage } = edition.packages;
   page.on('pageerror', error => errors.push(error.message));
   await page.route('**/*', async route => {
     // 验证浏览器确实发起了下载请求，用本地响应代替安装包。
@@ -26,11 +28,27 @@ test('首页与文档跨域跳转，章节可直达，图片从官网加载', as
   });
   try {
     await page.goto(site);
+    const badge = page.locator('.meta a').first();
+    const { release, version } = edition;
+    expect(await badge.innerText()).toBe('v' + version + ' 正式版');
+    expect(await badge.getAttribute('href')).toBe(release);
+    expect(await page.getByText('更新日志').getAttribute('href')).toBe(release);
+    expect(await page.locator('footer').innerText()).toContain('Oddward ' + version);
+    expect(await page.locator('.download .primary').getAttribute('href')).toBe(installer);
+    const links = await page.locator('#packages a').evaluateAll(items => items.map(a => (a as HTMLAnchorElement).href));
+    const downloads = links.filter(link => link.startsWith(repo + '/releases/download/v' + version + '/'));
+    expect(downloads.sort()).toEqual(Object.values(edition.packages).sort());
+    expect(await page.locator('#edition').innerText()).toBe('v' + covers[0].version + ' 封面');
+    expect(await page.locator('.flips a').innerText()).toBe('@' + covers[0].artist);
+    await page.locator('.cover').evaluateAll(images => Promise.all(images.map(img => (img as HTMLImageElement).decode())));
+    expect(await page.locator('footer .primary').getAttribute('href')).toBe(installer);
+    expect(await page.locator('footer .secondary').getAttribute('href')).toBe(appImage);
     await page.locator('#navigation').getByText('使用文档').click();
     await page.locator('.reader h1').waitFor();
     expect(page.url()).toBe(docs + '#docs/start');
     await page.goto(docs);
     expect(await page.locator('.reader h1').innerText()).toBe('快速开始');
+    expect(await page.locator('.breadcrumb a').innerText()).toBe('Oddward ' + version);
     await Promise.all([
       page.waitForRequest(installer),
       page.locator('.downloads').getByText('Windows').click(),
@@ -39,6 +57,11 @@ test('首页与文档跨域跳转，章节可直达，图片从官网加载', as
     await page.locator('#name').waitFor();
     expect(page.url()).toBe(site);
     await page.goto(docs);
+    await page.locator('#guide-menu a[href="#docs/linux"]').click();
+    const linux = page.locator('.reader');
+    expect(await linux.getByText('x86_64 AppImage').getAttribute('href')).toBe(appImage);
+    expect(await linux.locator('pre code').first().innerText()).toContain('./' + appImage.split('/').pop());
+    expect(await linux.getByText('发行页').getAttribute('href')).toBe(release);
     await page.locator('#guide-menu a[href="#docs/preload"]').click();
     await page.locator('#outline a[href="#docs/preload/rebuild"]').click();
     await page.waitForURL(docs + '#docs/preload/rebuild');

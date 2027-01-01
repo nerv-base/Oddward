@@ -1,6 +1,8 @@
 name: Website
 
 on:
+  release:
+    types: [published]
   pull_request:
     paths:
       - 'web/**'
@@ -19,8 +21,26 @@ on:
 permissions:
   contents: read
 
+# 发布构建从读取最新版到部署串行执行，避免旧构建最后覆盖新版。
+concurrency:
+  group: website-${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && 'publish' || github.run_id }}
+  cancel-in-progress: false
+
 jobs:
+  publish-release:
+    if: github.event_name == 'release' && !github.event.release.draft && !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      # Pages 只允许部署分支。通过 workflow_dispatch 运行主线网站代码。
+      - name: Rebuild website from main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/website.yml/dispatches" -f ref=main
+
   build:
+    if: github.event_name != 'release'
     runs-on: windows-2025
     timeout-minutes: 20
     defaults:
@@ -37,6 +57,9 @@ jobs:
         with:
           bun-version: '1.4.5'
       - run: bun install --frozen-lockfile --ignore-scripts
+      - run: bun run sync
+        env:
+          GH_TOKEN: ${{ github.token }}
       - run: bun run typecheck
       - run: bun run render
       - run: bun run build

@@ -3,11 +3,15 @@
   "private": true,
   "packageManager": "bun@1.4.5",
   "scripts": {
+    "sync": "bun release.ts",
     "render": "pwsh -NoProfile -File render.ps1",
+    "predev": "bun release.ts --if-missing",
     "dev": "bun --hot server.ts",
+    "pretypecheck": "bun release.ts --if-missing",
     "typecheck": "tsc --noEmit",
+    "prebuild": "bun release.ts --if-missing",
     "build": "bun build.ts",
-    "test": "bun test landing.test.ts domains.test.ts"
+    "test": "bun test release.test.ts landing.test.ts domains.test.ts"
   },
   "devDependencies": {
     "@fontsource/barlow": "6.0.3",

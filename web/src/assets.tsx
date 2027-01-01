@@ -7,9 +7,6 @@ import UserStar from 'kubai-icons-react/line/icons/user-star';
 import Clock from 'kubai-icons-react/line/icons/clock';
 import { asset } from './links';
 import brand from '../../internal/branding/symbol.svg' with { type: 'file' };
-import cover0 from '../../docs/screenshots/oddward-v1.0.0-cover.png' with { type: 'file' };
-import cover1 from '../../docs/screenshots/oddward-v0.5.1-cover.png' with { type: 'file' };
-import cover2 from '../../docs/screenshots/oddward-v0.5.0-cover.png' with { type: 'file' };
 import station from '../../artifacts/website/screens/station.png' with { type: 'file' };
 import accounts from '../../artifacts/website/screens/accounts.png' with { type: 'file' };
 import preload from '../../artifacts/website/screens/preload.png' with { type: 'file' };
@@ -19,11 +16,7 @@ import record from '../../artifacts/website/screens/record.png' with { type: 'fi
 import playtime from '../../artifacts/website/screens/playtime.png' with { type: 'file' };
 
 export const symbol = asset(brand);
-export const covers = [
-  { src: cover0, version: '1.0.0', artist: '25℃', pixiv: '102284126', alt: 'Oddward 1.0.0 封面插画，作者 25℃' },
-  { src: cover1, version: '0.5.1', artist: '微桑', pixiv: '11714216', alt: 'Oddward 0.5.1 封面插画，作者 微桑' },
-  { src: cover2, version: '0.5.0', artist: 'Doge', pixiv: '20234873', alt: 'Oddward 0.5.0 封面插画，作者 Doge' },
-];
+export { covers } from '../../artifacts/website/release';
 
 export const scenes = [
   {

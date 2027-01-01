@@ -1,7 +1,8 @@
-import { packages, release, source, version } from './links';
+import { packages, release, source } from './links';
 import { developerPages, developerSections } from './development';
 
 const { setup, appImage } = packages;
+const appImageName = appImage.slice(appImage.lastIndexOf('/') + 1);
 
 export interface Article {
   id: string;
@@ -43,7 +44,7 @@ export const groups: ArticleGroup[] = [
       sections: [
         ['appimage', '运行 AppImage',
           '<p>下载 <a href="' + appImage + '">x86_64 AppImage</a>，在下载目录打开终端，执行以下两行命令。</p>' +
-          '<pre data-language="Bash"><code>chmod +x Oddward-' + version + '-x86_64.AppImage\n./Oddward-' + version + '-x86_64.AppImage</code></pre>' +
+          '<pre data-language="Bash"><code>chmod +x ' + appImageName + '\n./' + appImageName + '</code></pre>' +
           '<p>如果系统缺少 FUSE，在第二条命令末尾加上 <code>--appimage-extract-and-run</code>。也可以在<a href="' + release + '">发行页</a>下载 DEB、RPM 或 tar.gz。</p>'],
         ['proton', '配置 Proton',
           '<ol><li>打开左下角「启动器设置 → Proton」，检查自动检测到的 Proton。若列表为空，手动选择本机已有的版本。</li><li>首次安装可沿用自动创建的 Prefix。已有安装使用原来的前缀，方便读取原有设置。</li><li>保存后回到主页，<a href="#docs/start/install">定位或下载游戏</a>。默认安装到 <code>~/Games/NevernessToEverness</code>。</li></ol>'],

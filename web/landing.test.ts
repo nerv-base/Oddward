@@ -203,8 +203,10 @@ test('电台配色、唱片翻面和章节转场响应系统动效设置', async
     await theme.click();
     const playing = (selector: string) => page.locator(selector).evaluate(el =>
       el.getAnimations({ subtree: true }).some(animation => animation.playState === 'running'));
+    const editions = await page.locator('.cover').evaluateAll(images => images.map(img => img.getAttribute('data-version')));
+    expect(new Set(editions).size).toBe(3);
     await page.locator('.album').click();
-    expect(await page.locator('#edition').innerText()).toContain('0.5.1');
+    expect(await page.locator('#edition').innerText()).toBe('v' + editions[1] + ' 封面');
     expect(await playing('.vinyl canvas')).toBe(true);
     expect(await playing('#name .station-wave')).toBe(true);
     await page.locator('.chapters button').last().click();
@@ -217,7 +219,7 @@ test('电台配色、唱片翻面和章节转场响应系统动效设置', async
     await page.waitForURL('**/#docs/start');
     await page.locator('.brand:visible').click();
     await page.locator('.album').click();
-    expect(await page.locator('#edition').innerText()).toContain('0.5.0');
+    expect(await page.locator('#edition').innerText()).toBe('v' + editions[2] + ' 封面');
     expect(await page.evaluate(() => document.getAnimations().length)).toBe(0);
   } finally {
     await page.close();

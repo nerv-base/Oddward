@@ -195,6 +195,6 @@ export function Showcase({ ref }: { ref: Ref<ShowcaseHandle> }) {
         </div>
       </div>
     </motion.div>
-    <p className="source">Oddward 1.0 原生界面 · 示例数据</p>
+    <p className="source">Oddward 原生界面 · 示例数据</p>
   </section>;
 }

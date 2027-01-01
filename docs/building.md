@@ -202,6 +202,10 @@ pwsh -File scripts/build-release.ps1 -Version X.Y.Z
 
 [Release 工作流](../.github/workflows/release.yml) 对新建的 `vX.Y.Z` 标签创建草稿，带预发行后缀的标签（如 `vX.Y.Z-rc.1`）自动标为预发布。维护者检查后手动发布。附注标签的正文作为签名清单的纯文本摘要，优先用 `docs/releases/vX.Y.Z.md` 作为发行页和各包内的 Markdown 公告。缺少该文档时使用摘要，缺少摘要时使用 `Oddward X.Y.Z`。
 
+**官网与文档站**　将新封面放在 `docs/screenshots/oddward-vX.Y.Z-cover.png`，公告按 [v1.0.0 示例](releases/v1.0.0.md) 引用这张图并保留 `[@作者](https://www.pixiv.net/users/数字ID)` 署名。图片和署名齐全时，首页自动展示最近三张可用唱片封面。没有新图时沿用历史封面与原署名。
+
+正式发布并设为 GitHub Latest 后，[Website 工作流](../.github/workflows/website.yml) 在 `main` 上重建两个站点。同步步骤检查 Windows 安装器和四种 Linux 包。若缺包、上传未完成或校验失败，线上继续提供上次成功部署的版本。补齐后，在 Actions → Website → Run workflow 选择 `main` 重跑。
+
 在 Actions → Release → Run workflow 选择提交所在分支，输入不带 `v` 的 `version`（演练可用 `0.0.0-rc.1`）和纯文本 `notes`。手动运行也执行正式签名、Windows 测试、Linux 打包和两套 AUR 本地构建及开窗验证，结果只存为 Actions 构件。下载保留 7 天的 `oddward-<版本>-signed`，解压后执行 `sha256sum -c SHA256SUMS.txt`。其中包含以下 10 个文件。
 
 | 平台 | 文件 |

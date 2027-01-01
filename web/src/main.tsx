@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { MotionConfig } from 'motion/react';
 import { symbol } from './assets';
 import nitsa from './nitsa-radio.png' with { type:'file' };
-import { docsHost, guide, home, packages, release } from './links';
+import { docsHost, guide, home, packages, release, version } from './links';
 import { Hero, Details } from './Home';
 import { Showcase, type ShowcaseHandle } from './Showcase';
 import { Guide, GuideBar, pageFor, type GuidePage } from './Guide';
@@ -114,7 +114,7 @@ function Footer() {
           {[30,60,90,54,100,70,38].map((height,i) => <i key={i} style={{height:height+'%'}}/>)}
         </span>海特洛电台</div>
         <h2>海特洛见，鉴定师！</h2>
-        <p>下载 Oddward 1.0 后，<span>选择「定位游戏」即可复用已有安装。</span></p>
+        <p>下载 Oddward {version} 后，<span>选择「定位游戏」即可复用已有安装。</span></p>
         <div className="choices">
           <a className="primary" href={packages.setup}><svg aria-hidden="true"><use href="#windows"/></svg>Windows x64</a>
           <a className="secondary" href={packages.appImage}><svg aria-hidden="true"><use href="#download"/></svg>Linux AppImage</a>
@@ -132,7 +132,7 @@ function Footer() {
         <a href={guide('start')}>使用文档</a>
         <a href={guide('build')}>开发者文档</a>
         <a href="https://github.com/nerv-base/Oddward/blob/main/LICENSE">GPL-3.0-or-later</a>
-        <a href="https://github.com/nerv-base/Oddward/releases/latest">获取最新版 <svg aria-hidden="true"><use href="#external"/></svg></a>
+        <a href={release}>获取最新版 <svg aria-hidden="true"><use href="#external"/></svg></a>
       </div>
       <a className="to-top" aria-label="回到顶部" href="#home"><svg aria-hidden="true"><use href="#arrow"/></svg></a>
     </div>

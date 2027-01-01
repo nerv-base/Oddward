@@ -293,9 +293,13 @@ Windows 安装版从已有的 Schema 8 至 13 升到 14 时，先应用新增表
 
 ## 官网与文档站
 
-官网和文档站使用独立的 React 和 TypeScript 前端。入口 [web/src/main.tsx](../web/src/main.tsx) 按域名选择首页或文档，文档以 `#docs/文章/小节` 定位。使用指南和开发指南分别维护在 `articles.ts`、`development.ts`，目录、页内导航和本地搜索共用这两份数据。[links.ts](../web/src/links.ts) 集中维护当前正式版和下载链接。
+官网和文档站使用独立的 React 和 TypeScript 前端。入口 [web/src/main.tsx](../web/src/main.tsx) 按域名选择首页或文档，文档以 `#docs/文章/小节` 定位。使用指南和开发指南分别维护在 `articles.ts`、`development.ts`，目录、页内导航和本地搜索共用这两份数据。开发教程的示例和源码链接固定到讲解的版本。
 
-[Website 工作流](../.github/workflows/website.yml) 在 Windows 上通过 `scripts/go.ps1` 运行三个原生渲染测试，只使用合成数据。原始预览保存在忽略的 `artifacts/website/screens/`。Bun 按显式导入打包七个演示场景、版本封面、品牌图形和站点插画，输出到 `web/dist/`。PR 先用 `bun run typecheck` 严格检查前端、构建脚本和测试的类型，再执行渲染、构建及浏览器测试，主线相关变更和显式发布分支 `pages` 的推送通过 GitHub Actions 部署到 `oddward.org`。
+[Website 工作流](../.github/workflows/website.yml) 收到正式版的 `release.published` 事件后，通过 `workflow_dispatch` 触发 `main` 上的构建。只有触发任务持有 `actions: write`。草稿和预发布跳过此步骤。主线相关改动、发布分支 `pages` 的推送和手动部署复用同一流程，发布构建串行执行。
+
+每次 CI 构建先运行 [bun run sync](../web/release.ts)，核对 GitHub Latest 的正式版标签、发行页和五种安装包的实际下载地址。脚本从发行公告读取插画署名，按版本匹配仓库内的封面，把结果原子写入忽略的 `artifacts/website/release.ts`。两站共享这份静态数据。本地开发首次缺少数据时自动生成，后续运行 `bun run sync` 刷新。
+
+Windows 作业先严格检查 TypeScript，再通过 `scripts/go.ps1` 运行三个使用合成数据的原生渲染测试。预览保存在忽略的 `artifacts/website/screens/`。Bun 将站点和资源输出到 `web/dist/`。PR 验证到浏览器测试，部署分支通过所有检查后再发布到 `oddward.org`。
 
 GitHub Pages 为每个仓库配置一个域名。文档域名 `docs.oddward.org` 由 [oddward-docs](https://github.com/nerv-base/oddward-docs) 的 `main` 分支根目录托管，内容来自 [web/docs/](../web/docs/)。它从官网加载固定入口 `site.js`、`site.css` 和图标，插图路径相对脚本解析。文档内容随官网同步更新。若修改入口 HTML 或 CNAME，同步更新该仓库的对应文件。Cloudflare 根域使用指向 GitHub Pages 的 A 记录，文档子域通过 CNAME 指向 `nerv-base.github.io`，均为仅 DNS 模式。
 
