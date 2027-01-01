@@ -277,7 +277,11 @@ func TestHomePlayTimePillPopoverAndMutualExclusion(t *testing.T) {
 	if startCard.Y <= card.Y {
 		t.Fatalf("playtime popover has no upward enter transition: start=%v settled=%v", startCard, card)
 	}
-	if card.X < 700 || card.X+card.W > 1280-dockRight+1 || card.Y+card.H > 720-homeBottom-homeDockHeight {
+	// 体力按钮的文字宽度随系统字体变化，时长浮层应与自己的按钮右对齐。
+	if !near(card.X+card.W, ptPill.Bounds.X+ptPill.Bounds.W, 1) || card.Y+card.H > ptPill.Bounds.Y {
+		t.Fatalf("playtime popover must sit above its button, aligned at the right: card=%+v button=%+v", card, ptPill.Bounds)
+	}
+	if card.X < homeLeft+newsWidth || card.X+card.W > 1280-dockRight+1 || card.Y < 0 || card.Y+card.H > 720-homeBottom-homeDockHeight {
 		t.Fatalf("playtime popover leaves command-deck bounds: %+v", card)
 	}
 	for _, want := range []string{"游戏时长", "42 小时 30 分钟", "近 7 天趋势", "详细统计", "仅统计通过 Oddward 启动的会话"} {
