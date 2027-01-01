@@ -313,6 +313,8 @@ Windows 安装版从已有的 Schema 8 至 13 升到 14 时，先应用新增表
 
 [下载镜像](../web/mirror.ts) 的对象键为 `releases/vX.Y.Z/<SHA-256>/<文件名>`。同一版本替换附件会生成新地址。`main` 和 `pages` 部署时，只有同步步骤接收 R2 配置。遇到缺失的对象，脚本从 GitHub 下载并核对长度和 SHA-256，用 Bun 的 S3 客户端写入 `oddward-dl`。PR 和未配置密钥的本地构建只读取公开文件。脚本逐包下载两条线路的文件，按 GitHub 发布摘要校验后再生成链接。大陆线路校验失败时该包固定走全球线路，全球线路不可用或缺少摘要时使用 GitHub 原始地址。
 
+官网与文档站将校验通过的五种安装包链接改为 `https://api.oddward.org/v1/download/releases/…`，保留完整对象键和可选的 `?mirror=global`。OddwardCloud 按 UTC 日、版本和平台记录发起次数并以 302 跳转到原镜像。发布官网前先上线该入口。回退到 GitHub 的链接直接使用附件地址，归入 GitHub 下载量。镜像校验和签名更新包沿用原地址，后台另行汇总更新器的 CDN 请求及 GitHub ZIP 计数。
+
 - `dl.oddward.org` 是 R2 自定义域名。Cloudflare 缓存规则只匹配该域名的 `/releases/`，成功响应的边缘缓存期为一年，304 沿用缓存策略，其他 3xx 和错误响应不缓存。
 - Cloudflare 单条重定向规则将这个前缀下来自 `CN` 的请求用 302 转到 `https://download.nerv-base.com/oddward` 加原路径。查询串 `mirror=cn` 或 `mirror=global` 可分别指定大陆或全球线路，重定向时丢弃查询串。
 - 腾讯云 EdgeOne 从 `origin-dl.nerv-base.com` 回源。[回源 Worker](../web/cdn/origin.ts) 在共享域名接管 `/oddward/releases/*` 和 `/oddward/updates/*`，在 `dl.oddward.org` 接管 `/updates/*`。安装包和 ZIP 保留分段与条件请求头，通过 `?mirror=global` 读取同一份 R2 对象，避免循环跳转。修改 Worker 时，在 `web/cdn` 下执行 `bun install --frozen-lockfile --ignore-scripts`、`bun run cf deploy --dry-run` 和 `bun run cf deploy`。

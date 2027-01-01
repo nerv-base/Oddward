@@ -4,6 +4,7 @@ import worker, { originRequest } from './cdn/origin';
 
 const repo = 'https://github.com/nerv-base/Oddward';
 const cdn = 'https://dl.oddward.org/releases/';
+const download = 'https://api.oddward.org/v1/download/releases/';
 const china = 'https://download.nerv-base.com/oddward/releases/';
 const bytes = new TextEncoder().encode('Oddward');
 const hash = new Bun.CryptoHasher('sha256').update(bytes).digest('hex');
@@ -163,7 +164,7 @@ test('镜像五种安装包和自更新 ZIP，下载菜单只列安装包，第�
   const names = latest.assets.slice(0, 5).map(asset => asset.name);
   for (let run = 0; run < 2; run++) {
     const result = await selectRelease(latest, history, () => true, mirror);
-    expect(Object.values(result.packages)).toEqual(names.map(name => cdn + 'v1.10.0/' + hash + '/' + name));
+    expect(Object.values(result.packages)).toEqual(names.map(name => download + 'v1.10.0/' + hash + '/' + name));
     expect(uploads.sort()).toEqual(latest.assets.map(asset => 'releases/v1.10.0/' + hash + '/' + asset.name).sort());
     expect(result.release).toBe(latest.html_url);
   }
@@ -184,7 +185,7 @@ test('只读构建逐包校验，缺失、错误内容、重定向和网络故�
     },
   });
   expect(result.packages).toEqual({
-    setup: cdn + 'v1.10.0/' + hash + '/' + setup.name,
+    setup: download + 'v1.10.0/' + hash + '/' + setup.name,
     appImage: appImage.browser_download_url, deb: deb.browser_download_url,
     rpm: rpm.browser_download_url, archive: archive.browser_download_url,
   });
@@ -200,8 +201,8 @@ test('大陆节点校验失败时只给该文件固定全球线路，绕过地�
       return new Response(bytes);
     },
   });
-  expect(result.packages.setup).toBe(cdn + 'v1.10.0/' + hash + '/' + latest.assets[0].name + '?mirror=global');
-  expect(result.packages.appImage).toBe(cdn + 'v1.10.0/' + hash + '/' + latest.assets[1].name);
+  expect(result.packages.setup).toBe(download + 'v1.10.0/' + hash + '/' + latest.assets[0].name + '?mirror=global');
+  expect(result.packages.appImage).toBe(download + 'v1.10.0/' + hash + '/' + latest.assets[1].name);
 });
 
 test('大陆线路首次读取超时时重试一次，连续超时只回退受影响的包', async () => {

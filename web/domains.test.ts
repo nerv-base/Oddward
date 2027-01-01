@@ -38,7 +38,7 @@ test('首页与文档跨域跳转，章节可直达，图片从官网加载', as
     expect(await page.locator('.download .primary').getAttribute('href')).toBe(installer);
     const links = await page.locator('#packages a').evaluateAll(items => items.map(a => (a as HTMLAnchorElement).href));
     const downloads = links.filter(link => link.startsWith(repo + '/releases/download/v' + version + '/')
-      || link.startsWith('https://dl.oddward.org/releases/v' + version + '/'));
+      || link.startsWith('https://api.oddward.org/v1/download/releases/v' + version + '/'));
     expect(downloads.sort()).toEqual(Object.values(edition.packages).sort());
     expect(await page.locator('#packages').getByText('GitHub 备用下载').getAttribute('href')).toBe(release);
     expect(await page.locator('#edition').innerText()).toBe('v' + covers[0].version + ' 封面');

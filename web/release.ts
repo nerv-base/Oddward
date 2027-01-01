@@ -66,7 +66,9 @@ export async function selectRelease(latest: Release, history: Release[], hasCove
   await packageUrl(update, latest.tag_name, mirror);
   const packages = {} as Record<keyof typeof files, string>;
   for (const key of Object.keys(files) as (keyof typeof files)[]) {
-    packages[key] = await packageUrl(files[key], latest.tag_name, mirror);
+    const url = await packageUrl(files[key], latest.tag_name, mirror);
+    // 镜像校验直连，只有面向访客的 CDN 链接经过计数入口。回退包归 GitHub 统计。
+    packages[key] = url.replace('https://dl.oddward.org/', 'https://api.oddward.org/v1/download/');
   }
   return { version: latest.tag_name.slice(1), release: latest.html_url, packages, covers };
 }

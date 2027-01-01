@@ -19,6 +19,8 @@ Oddward 可以启动、校验和更新《异环》，在本机保存常用游戏
 
 ## 开始使用
 
+可从[官网](https://oddward.org/)下载 Windows 和 Linux 包。官网和文档站的镜像链接按版本和平台统计下载发起次数，GitHub 发行附件和 Windows 自更新包另计。
+
 Oddward 支持 **Windows 10 / 11 x64**。在[最新发行页](https://github.com/nerv-base/Oddward/releases/latest)的 **Assets** 中下载 `oddward-<版本>-setup.exe` 并运行安装。启动器主界面、国服登录窗口与欢迎横幅均采用纯 Go + [MyGo Native UI](https://github.com/egoist/mygo)。[v0.1.0 发布说明](https://github.com/nerv-base/Oddward/releases/tag/v0.1.0)
 
 1. **已有游戏时**，点击主页操作栏下方的「定位游戏」并选择现有安装。定位后可重新校验文件或检查游戏更新。
