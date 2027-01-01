@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+//go:build windows
+
 // Stub is the installed Oddward.exe. It starts the newest ready app-X.Y.Z
 // folder beside it and falls back to the previous version when a freshly
 // updated one dies before opening its window.

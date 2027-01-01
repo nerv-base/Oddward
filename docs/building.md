@@ -152,10 +152,21 @@ pwsh -File scripts/update-icons.ps1
 
 ## 常规检查
 
+Windows 使用项目脚本运行全量检查。
+
 ```powershell
 pwsh -File scripts/go.ps1 test -count=1 ./...
 pwsh -File scripts/go.ps1 vet ./...
 pwsh -File scripts/go.ps1 mod tidy -diff
+```
+
+Linux 使用 Go 1.27.3。无桌面环境也可以运行界面测试，中文按钮的像素断言需要中日韩字体。Ubuntu 可用 `sudo apt install libpangocairo-1.0-0 fonts-dejavu-core fonts-noto-cjk` 准备渲染环境。
+
+```bash
+export CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-mod=readonly
+go test -count=1 ./...
+go vet ./...
+go mod tidy -diff
 ```
 
 窗口回归需要可交互的 Windows 桌面；CI 的无游戏构建不能替代真实游戏环境检查。

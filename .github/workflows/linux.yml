@@ -46,92 +46,14 @@ jobs:
           fi
       - name: Check module files
         run: go mod tidy -diff
+      - name: Install text rendering dependencies for headless UI tests
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libpangocairo-1.0-0 fonts-dejavu-core fonts-noto-cjk
       - name: Test
-        run: |
-          go test -count=1 \
-            ./internal/cnlogin/broker \
-            ./internal/cnlogin/helperipc \
-            ./internal/cnlogin/runner \
-            ./internal/cnlogin/launch \
-            ./internal/cnlogin/session \
-            ./internal/cnlogin/cnproto \
-            ./internal/cnlogin/laohu \
-            ./internal/cnlogin/accounts \
-            ./internal/cnlogin/bootcfg \
-            ./internal/cnlogin/ecb \
-            ./internal/cnlogin/loginui \
-            ./internal/cnlogin/loginui/native \
-            ./internal/cnlogin/loginui/state \
-            ./internal/cnlogin/weboverlay \
-            ./internal/desktopactivation \
-            ./internal/voicepack \
-            ./cmd/launcher \
-            ./internal/launcherfiles \
-            ./internal/launcher/system \
-            ./internal/netcfg \
-            ./internal/selfupdate \
-            ./internal/launchlog \
-            ./internal/telemetry \
-            ./internal/checkin \
-            ./internal/tajiduo \
-            ./internal/playtime \
-            ./internal/gamedl \
-            ./internal/gameinstall \
-            ./internal/game \
-            ./internal/gamelocate \
-            ./internal/gallery \
-            ./internal/launchsettings \
-            ./internal/news \
-            ./internal/brandingcache \
-            ./internal/launchmedia \
-            ./internal/bwiki \
-            ./internal/gamemedia \
-            ./internal/gacha \
-            ./internal/database
-      - name: Test Linux Proton settings UI
-        run: |
-          go test -count=1 -run '^(TestProtonSettings|TestDefaultProton|TestLauncherSettings|TestUpdateExternal)' ./internal/launcher ./internal/launcher/state
+        run: go test -count=1 ./...
       - name: Vet
-        run: |
-          go vet \
-            ./internal/cnlogin/broker \
-            ./internal/cnlogin/helperipc \
-            ./internal/cnlogin/runner \
-            ./internal/cnlogin/launch \
-            ./internal/cnlogin/session \
-            ./internal/cnlogin/cnproto \
-            ./internal/cnlogin/laohu \
-            ./internal/cnlogin/accounts \
-            ./internal/cnlogin/bootcfg \
-            ./internal/cnlogin/ecb \
-            ./internal/cnlogin/loginui \
-            ./internal/cnlogin/loginui/state \
-            ./internal/cnlogin/weboverlay \
-            ./internal/desktopactivation \
-            ./internal/voicepack \
-            ./internal/launcherfiles \
-            ./internal/launcher/system \
-            ./cmd/launcher \
-            ./internal/netcfg \
-            ./internal/selfupdate \
-            ./internal/launchlog \
-            ./internal/telemetry \
-            ./internal/checkin \
-            ./internal/tajiduo \
-            ./internal/playtime \
-            ./internal/gamedl \
-            ./internal/gameinstall \
-            ./internal/game \
-            ./internal/gamelocate \
-            ./internal/gallery \
-            ./internal/launchsettings \
-            ./internal/news \
-            ./internal/brandingcache \
-            ./internal/launchmedia \
-            ./internal/bwiki \
-            ./internal/gamemedia \
-            ./internal/gacha \
-            ./internal/database
+        run: go vet ./...
 
   package:
     runs-on: ubuntu-24.04

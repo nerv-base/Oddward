@@ -197,6 +197,7 @@ bun run dev
 
 开发约定、测试命令和代码结构见[贡献指南](CONTRIBUTING.md)与[架构说明](docs/architecture.md)。
 Windows CI 并行执行全量检查和安装器构建，两项任务分别缓存 Go 编译产物。每次运行都会重新执行全部测试，优先运行耗时较长的 UI 等测试包。
+Linux CI 运行所有适用于 Linux 的 Go 测试和 `go vet`。本地运行界面测试需要 Pango 和中日韩字体，详见[常规检查](docs/building.md#常规检查)。
 
 ## 许可与致谢
 

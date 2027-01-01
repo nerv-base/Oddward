@@ -143,11 +143,21 @@ func TestApplyExclusiveOutputAndAliases(t *testing.T) {
 				}
 			case "case alias":
 				o.OutputPath = filepath.Join(filepath.Dir(o.OldPath), "OLD")
+				// 大小写规则取决于测试目录。若 OLD 是独立路径，首次应能
+				// 发布新文件，随后和真正的别名一样必须拒绝覆盖。
+				if _, err := os.Lstat(o.OutputPath); errors.Is(err, os.ErrNotExist) {
+					if err := Apply(t.Context(), o); err != nil {
+						t.Fatal(err)
+					}
+					unchanged(t, o.OutputPath, new)
+				} else if err != nil {
+					t.Fatal(err)
+				}
 			case "dot alias":
 				o.OutputPath = filepath.Dir(o.OldPath) + string(os.PathSeparator) + "." + string(os.PathSeparator) + "old"
 			}
-			if err := Apply(context.Background(), o); err == nil {
-				t.Fatal("accepted existing/aliased destination")
+			if err := Apply(t.Context(), o); !errors.Is(err, os.ErrExist) {
+				t.Fatalf("existing/aliased destination: got %v, want os.ErrExist", err)
 			}
 			unchanged(t, o.OldPath, old)
 		})

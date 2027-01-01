@@ -21,7 +21,7 @@ cmd/launcher
 |---|---|
 | `cmd/launcher` | 命令行、素材、依赖注入、主窗口、隔离登录界面角色（`--cnlogin-ui`）与隔离游戏内活动叠加层角色（`--cnweb-ui`） |
 | `cmd/cnhelper` | Wine prefix 内的薄 Windows helper：认证后持有 SDK host、启动并绑定固定游戏、转发 broker 消息 |
-| `cmd/stub` | 安装版按版本启动与回退 |
+| `cmd/stub` | Windows 安装版按版本启动与回退，入口和启动错误提示测试仅在 Windows 目标下编译 |
 | `internal/branding` | 原创图标的 SVG、PNG、ICO 源资源及 Go 嵌入数据 |
 | `internal/launcher/state` | Model、Event、Reduce、Present，以及抽卡页、签到页、游戏数据页、海特洛相册与游戏时长规则 |
 | `internal/launcher` | MyGo 视图、Shell 和副作用调度 |
@@ -348,6 +348,8 @@ Go 模块固定在 `go.mod` / `go.sum`。其中 [MyGo v1.0.0-beta.20](https://gi
 版本、来源和完整声明统一维护在 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) 与 `licenses/`。新增依赖前需核对许可证；发行构建会携带这些声明。官方游戏 SDK 与媒体不纳入源码或发行包。
 
 ## 静态检查
+
+Linux CI 在 Ubuntu 上使用 Pango/Cairo、DejaVu 和 Noto CJK（SIL OFL 1.1）进行无窗口渲染测试。`go test -count=1 ./...` 和 `go vet ./...` 由 Go 按目标平台选择包。Windows 专用的 `cmd/stub` 和 `cmd/cnhelper` 由 Windows CI 覆盖。
 
 Windows CI 的测试与安装器构建分别缓存 Go 编译产物。测试任务按官方 SHA256 校验 Go 压缩包，直接在 runner 工作盘解压，用 actions/cache v6.1.0（MIT，工作流固定提交）缓存编译产物和模块。测试临时文件也在工作盘。Go 按默认并发度优先调度安装、系统适配、下载、UI 和账号包，并对完整包列表去重。每个测试进程首次调用 `dbtest.Open` 时执行迁移、关闭空库并读取快照，之后每次调用都把快照写入独立的临时文件。验证首次迁移或重开已有数据库时使用 `dbtest.OpenAt`，直接走生产打开流程。
 
