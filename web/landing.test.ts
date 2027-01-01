@@ -170,6 +170,22 @@ for (const width of [390, 1280]) {
   }, 15000);
 }
 
+test('强制颜色模式下搜索结果有可见选中框，弹窗使用不透明遮罩', async () => {
+  const page = await browser.newPage({ forcedColors: 'active', reducedMotion: 'reduce' });
+  try {
+    page.setDefaultTimeout(3500);
+    await page.goto(url + '#docs/start');
+    await page.click('#guide-search');
+    await page.getByRole('searchbox').press('ArrowDown');
+    const current = page.getByRole('option', { selected: true });
+    expect(await current.getAttribute('id')).toBe('match-1');
+    expect(await current.evaluate(el => getComputedStyle(el).outlineStyle)).toBe('solid');
+    expect(await page.locator('.modal-backdrop').evaluate(el => getComputedStyle(el).opacity)).toBe('1');
+  } finally {
+    await page.close();
+  }
+}, 12000);
+
 test('电台配色、唱片翻面和章节转场响应系统动效设置', async () => {
   const page = await browser.newPage({ viewport: { width: 1360, height: 880 }, colorScheme: 'light' });
   try {

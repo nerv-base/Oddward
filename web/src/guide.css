@@ -102,6 +102,16 @@
 #results a { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 13px; border-radius: 10px; font-size: 15px }
 #results a:hover { background: var(--flat-face) }
 #results [aria-selected=true] { background: var(--muted); box-shadow: inset 3px 0 var(--accent) }
+@media (forced-colors: active), (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .modal-backdrop, .modal-backdrop.search-backdrop { opacity: 1 }
+}
+@media (forced-colors: active) {
+  #results [aria-selected=true], .rounds [aria-pressed=true], .chapter [aria-pressed=true] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  a[aria-current] { text-decoration: underline }
+}
 #results small { font-size: 13px; color: var(--muted-foreground) }
 /* 桌面可以从顶栏切换文档，窄屏菜单保留所有入口。 */
 @media (min-width: 881px) {
