@@ -171,11 +171,12 @@ pwsh -File scripts/build-launcher.ps1
 
 ## 官网与文档站
 
-两站共用 [web/](web/) 中的 React 代码。开发环境使用 Windows、上面的 Go 工具链、Bun 1.4.5 和 Edge。从仓库根目录执行，渲染命令用合成数据生成七个演示场景。
+两站共用 [web/](web/) 中的 React 和 TypeScript 代码。开发环境使用 Windows、上面的 Go 工具链、Bun 1.4.5 和 Edge。从仓库根目录执行，渲染命令用合成数据生成七个演示场景。
 
 ```powershell
 Set-Location web
 bun install --frozen-lockfile --ignore-scripts
+bun run typecheck
 bun run render
 bun run build
 bun run test

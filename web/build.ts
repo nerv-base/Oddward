@@ -14,6 +14,7 @@ const result = await Bun.build({
   define: { 'process.env.NODE_ENV': '"production"' },
 });
 if (!result.success) throw new AggregateError(result.logs);
+if (!result.metafile) throw new Error('构建缺少依赖清单，无法收集许可声明');
 for (const name of ['site.js', 'site.css', 'icon.svg']) {
   if (!await Bun.file(resolve(outdir, name)).exists()) throw new Error('缺少站点入口 ' + name);
 }

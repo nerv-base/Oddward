@@ -34,7 +34,7 @@ for (const width of [390, 1280]) {
       const sources = await frames.evaluateAll(async images => Promise.all(images.map(async image => {
         const shot = image as HTMLImageElement;
         await shot.decode();
-        return [shot.currentSrc, shot.naturalWidth, shot.naturalHeight, shot.alt];
+        return [shot.currentSrc, shot.naturalWidth, shot.naturalHeight, shot.alt] as const;
       })));
       expect(new Set(sources.map(([src]) => src)).size).toBe(sources.length);
       for (const [, w, h, alt] of sources) {
@@ -241,7 +241,7 @@ test('开发者可从架构追踪到实现、复制测试命令并找到回退�
     await reader.waitFor();
     expect(await reader.innerText()).toContain('-data-dir');
     await reader.getByRole('button', { name: '复制命令' }).first().click();
-    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(await reader.locator('pre code').first().textContent());
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(await reader.locator('pre code').first().innerText());
     await page.locator('#guide-menu a[href="#docs/architecture"]').click();
     await page.waitForURL('**/#docs/architecture');
     await reader.locator('[id="docs/architecture/entry"]').waitFor();
@@ -251,7 +251,7 @@ test('开发者可从架构追踪到实现、复制测试命令并找到回退�
     const go = reader.locator('pre[data-language="Go"] code').first();
     expect(await go.innerText()).toContain('EffectPlayTimeUndo');
     await reader.getByRole('button', { name: '复制代码' }).first().click();
-    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(await go.textContent());
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(await go.innerText());
     await page.keyboard.press('Control+k');
     await page.getByRole('searchbox').fill('TestRollbackAcrossSQLiteVersions');
     await page.keyboard.press('Enter');

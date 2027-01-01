@@ -1,12 +1,13 @@
+import type { KeyboardEvent, MouseEvent } from 'react';
 import { useInsertionEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MotionConfig } from 'motion/react';
-import { symbol, setup, appImage } from './assets.jsx';
+import { symbol } from './assets';
 import nitsa from './nitsa-radio.png' with { type:'file' };
-import { docsHost, guide, home } from './links.js';
-import { Hero, Details } from './Home.jsx';
-import { Showcase } from './Showcase.jsx';
-import { Guide, GuideBar, pageFor } from './Guide.jsx';
+import { docsHost, guide, home, packages, release } from './links';
+import { Hero, Details } from './Home';
+import { Showcase, type ShowcaseHandle } from './Showcase';
+import { Guide, GuideBar, pageFor, type GuidePage } from './Guide';
 
 const themeKey = 'oddward-appearance';
 const homeTitle = document.title;
@@ -49,21 +50,22 @@ function Symbols() {
   );
 }
 
-function Header({ page }) {
+function Header({ page }: { page: GuidePage | null }) {
   const [open, setOpen] = useState(false);
-  const toggle = useRef(null);
-  const navigation = useRef(null);
+  const toggle = useRef<HTMLButtonElement>(null);
+  const navigation = useRef<HTMLElement>(null);
   function closeMenu() { setOpen(false); }
-  function onKeyDown(event) {
+  function onKeyDown(event: KeyboardEvent) {
     if (open && event.key === 'Escape') {
       closeMenu();
-      toggle.current.focus();
+      toggle.current?.focus();
     }
   }
   useLayoutEffect(() => {
     if (!open) return;
-    navigation.current?.querySelector('a').focus();
-    const outside = event => {
+    navigation.current?.querySelector('a')?.focus();
+    const outside = (event: FocusEvent | PointerEvent) => {
+      if (!(event.target instanceof Node)) return;
       if (!toggle.current?.contains(event.target) && !navigation.current?.contains(event.target)) closeMenu();
     };
     document.addEventListener('pointerdown', outside);
@@ -82,7 +84,7 @@ function Header({ page }) {
       <a href={guide('start')}>使用文档</a>
       <a href="#bench">性能实测</a>
       <a href="#faq">常见问题</a>
-      <a href="https://github.com/nerv-base/Oddward/releases/tag/v1.0.0">更新日志 <svg aria-hidden="true"><use href="#external"/></svg></a>
+      <a href={release}>更新日志 <svg aria-hidden="true"><use href="#external"/></svg></a>
     </nav>
     )}
     <div className="tools">
@@ -114,9 +116,9 @@ function Footer() {
         <h2>海特洛见，鉴定师！</h2>
         <p>下载 Oddward 1.0 后，<span>选择「定位游戏」即可复用已有安装。</span></p>
         <div className="choices">
-          <a className="primary" href={setup}><svg aria-hidden="true"><use href="#windows"/></svg>Windows x64</a>
-          <a className="secondary" href={appImage}><svg aria-hidden="true"><use href="#download"/></svg>Linux AppImage</a>
-          <a href="https://github.com/nerv-base/Oddward/releases/tag/v1.0.0">更多格式 <svg aria-hidden="true"><use href="#external"/></svg></a>
+          <a className="primary" href={packages.setup}><svg aria-hidden="true"><use href="#windows"/></svg>Windows x64</a>
+          <a className="secondary" href={packages.appImage}><svg aria-hidden="true"><use href="#download"/></svg>Linux AppImage</a>
+          <a href={release}>更多格式 <svg aria-hidden="true"><use href="#external"/></svg></a>
         </div>
       </div>
       <img className="mascot" width="1254" height="1254" src={nitsa} loading="lazy" decoding="async" alt="妮夏抱着黑胶唱片，挥手道别"/>
@@ -137,12 +139,13 @@ function Footer() {
   </footer>;
 }
 
-function subscribe(callback) {
+function subscribe(callback: () => void) {
   window.addEventListener('hashchange', callback);
   return () => window.removeEventListener('hashchange', callback);
 }
 
-function rememberLanding(event) {
+function rememberLanding(event: MouseEvent) {
+  if (!(event.target instanceof Element)) return;
   if (!event.target.closest('a[href^="#docs/"]') || event.ctrlKey || event.metaKey || event.shiftKey) return;
   history.replaceState({ ...history.state, landingScroll:window.scrollY }, '');
 }
@@ -150,8 +153,8 @@ function rememberLanding(event) {
 function App() {
   const hash = useSyncExternalStore(subscribe, () => location.hash);
   const page = pageFor(hash) || (docsHost ? pageFor('#docs/start') : null);
-  const player = useRef(null);
-  const previous = useRef(null);
+  const player = useRef<ShowcaseHandle>(null);
+  const previous = useRef<boolean | null>(null);
   useInsertionEffect(() => {
     document.documentElement.classList.toggle('reading', Boolean(page));
   }, [page]);
@@ -186,5 +189,6 @@ if (location.hostname === 'oddward.org' && location.hash.startsWith('#docs/')) {
 }
 
 const container = document.getElementById('app');
+if (!container) throw new Error('缺少站点挂载节点 #app');
 const root = import.meta.hot ? (import.meta.hot.data.root ??= createRoot(container)) : createRoot(container);
 root.render(<App />);

@@ -1,16 +1,18 @@
+import type { HTMLAttributes, KeyboardEvent, PointerEvent } from 'react';
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
-import { AnimatedGroup, useReduced } from './movement.jsx';
-import { Accordion, Question } from './Accordion.jsx';
-import { Benchmark } from './Benchmark.jsx';
-import { guide } from './links.js';
-import { symbol, covers, setup, appImage } from './assets.jsx';
+import { AnimatedGroup, useReduced } from './movement';
+import { Accordion, Question } from './Accordion';
+import { Benchmark } from './Benchmark';
+import { guide, packages, release, source, version } from './links';
+import { symbol, covers } from './assets';
 
 // 唱片的沟槽和反光只画一次。抽出时转动纸标，反光方向始终跟随光源。
-function engrave(canvas) {
+function engrave(canvas: HTMLCanvasElement) {
   const ctx = canvas.getContext('2d');
+  if (!ctx) return;
   const tokens = getComputedStyle(document.documentElement);
-  const color = name => tokens.getPropertyValue(name).trim();
+  const color = (name: string) => tokens.getPropertyValue(name).trim();
   const ink = color('--vinyl');
   const light = color('--vinyl-light');
   ctx.reset();
@@ -30,14 +32,14 @@ function engrave(canvas) {
   }
   ctx.fillStyle = sheen;
   ctx.fillRect(-500, -500, 1000, 1000);
-  function groove(radius, stroke, alpha, width) {
+  const groove = (radius: number, stroke: string, alpha: number, width: number) => {
     ctx.beginPath();
     ctx.arc(0, 0, radius, 0, Math.PI * 2);
     ctx.lineWidth = width;
     ctx.strokeStyle = stroke;
     ctx.globalAlpha = alpha;
     ctx.stroke();
-  }
+  };
   const highlight = 'rgb(' + light + ')';
   for (let r = 196; r < 488; r += 3) {
     const edge = (r - 196) % 57 === 0;
@@ -50,12 +52,12 @@ function engrave(canvas) {
 
 function Download() {
   const [open, setOpen] = useState(false);
-  const container = useRef(null);
-  const trigger = useRef(null);
+  const container = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!open) return;
-    function outside(event) {
-      if (!container.current.contains(event.target)) setOpen(false);
+    function outside(event: FocusEvent | globalThis.PointerEvent) {
+      if (event.target instanceof Node && !container.current?.contains(event.target)) setOpen(false);
     }
     document.addEventListener('pointerdown', outside);
     document.addEventListener('focusin', outside);
@@ -64,49 +66,51 @@ function Download() {
       document.removeEventListener('focusin', outside);
     };
   }, [open]);
-  function closeOnEscape(event) {
+  function closeOnEscape(event: KeyboardEvent) {
     if (event.key !== 'Escape') return;
     setOpen(false);
-    trigger.current.focus();
+    trigger.current?.focus();
   }
   return (
           <div className="download" ref={container} onKeyDown={closeOnEscape}>
-            <a className="primary" href={setup}><svg aria-hidden="true"><use href="#windows"/></svg>下载 Windows 版</a>
+            <a className="primary" href={packages.setup}><svg aria-hidden="true"><use href="#windows"/></svg>下载 Windows 版</a>
             <button className="choose" aria-label="选择其他下载版本" aria-controls="packages" ref={trigger} aria-expanded={open} onClick={() => setOpen(!open)}><svg aria-hidden="true"><use href="#next"/></svg></button>
             <div id="packages" hidden={!open} onClick={() => setOpen(false)}>
-              <a href={setup}>Windows 10 / 11 <span>x64 · EXE</span></a>
-              <a href={appImage}>Linux <span>x86_64 · AppImage</span></a>
-              <a href="https://github.com/nerv-base/Oddward/releases/download/v1.0.0/oddward_1.0.0_amd64.deb">Debian / Ubuntu <span>DEB</span></a>
-              <a href="https://github.com/nerv-base/Oddward/releases/download/v1.0.0/oddward-1.0.0-1.x86_64.rpm">Fedora <span>RPM</span></a>
-              <a href="https://github.com/nerv-base/Oddward/releases/download/v1.0.0/oddward-1.0.0-linux-amd64.tar.gz">Linux 压缩包 <span>tar.gz</span></a>
-              <a href="https://github.com/nerv-base/Oddward/blob/v1.0.0/README.md#linux-原生支持">Linux 启动游戏需要 Proton <svg aria-hidden="true"><use href="#external"/></svg></a>
+              <a href={packages.setup}>Windows 10 / 11 <span>x64 · EXE</span></a>
+              <a href={packages.appImage}>Linux <span>x86_64 · AppImage</span></a>
+              <a href={packages.deb}>Debian / Ubuntu <span>DEB</span></a>
+              <a href={packages.rpm}>Fedora <span>RPM</span></a>
+              <a href={packages.archive}>Linux 压缩包 <span>tar.gz</span></a>
+              <a href={source + 'README.md#linux-原生支持'}>Linux 启动游戏需要 Proton <svg aria-hidden="true"><use href="#external"/></svg></a>
             </div>
           </div>
   );
 }
 
 const levels = [26, 50, 87, 48, 100, 72, 48, 63, 33, 17];
-function play(element, frames, duration, easing = 'cubic-bezier(.22,1,.36,1)', options = {}) {
+function play(element: Element | null, frames: Keyframe[], duration: number,
+  easing = 'cubic-bezier(.22,1,.36,1)', options: KeyframeAnimationOptions = {}) {
+  if (!element) return;
   element.getAnimations().filter(a => a.id === 'tuning').forEach(a => a.cancel());
   element.animate(frames, {id: 'tuning', duration, easing, ...options});
 }
 
-export function Hero({onTour}) {
+export function Hero({ onTour }: { onTour: () => void }) {
   const [selected, setSelected] = useState(0);
   const current = covers[selected];
-  const disc = useRef(null);
-  const vinyl = useRef(null);
-  const label = useRef(null);
-  const dial = useRef(null);
-  const wave = useRef(null);
-  const sleeve = useRef(null);
+  const disc = useRef<HTMLSpanElement>(null);
+  const vinyl = useRef<HTMLCanvasElement>(null);
+  const label = useRef<HTMLSpanElement>(null);
+  const dial = useRef<HTMLSpanElement>(null);
+  const wave = useRef<HTMLSpanElement>(null);
+  const sleeve = useRef<HTMLSpanElement>(null);
   const swipe = useRef({start: 0, moved: false});
   const reduced = useReduced();
   const turn = useRef(0);
-  useLayoutEffect(() => { engrave(vinyl.current); }, []);
+  useLayoutEffect(() => { if (vinyl.current) engrave(vinyl.current); }, []);
 
-  function tune(step, first = false) {
-    if (reduced) return;
+  function tune(step: number, first = false) {
+    if (reduced || !wave.current) return;
     play(vinyl.current, [{ transform: 'rotate(' + -step * (first ? 190 : 104) + 'deg)' }, { transform: 'none' }], first ? 1700 : 950);
     play(dial.current, [
       { transform: 'rotate(' + (18 - step * 115) + 'deg)', opacity: .15 },
@@ -138,30 +142,30 @@ export function Hero({onTour}) {
     play(sleeve.current, [
       {transform:'none'}, {transform:'translate(-4%,-5%) rotate(' + -step * 5 + 'deg)', offset:.4}, {transform:'none'},
     ], 660, ease);
-    play(sleeve.current.querySelector('.current'), [
+    play(sleeve.current?.querySelector('.current') ?? null, [
       {clipPath:step > 0 ? 'inset(0 0 0 100%)' : 'inset(0 100% 0 0)'}, {clipPath:'inset(0)'},
     ], 520);
     play(disc.current, [{transform:'none'}, {transform:'translateX(-32%)', offset:.38}, {transform:'none'}],720,ease);
     tune(step);
   }, [selected, reduced]);
 
-  function flip(step) {
+  function flip(step: number) {
     turn.current = step;
     setSelected(index => (index + step + covers.length) % covers.length);
   }
-  function swipeStart(event) {
+  function swipeStart(event: PointerEvent<HTMLButtonElement>) {
     if (event.button !== 0 || !event.isPrimary) return;
     swipe.current = {start:event.clientX, moved:false};
     event.currentTarget.setPointerCapture(event.pointerId);
   }
-  function swipeEnd(event) {
+  function swipeEnd(event: PointerEvent<HTMLButtonElement>) {
     if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
     const distance = event.clientX - swipe.current.start;
     if (Math.abs(distance) < 36) return;
     swipe.current.moved = true;
     flip(distance < 0 ? 1 : -1);
   }
-  function navigate(event) {
+  function navigate(event: KeyboardEvent) {
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
       event.preventDefault();
       flip(event.key === 'ArrowLeft' ? -1 : 1);
@@ -180,7 +184,7 @@ export function Hero({onTour}) {
           <Download />
           <button id="tour" onClick={onTour}><svg aria-hidden="true"><use href="#play"/></svg>播放演示</button>
         </div>
-        <div className="meta"><a href="https://github.com/nerv-base/Oddward/releases/tag/v1.0.0">v1.0.0 正式版</a><i></i><span>国服非官方项目</span><i></i><a href="#linux">Linux 版 <svg aria-hidden="true"><use href="#next"/></svg></a></div>
+        <div className="meta"><a href={release}>v{version} 正式版</a><i></i><span>国服非官方项目</span><i></i><a href="#linux">Linux 版 <svg aria-hidden="true"><use href="#next"/></svg></a></div>
         </AnimatedGroup>
       </div>
       <div className="collection" role="group" aria-label="历代版本封面" onKeyDown={navigate}>
@@ -209,11 +213,10 @@ export function Hero({onTour}) {
   );
 }
 
-function Reveal({ as = 'div', children, ...props }) {
+function Reveal({ children, className, ...props }: Pick<HTMLAttributes<HTMLDivElement>, 'children' | 'className' | 'aria-hidden'>) {
   const [entered,setEntered] = useState(false);
-  const Element = motion[as];
-  return <Element {...props} className={(props.className || '') + (entered ? ' entered' : '')}
-    viewport={{once:true, amount:.24}} onViewportEnter={() => setEntered(true)}>{children}</Element>;
+  return <motion.div {...props} className={(className || '') + (entered ? ' entered' : '')}
+    viewport={{once:true, amount:.24}} onViewportEnter={() => setEntered(true)}>{children}</motion.div>;
 }
 
 export const Details = memo(function Details() {

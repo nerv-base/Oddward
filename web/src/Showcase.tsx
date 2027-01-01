@@ -1,24 +1,30 @@
+import type { KeyboardEvent, PointerEvent, Ref } from 'react';
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import * as ToggleGroup from '@radix-ui/react-toggle-group';
-import { animate, motion, useMotionValue, useMotionValueEvent, useTransform } from 'motion/react';
-import { guide } from './links.js';
-import { scenes } from './assets.jsx';
+import { type MotionValue, animate, motion, useMotionValue, useMotionValueEvent, useTransform } from 'motion/react';
+import { guide } from './links';
+import { scenes } from './assets';
 
 const step = 5;
 const duration = scenes.length * step;
-const indexAt = seconds => Math.min(scenes.length - 1, Math.floor(seconds / step));
-const clock = seconds => '00:' + String(Math.floor(seconds)).padStart(2, '0');
+const indexAt = (seconds: number) => Math.min(scenes.length - 1, Math.floor(seconds / step));
+const clock = (seconds: number) => '00:' + String(Math.floor(seconds)).padStart(2, '0');
 
-function Viewer({ index, jump }) {
+interface ChapterProps {
+  index: number;
+  jump: (index: number) => void;
+}
+
+function Viewer({ index, jump }: ChapterProps) {
   const [zoom, setZoom] = useState(false);
-  const viewport = useRef(null);
+  const viewport = useRef<HTMLDivElement>(null);
   const scene = scenes[index];
   useLayoutEffect(() => {
     const el = viewport.current;
-    if (zoom) el.scrollTo(scene.focus[0] - el.clientWidth / 2, scene.focus[1] - el.clientHeight / 2);
+    if (zoom && el) el.scrollTo(scene.focus[0] - el.clientWidth / 2, scene.focus[1] - el.clientHeight / 2);
   }, [scene, zoom]);
-  function move(event) {
+  function move(event: KeyboardEvent) {
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
       event.preventDefault();
       jump(index + (event.key === 'ArrowLeft' ? -1 : 1));
@@ -42,7 +48,7 @@ function Viewer({ index, jump }) {
   </Dialog.Portal>;
 }
 
-function Chapters({index,jump}) {
+function Chapters({ index, jump }: ChapterProps) {
   return <ToggleGroup.Root type="single" className="chapters" aria-label="选择功能" value={String(index)}
     onValueChange={value => jump(value === '' ? index : Number(value))}>
     {scenes.map((scene,i) => <div key={scene.id} className="chapter">
@@ -58,19 +64,26 @@ function Chapters({index,jump}) {
   </ToggleGroup.Root>;
 }
 
+interface TimelineProps {
+  position: MotionValue<number>;
+  playing: boolean;
+  seek: (seconds: number) => void;
+  setScrubbing: (dragging: boolean) => void;
+}
+
 // 每帧只改进度条的 transform。时间读数按十分之一秒取整，跨章节才切换图片。
-function Timeline({position, playing, seek, setScrubbing}) {
+function Timeline({ position, playing, seek, setScrubbing }: TimelineProps) {
   const [value, setValue] = useState(0);
-  const [preview, setPreview] = useState(null);
+  const [preview, setPreview] = useState<number | null>(null);
   const scaleX = useTransform(position, [0, duration], [0, 1]);
   useMotionValueEvent(position, 'change', seconds => setValue(Math.floor(seconds * 10) / 10));
-  function point(event) {
+  function point(event: PointerEvent<HTMLInputElement>) {
     if (playing || event.currentTarget.hasPointerCapture(event.pointerId)) return;
     const ratio = event.nativeEvent.offsetX / event.currentTarget.clientWidth;
     setPreview(Math.min(duration, Math.max(0, Math.round(duration * ratio * 10) / 10)));
   }
-  function key(event) {
-    const directions = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 };
+  function key(event: KeyboardEvent<HTMLInputElement>) {
+    const directions: Record<string, number> = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 };
     setPreview(null);
     if (event.key === 'End' || event.key === 'Home') {
       event.preventDefault();
@@ -83,7 +96,7 @@ function Timeline({position, playing, seek, setScrubbing}) {
   return <>
     <div className={'scrubber' + (preview != null && !playing ? ' previewing' : '')}>
       <div className="timeline" aria-hidden="true"><motion.i style={{scaleX}} /></div>
-      {preview != null && <span className="seek-hint" aria-hidden="true" style={{'--cursor':preview / duration * 100 + '%'}}>
+      {preview != null && <span className="seek-hint" aria-hidden="true" style={{ '--cursor': `${preview / duration * 100}%` }}>
         <b>{scenes[indexAt(preview)].short}</b><time>{clock(preview)}</time>
       </span>}
       <input id="seek" type="range" min="0" max={duration} step="0.1" aria-label="演示进度" value={value}
@@ -106,9 +119,13 @@ function Timeline({position, playing, seek, setScrubbing}) {
   </>;
 }
 
-export function Showcase({ ref }) {
-  const section = useRef(null);
-  const play = useRef(null);
+export interface ShowcaseHandle {
+  start(): void;
+}
+
+export function Showcase({ ref }: { ref: Ref<ShowcaseHandle> }) {
+  const section = useRef<HTMLElement>(null);
+  const play = useRef<HTMLButtonElement>(null);
   const position = useMotionValue(0);
   const [playing, setPlaying] = useState(false);
   const [open, setOpen] = useState(false);
@@ -127,11 +144,11 @@ export function Showcase({ ref }) {
     position.stop();
     setPlaying(false);
   }
-  function seek(seconds) {
+  function seek(seconds: number) {
     pause();
     position.set(seconds);
   }
-  function jump(next) {
+  function jump(next: number) {
     seek(((next + scenes.length) % scenes.length) * step);
   }
   function resume() {
@@ -141,8 +158,8 @@ export function Showcase({ ref }) {
   }
   useImperativeHandle(ref, () => ({start(){
     position.set(0);
-    play.current.focus({preventScroll:true});
-    section.current.scrollIntoView({block:'start'});
+    play.current?.focus({preventScroll:true});
+    section.current?.scrollIntoView({block:'start'});
     resume();
   }}));
   useEffect(() => {

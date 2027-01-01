@@ -1,11 +1,23 @@
-import { setup, appImage } from './assets.jsx';
-import { developerPages, developerSections } from './development.js';
+import { packages, release, source, version } from './links';
+import { developerPages, developerSections } from './development';
 
-const repo = 'https://github.com/nerv-base/Oddward';
-const source = repo + '/blob/v1.0.0/';
+const { setup, appImage } = packages;
+
+export interface Article {
+  id: string;
+  title: string;
+  intro: string;
+  sections: [id: string, title: string, html: string][];
+}
+
+export interface ArticleGroup {
+  name: string;
+  pages: Article[];
+  sections?: ArticleGroup[];
+}
 
 // 每节都有固定的短地址，搜索结果和本页目录共用它。
-export const groups = [
+export const groups: ArticleGroup[] = [
   { name: '用户文档', pages: [
     {
       id: 'start', title: '快速开始',
@@ -31,12 +43,12 @@ export const groups = [
       sections: [
         ['appimage', '运行 AppImage',
           '<p>下载 <a href="' + appImage + '">x86_64 AppImage</a>，在下载目录打开终端，执行以下两行命令。</p>' +
-          '<pre data-language="Bash"><code>chmod +x Oddward-1.0.0-x86_64.AppImage\n./Oddward-1.0.0-x86_64.AppImage</code></pre>' +
-          '<p>如果系统缺少 FUSE，在第二条命令末尾加上 <code>--appimage-extract-and-run</code>。也可以在<a href="' + repo + '/releases/tag/v1.0.0">发行页</a>下载 DEB、RPM 或 tar.gz。</p>'],
+          '<pre data-language="Bash"><code>chmod +x Oddward-' + version + '-x86_64.AppImage\n./Oddward-' + version + '-x86_64.AppImage</code></pre>' +
+          '<p>如果系统缺少 FUSE，在第二条命令末尾加上 <code>--appimage-extract-and-run</code>。也可以在<a href="' + release + '">发行页</a>下载 DEB、RPM 或 tar.gz。</p>'],
         ['proton', '配置 Proton',
           '<ol><li>打开左下角「启动器设置 → Proton」，检查自动检测到的 Proton。若列表为空，手动选择本机已有的版本。</li><li>首次安装可沿用自动创建的 Prefix。已有安装使用原来的前缀，方便读取原有设置。</li><li>保存后回到主页，<a href="#docs/start/install">定位或下载游戏</a>。默认安装到 <code>~/Games/NevernessToEverness</code>。</li></ol>'],
         ['storage', '重启后账号消失',
-          '<p>查看登录窗口是否提示内存模式。自动模式优先使用 Secret Service，其次尝试 Bitwarden 的 <code>bw</code>。密钥服务不可用或取消解锁时，账号只在本次运行有效。</p><p>在「Proton」里选择可用的账号存储方式，重启 Oddward 并解锁密钥服务后再保存账号。<a href="' + source + 'docs/linux-account-backend.md">查看账号存储说明</a></p>'],
+          '<p>查看登录窗口是否提示内存模式。自动模式优先使用 Secret Service，其次尝试 Bitwarden 的 <code>bw</code>。密钥服务不可用或取消解锁时，账号只在本次运行有效。</p><p>在「Proton」里选择可用的账号存储方式，重启 Oddward 并解锁密钥服务后再保存账号。<a href="' + source + 'docs/linux-account-backend.md#可选后端">查看账号存储说明</a></p>'],
       ],
     },
     {
@@ -68,7 +80,7 @@ export const groups = [
   ] },
   { name: '功能介绍', pages: [
     {
-      id: 'radio', title: '海特洛电台', screenshot: 0,
+      id: 'radio', title: '海特洛电台',
       intro: '电台首页可以轮换你喜欢的角色封面，也能随时查看本性像素的恢复时间。',
       sections: [
         ['covers', '收藏和轮换封面',
@@ -80,7 +92,7 @@ export const groups = [
       ],
     },
     {
-      id: 'accounts', title: '多账号与塔吉多', screenshot: 1,
+      id: 'accounts', title: '多账号与塔吉多',
       intro: '在一台设备上最多保存 16 个游戏账号。主页账号行显示下次启动游戏将使用的账号。',
       sections: [
         ['switch', '添加与切换账号',
@@ -93,7 +105,7 @@ export const groups = [
       ],
     },
     {
-      id: 'preload', title: '预下载与提前重建', screenshot: 2,
+      id: 'preload', title: '预下载与提前重建',
       intro: '预下载把补丁先存到本机。如果磁盘空间充足，还能趁游戏关闭时提前处理文件，减少开服后的等待。',
       sections: [
         ['download', '开始预下载',
@@ -107,7 +119,7 @@ export const groups = [
       ],
     },
     {
-      id: 'checkin', title: '每日签到', screenshot: 3,
+      id: 'checkin', title: '每日签到',
       intro: '游戏签到按角色计算，塔吉多社区签到按账号计算。两项可以单独开启。',
       sections: [
         ['manual', '手动签到',
@@ -119,7 +131,7 @@ export const groups = [
       ],
     },
     {
-      id: 'wish', title: '抽卡分析', screenshot: 4,
+      id: 'wish', title: '抽卡分析',
       intro: '按角色管理本地抽卡档案。关联塔吉多后，可以手动同步最近约六个月的 S 级记录。',
       sections: [
         ['sync', '更新记录',
@@ -131,7 +143,7 @@ export const groups = [
       ],
     },
     {
-      id: 'data', title: '角色档案', screenshot: 5,
+      id: 'data', title: '角色档案',
       intro: '在「游戏数据」里查看角色、装备、区域探索进度、房产和载具。',
       sections: [
         ['role', '打开角色详情',
@@ -143,7 +155,7 @@ export const groups = [
       ],
     },
     {
-      id: 'time', title: '游玩时长', screenshot: 6,
+      id: 'time', title: '游玩时长',
       intro: 'Oddward 在本机离线记录通过它启动的游戏会话。游戏运行时，首页显示本次时长，退出后显示累计时长。',
       sections: [
         ['stats', '查看统计概览',

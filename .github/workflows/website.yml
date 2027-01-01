@@ -37,6 +37,7 @@ jobs:
         with:
           bun-version: '1.4.5'
       - run: bun install --frozen-lockfile --ignore-scripts
+      - run: bun run typecheck
       - run: bun run render
       - run: bun run build
       - run: bun run test

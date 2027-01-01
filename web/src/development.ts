@@ -1,23 +1,24 @@
+import type { Article, ArticleGroup } from './articles';
+import { repo } from './links';
 import undoExample from './undo_deadline_test.go.txt' with { type: 'text' };
 
 // 源码链接固定到正文讲解的版本，后续主分支移动时仍能对照代码。
-const repo = 'https://github.com/nerv-base/Oddward';
 const tree = repo + '/blob/v1.0.0/';
 
-function file(path, label) {
+function file(path: string, label: string) {
   return '<a href="' + tree + path + '">' + label + '</a>';
 }
 
-function commands(lines, language = 'PowerShell') {
+function commands(lines: string[], language: 'PowerShell' | 'Go' | 'Bash' = 'PowerShell') {
   const text = lines.join('\n').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
   return '<pre data-language="' + language + '"><code>' + text + '</code></pre>';
 }
 
-function output(expected) {
+function output(expected: string) {
   return '<div class="result"><b>预期输出</b><samp>' + expected + '</samp></div>';
 }
 
-function table(columns, rows, style = '') {
+function table(columns: string[], rows: string[][], style = '') {
   const header = columns.map(name => '<th scope="col">' + name + '</th>').join('');
   const body = rows.map(([name, ...cells]) => {
     const data = cells.map(cell => '<td>' + cell + '</td>').join('');
@@ -26,7 +27,7 @@ function table(columns, rows, style = '') {
   return '<table class="' + style + '"><thead><tr>' + header + '</tr></thead><tbody>' + body + '</tbody></table>';
 }
 
-const introduction = [
+const introduction: Article[] = [
   {
     id: 'build', title: '从源码构建',
     intro: '在 Windows 上跑通第一个测试，编译 Oddward 1.0，然后用独立的数据目录启动开发版。整个过程只需要源码和编译工具。',
@@ -40,7 +41,7 @@ const introduction = [
         '<p>在仓库根目录打开 PowerShell 7。后面的 Windows 命令都从这里执行。</p>' +
         commands(['pwsh -File scripts/go.ps1 version', 'pwsh -File scripts/go.ps1 env GOOS GOARCH CGO_ENABLED']) +
         output('go version go1.27.3 windows/amd64\nwindows\namd64\n0') +
-        '<p>' + file('scripts/go.ps1#L9', 'go.ps1') + ' 优先使用 <code>.tools/go1.27.3/go/bin/go.exe</code>，否则在 PATH 中查找指定版本。脚本在本次调用中固定编译目标，默认关闭 cgo。版本或架构不符时，先<a href="#docs/debug/toolchain">核对工具链路径</a>。</p>'],
+        '<p>' + file('scripts/go.ps1#L10', 'go.ps1') + ' 优先使用 <code>.tools/go1.27.3/go/bin/go.exe</code>，否则在 PATH 中查找指定版本。脚本在本次调用中固定编译目标，默认关闭 cgo。版本或架构不符时，先<a href="#docs/debug/toolchain">核对工具链路径</a>。</p>'],
       ['tests', '运行第一个测试',
         '<p>这个用例模拟删除会话 17，再分别尝试撤销、重复点击和到期后点击。时钟由事件传入，用例可以立即覆盖十秒的撤销期限。</p>' +
         commands(['pwsh -File scripts/go.ps1 mod download', "pwsh -File scripts/go.ps1 test -count=1 -v ./internal/launcher/state -run '^TestUndoFinishedPlayTime$'"]) +
@@ -51,9 +52,9 @@ const introduction = [
         '<p>构建成功后，最后一行 <code>Built</code> 给出输出位置和 SHA-256。目录里应有 <code>oddward.exe</code> 和 <code>licenses/</code>。前者直接运行 <code>cmd/launcher</code>，后者包含随程序分发的许可声明。</p>' +
         '<p>这个命令省略了 <code>-Version</code>，开发版会跳过更新检查，默认也没有配置遥测接收地址。需要验证启动桩和版本目录时，参见<a href="#docs/packaging/stage">检查安装布局</a>。' + file('scripts/build-launcher.ps1', '构建脚本') + '</p>'],
       ['isolation', '用独立目录启动',
-        '<p>下面的命令会在仓库内创建测试档案。<code>Join-Path</code> 从当前目录生成绝对路径，便于从不同终端重复打开同一个档案。</p>' +
+        '<p>先从系统托盘退出正在运行的开发版，再用下面的命令创建测试档案。<code>Join-Path</code> 从当前目录生成绝对路径，便于从不同终端重复打开同一个档案。</p>' +
         commands(["$previewDir = Join-Path $PWD 'artifacts/dev-profile'", 'New-Item -ItemType Directory -Force $previewDir | Out-Null', '& ./artifacts/native-launcher/oddward.exe -data-dir $previewDir']) +
-        '<p>看到启动器窗口后，切换一次外观设置，关闭进程，再运行最后一行。确认外观保留，并在 <code>artifacts/dev-profile</code> 找到 <code>oddward.db</code>。如果窗口没有出现，先<a href="#docs/debug/profile">检查路径</a>。</p>' +
+        '<p>首次启动后，先确认已生成 <code>artifacts/dev-profile/oddward.db</code>。如果文件或窗口没有出现，先<a href="#docs/debug/profile">排查启动问题</a>。确认后切换外观，从托盘退出，再运行最后一行，检查外观设置是否保留。</p>' +
         '<p class="notice"><strong>隔离范围</strong>　<code>-data-dir</code> 指定启动器数据库、配置和缓存的位置。若要验证游戏文件写入，另备独立可写副本。界面预览可以直接使用合成数据。</p>'],
       ['linux', '在 Linux 编译',
         '<p>在 Linux x86_64 准备 Go 1.27.3 与 GTK 4，在仓库根目录执行以下命令。第一条生成本机程序，第二条交叉编译 Proton 前缀中使用的 Windows 登录助手。</p>' +
@@ -93,7 +94,7 @@ const introduction = [
   },
 ];
 
-const testing = [
+const testing: Article[] = [
   {
     id: 'playtime-dev', title: '给撤销操作写边界测试',
     intro: '删除一条游玩记录后，可以在 10 秒内撤销。恰好第 10 秒点下去，应该恢复吗？这篇练习用两次只差一纳秒的点击验证截止条件。',
@@ -190,7 +191,7 @@ const testing = [
         commands(["pwsh -File scripts/go.ps1 test -count=1 -v ./internal/launcher/state -run '^TestPlayTimeConcurrentLoadDoesNotStrandBusyOrErrorBanner$'"]) +
         '<p>打开' + file('internal/launcher/state/playtime_test.go#L106', '并发刷新测试') + '，在下列事件对应的分支设断点。初次打开面板并加载完成后，<code>LoadRequest</code> 已经是 1，<code>ActionRequest</code> 仍为 0。</p>' +
         table(['断点', '单步执行后应该看到什么'], [
-          [file('internal/launcher/state/playtime.go#L293', '确认删除'), '<code>Busy</code> 变为真，<code>ActionRequest</code> 增至 1。删除请求的 <code>Token</code> 为 1。'],
+          [file('internal/launcher/state/playtime.go#L300', '确认删除'), '<code>Busy</code> 变为真，<code>ActionRequest</code> 增至 1。删除请求的 <code>Token</code> 为 1。'],
           [file('internal/launcher/state/playtime.go#L172', '插入刷新'), '<code>LoadRequest</code> 增至 2。加载完成时删除还在进行，<code>Busy</code> 仍为真。'],
           [file('internal/launcher/state/playtime.go#L331', '删除完成'), '事件编号 1 与 <code>ActionRequest</code> 匹配。清除 <code>Busy</code>，显示通知，再发一次加载请求，<code>LoadRequest</code> 增至 3。'],
         ]) +
@@ -207,6 +208,7 @@ const testing = [
         '<p><code>SKIP: TestRenderStation</code> 表示测试进程读到的 <code>ODDWARD_STATION_OUT</code> 为空。若提示无法创建文件，检查它指向的目录是否已存在、是否可写。运行<a href="#docs/testing/preview">完整的预览命令</a>，将设置变量和测试放在同一个终端里。</p>' +
         '<p>另一套 <code>TestRenderMockStateFrames</code> 使用 <code>ODDWARD_STATES_OUT</code>。检查目标用例名旁的 <code>PASS</code> 和文件修改时间，避免把上次输出当成本次预览。</p>'],
       ['profile', '指定数据目录后窗口没出现',
+        '<p>如果只唤起了原来的窗口，先从系统托盘退出开发版，再带上 <code>-data-dir</code> 启动。' + file('cmd/launcher/main.go#L73', '单实例检查') + ' 在读取数据目录前执行，已有实例会继续使用原来的档案。</p>' +
         '<p>' + file('cmd/launcher/main.go#L706', 'nativeDataPaths') + ' 会拒绝相对路径。回到仓库根目录，在 PowerShell 里按下面的方式生成路径。</p>' +
         commands(["$previewDir = Join-Path $PWD 'artifacts/dev-profile'", '[System.IO.Path]::IsPathFullyQualified($previewDir)', 'Test-Path -LiteralPath $previewDir -PathType Container']) +
         '<p>第一项应为 <code>True</code>。若第二项为 <code>False</code>，先<a href="#docs/build/isolation">创建目录并启动开发版</a>。如果是在安装版第一次启动时退回旧版本，转到<a href="#docs/storage/schema">首帧回退流程</a>。</p>'],
@@ -214,7 +216,7 @@ const testing = [
   },
 ];
 
-const maintenance = [
+const maintenance: Article[] = [
   {
     id: 'storage', title: '数据库迁移与版本回退',
     intro: 'Windows 安装版更新时，启动桩能退回旧程序，但两个版本共用一个数据库。如果新版已经建好表、还没显示窗口就退出，旧程序还能保存修改吗？',
@@ -315,7 +317,7 @@ const maintenance = [
   },
 ];
 
-export const developerSections = [
+export const developerSections: ArticleGroup[] = [
   { name: '开发入门', pages: introduction },
   { name: '测试与调试', pages: testing },
   { name: '维护与贡献', pages: maintenance },

@@ -5,7 +5,7 @@ import CalendarCheck from 'kubai-icons-react/line/icons/calendar-check';
 import ChartLine from 'kubai-icons-react/line/icons/chart-line';
 import UserStar from 'kubai-icons-react/line/icons/user-star';
 import Clock from 'kubai-icons-react/line/icons/clock';
-import { asset } from './links.js';
+import { asset } from './links';
 import brand from '../../internal/branding/symbol.svg' with { type: 'file' };
 import cover0 from '../../docs/screenshots/oddward-v1.0.0-cover.png' with { type: 'file' };
 import cover1 from '../../docs/screenshots/oddward-v0.5.1-cover.png' with { type: 'file' };
@@ -19,8 +19,6 @@ import record from '../../artifacts/website/screens/record.png' with { type: 'fi
 import playtime from '../../artifacts/website/screens/playtime.png' with { type: 'file' };
 
 export const symbol = asset(brand);
-export const setup = 'https://github.com/nerv-base/Oddward/releases/download/v1.0.0/oddward-1.0.0-setup.exe';
-export const appImage = 'https://github.com/nerv-base/Oddward/releases/download/v1.0.0/Oddward-1.0.0-x86_64.AppImage';
 export const covers = [
   { src: cover0, version: '1.0.0', artist: '25℃', pixiv: '102284126', alt: 'Oddward 1.0.0 封面插画，作者 25℃' },
   { src: cover1, version: '0.5.1', artist: '微桑', pixiv: '11714216', alt: 'Oddward 0.5.1 封面插画，作者 微桑' },
@@ -70,4 +68,4 @@ export const scenes = [
     src: asset(playtime), focus: [275, 340], alt: '游玩时长、近七天趋势与年度热力图',
     icon: <Clock aria-hidden="true"/>,
   },
-];
+] as const;

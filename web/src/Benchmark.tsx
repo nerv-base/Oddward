@@ -2,10 +2,11 @@ import { useState } from 'react';
 import { motion } from 'motion/react';
 import NumberFlow from '@number-flow/react';
 import { LineSparkline } from '@bklit/ui';
-import { useReduced } from './movement.jsx';
+import { useReduced } from './movement';
 
 // 每列按 Oddward、官方启动器排列。图表、读数和明细表使用同一份实测数据。
-const rounds = [
+type Pair = [oddward: number, official: number];
+const rounds: [startup: Pair, memory: Pair, cpu: Pair][] = [
   [[0.208, 2.720], [118.4, 327.7], [0.03, 0.47]],
   [[0.216, 2.430], [123.1, 316.4], [0.04, 0.62]],
   [[0.170, 2.444], [129.9, 343.3], [0.06, 0.55]],
@@ -23,13 +24,13 @@ const metrics = [
     return { name, data, median:data.toSorted((a,b) => a-b)[2] };
   }),
 }));
-const numeric = value => value;
+const numeric = (value: number) => value;
 
-function Metric({ metric, round }) {
+function Metric({ metric, round }: { metric: (typeof metrics)[number]; round: number | null }) {
   const {title,unit,digits,suffix = '',products} = metric;
   const [entered,setEntered] = useState(false);
   const reduced = useReduced();
-  const values = products.map(product => product.data[round] ?? product.median);
+  const values = products.map(product => round === null ? product.median : product.data[round]);
   const format = {minimumFractionDigits:digits, maximumFractionDigits:digits};
   return <motion.figure className={entered ? 'entered' : ''} viewport={{once:true, amount:.24}} onViewportEnter={() => setEntered(true)}>
     <figcaption>{title} <span>{unit}</span></figcaption>
@@ -45,13 +46,13 @@ function Metric({ metric, round }) {
           <span aria-hidden="true"><NumberFlow value={values[i]} locales="en-US" format={format} animated={!reduced} suffix={suffix}/></span>
         </b>
       </div>
-      <div className="bar" style={{'--length':values[i]/Math.max(...values)*100+'%'}}/>
+      <div className="bar" style={{ '--length': `${values[i] / Math.max(...values) * 100}%` }}/>
     </div>)}
   </motion.figure>;
 }
 
 export function Benchmark() {
-  const [round, setRound] = useState(null);
+  const [round, setRound] = useState<number | null>(null);
   return (
     <section className="wrap" id="bench" aria-labelledby="bench-title">
       <div className="bench-intro">
