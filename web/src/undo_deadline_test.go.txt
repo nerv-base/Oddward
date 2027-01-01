@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package state
+
+import (
+	"testing"
+	"time"
+)
+
+func TestPlayTimeUndoAtDeadline(t *testing.T) {
+	deadline := time.Unix(110, 0)
+	m := Model{Overlay: OverlayPlayTime}
+	m.PlayTime.UndoID = 17
+	m.PlayTime.UndoUntil = deadline
+
+	// 比截止时间早一纳秒，请求仍然有效。
+	e := Event{Kind: PlayTimeUndo, Now: deadline.Add(-time.Nanosecond)}
+	pending, fx := Reduce(m, e)
+	if len(fx) != 1 || fx[0].Kind != EffectPlayTimeUndo ||
+		fx[0].PlayTime.SessionID != 17 || !pending.PlayTime.Busy {
+		t.Fatalf("截止前应恢复会话 17，得到 %+v", fx)
+	}
+
+	// 复用原始模型，避免 Busy 提前挡住这次点击。
+	e.Now = deadline
+	next, fx := Reduce(m, e)
+	if len(fx) != 0 || next.PlayTime.Busy {
+		t.Fatalf("恰好到期仍发出请求 %+v", fx)
+	}
+}

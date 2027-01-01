@@ -291,7 +291,17 @@ Windows 安装版从已有的 Schema 8 至 13 升到 14 时，先应用新增表
 
 开发构建或未配置更新公钥时禁用更新（仍可在关于页查看更新日志）。镜像仅影响下载地址，不跳过签名、哈希或路径检查。签名私钥不进入源码和构建输出。
 
+## 官网与文档站
+
+官网和文档站使用独立的 React 前端。入口 [web/src/main.jsx](../web/src/main.jsx) 按域名选择首页或文档，文档以 `#docs/文章/小节` 定位。使用指南和开发指南分别维护在 `articles.js`、`development.js`，目录、页内导航和本地搜索共用这两份数据。桌面启动器仍由 Go 与 MyGo Native UI 构建。
+
+[Website 工作流](../.github/workflows/website.yml) 在 Windows 上通过 `scripts/go.ps1` 运行三个原生渲染测试，只使用合成数据。原始预览保存在忽略的 `artifacts/website/screens/`。Bun 按显式导入打包七个演示场景、版本封面、品牌图形和站点插画，输出到 `web/dist/`。PR 运行构建及浏览器测试，主线相关变更和显式发布分支 `pages` 的推送通过 GitHub Actions 部署到 `oddward.org`。
+
+GitHub Pages 为每个仓库配置一个域名。文档域名 `docs.oddward.org` 由 [oddward-docs](https://github.com/nerv-base/oddward-docs) 的 `main` 分支根目录托管，内容来自 [web/docs/](../web/docs/)。它从官网加载固定入口 `site.js`、`site.css` 和图标，插图路径相对脚本解析。文档内容随官网同步更新。若修改入口 HTML 或 CNAME，同步更新该仓库的对应文件。Cloudflare 根域使用指向 GitHub Pages 的 A 记录，文档子域通过 CNAME 指向 `nerv-base.github.io`，均为仅 DNS 模式。
+
 ## 依赖与许可
+
+网站使用 Bun 1.4.5，直接依赖锁定在 [web/package.json](../web/package.json)，传递依赖锁定在 [web/bun.lock](../web/bun.lock)。React、Motion、Base UI、Radix UI、Bklit UI、Kubai Icons 和 NumberFlow 采用 MIT，highlight.js 采用 BSD-3-Clause，Fontsource 的 Barlow、Fraunces 与 IBM Plex Sans 采用 OFL-1.1，测试使用的 Playwright Core 采用 Apache-2.0。网站构建和部署所用的 setup-bun、upload-pages-artifact、deploy-pages 采用 MIT 并固定到提交。构建按实际打包依赖收集声明，连同 Sunbeam、Motion Primitives 和 coss ui 许可输出为 `THIRD_PARTY_NOTICES.txt`。
 
 `release.yml` 统一解析版本和公告，Windows 签名步骤独占更新私钥。Linux 构建复用 `linux.yml`。汇总作业用 `actions/download-artifact` v8.0.2（MIT，工作流固定到提交）取回两端产物，使用 `updatesign verify` 和客户端解包逻辑复核签名、摘要、更新包及逐文件哈希，核对 Linux 四包清单与随包公告，生成跨平台校验清单。仅创建草稿的作业具有仓库写权限。
 

@@ -1,0 +1,160 @@
+/* 文档与首页共用主题、字体和导航栏。 */
+.doc-only, .reading #navigation, .reading .menu, .reading footer, .guide-mobile { display: none }
+.reading { overflow-x: clip; --header: 72px; --top: calc(var(--header) + 40px); scroll-padding-top: var(--top); scroll-behavior: auto }
+.reading header {
+  width: 100%; height: var(--header); padding: 0 max(4vw,(100% - 1296px)/2);
+  gap: clamp(24px,3vw,56px); position: sticky; top: 0; border-bottom: 1px solid var(--border); background: var(--background);
+}
+.reading .doc-only, .guide-mobile button, .query, .breadcrumb, .downloads a { display: flex; align-items: center }
+#guide-search { background: var(--flat-face); padding: 7px 10px 7px 14px; border-radius: 12px; gap: 9px; font-weight: 400; color: var(--muted-foreground) }
+#guide-search:hover { background: var(--flat-face-hover); color: var(--foreground) }
+#guide-search kbd, .query button { color: var(--muted-foreground); border: 1px solid var(--border); padding: 2px 7px; background: var(--background); border-radius: 6px; font: 500 12px/1.5 var(--sans); margin-left: 20px }
+.guide-links { margin-left: auto; gap: clamp(16px,2.4vw,36px); color: var(--muted-foreground) }
+.guide-links a { position: relative; padding: 8px 0 }
+.guide-links [aria-current] i { height: 3px; background: var(--accent); border-radius: 4px; position: absolute; bottom: 0; inset-inline: 0 }
+.guide-links a:hover, .guide-links a[aria-current] { color: var(--foreground) }
+.guide-grid {
+  width: min(92%,1296px); margin: 0 auto;
+  display: grid; grid-template-columns: clamp(202px,17vw,245px) minmax(0,1fr) clamp(166px,15vw,218px);
+  align-items: start; column-gap: clamp(34px,4.5vw,86px);
+}
+#guide-menu, #outline { position: sticky; top: var(--header); max-height: calc(100dvh - var(--header)); overflow-y: auto; padding-block: 44px; scrollbar-width: thin; scrollbar-color: var(--border) transparent; overscroll-behavior: contain }
+#guide-menu { border-right: 1px solid var(--border); height: calc(100dvh - var(--header)); padding-right: clamp(14px,2vw,30px) }
+#guide-menu section + section { margin-top: 26px }
+#guide-menu h2, #outline h2 { font-size: 14px; margin: 0 0 10px 12px; line-height: 1.5 }
+#guide-menu a, #outline a { display: block; padding: 7px 12px; font-size: 14px; color: var(--muted-foreground); outline-offset: -2px }
+#guide-menu a { border-radius: 9px; margin-top: 1px }
+#guide-menu a:hover { background: var(--flat-face) }
+#guide-menu [aria-current] { font-weight: 500; color: var(--accent); background: var(--muted); position: relative }
+#guide-menu [aria-current] i { height: 16px; width: 3px; position: absolute; top: calc(50% - 8px); left: 0; background: var(--accent); border-radius: 4px }
+#outline h2 { margin-left: 0 }
+#outline a { font-size: 13px; border-left: 1px solid var(--border); padding: 6px 0 6px 15px }
+#outline a:hover, #outline [aria-current] { color: var(--accent) }
+#outline [aria-current] { border-color: var(--accent); box-shadow: inset 1px 0 var(--accent); font-weight: 500 }
+.reader { min-width: 0; padding: 44px 0 100px; font-size: 16px; line-height: 1.9; overflow-wrap: anywhere }
+.breadcrumb { font-size: 13px; color: var(--muted-foreground); gap: 8px; line-height: 1.6 }
+.breadcrumb a:hover { color: var(--foreground) }
+.breadcrumb svg { width: 12px; height: 12px }
+.reader h1 { margin: 14px 0; font: 600 clamp(32px,3vw,42px)/1.28 var(--sans); letter-spacing: -.035em }
+.reader h1:focus, .reader h2:focus { outline: none }
+.reader p { color: inherit; max-width: none; margin: 12px 0 }
+.reader .summary { color: var(--muted-foreground); font-size: 17px; line-height: 1.85; margin: 0 }
+.reader section { margin-top: 32px; border-top: 1px solid var(--border); padding-top: 28px }
+.reader h2 { font-size: 23px; margin-bottom: 16px; letter-spacing: -.02em }
+.reader h2 a:is(:hover,:focus-visible)::after { content: ' #'; font-weight: 400; color: var(--muted-foreground) }
+.reader li + li { margin-top: 5px }
+.reader li::marker { font-weight: 600 }
+.reader ul, .reader ol { padding-left: 1.4em; margin: 12px 0 }
+.reader :is(p,li,td,th) a { font-weight: 500; text-decoration: underline; text-underline-offset: 4px; text-decoration-color: var(--accent); text-decoration-thickness: 2px }
+.reader :is(p,li,td,th) a:hover { background: var(--primary); color: var(--ink-900) }
+.reader strong { font-weight: 600 }
+.reader p:has(>strong:only-child) { margin: 18px 0 -6px }
+.reader .notice { padding: 14px 18px; margin: 20px 0; border-inline-start: 3px solid var(--accent); background: var(--flat-face); border-radius: 0 10px 10px 0; font-size: 15px }
+.reader :is(p,li) code { box-decoration-break: clone }
+.reader table { width: 100%; margin: 18px 0; text-align: left; border-spacing: 0; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; font-size: 15px; line-height: 1.65; font-variant-numeric: tabular-nums }
+.reader th, .reader td { padding: 12px 14px; vertical-align: top; border-top: 1px solid var(--border) }
+.reader th { font-weight: 500 }
+.reader thead th { border: none; background: var(--flat-face); color: var(--muted-foreground); font-size: 14px }
+.reader tbody th { min-width: 6.6em; width: 26% }
+.reader .numbers tbody th { width: 38% }
+.reader .numbers :is(td,th:not(:first-child)) { text-align: center }
+.reader td code, .reader th code { line-height: inherit; font-size: .94em; padding: 0; background: transparent }
+.reader blockquote { margin: 20px 0; padding: 2px 20px; border-left: 3px solid var(--accent); color: var(--muted-foreground) }
+.reader .result { display: grid; gap: 5px; padding-left: 16px; border-left: 2px solid var(--accent); color: var(--muted-foreground); font-size: 15px; margin: 18px 0 }
+.reader .result b { font-size: 13px; line-height: 1.5; font-weight: 500; color: var(--accent) }
+.reader .result samp { font: 14px/1.65 Consolas, monospace; white-space: pre-wrap; color: var(--foreground) }
+.reader code { background: var(--flat-face); padding: 2px 5px; border-radius: 5px; font: 14px/1.8 Consolas, monospace }
+.code-bar { margin-top: 18px; display: flex; align-items: center; justify-content: space-between; color: #abb6c7; background: #1b2431; font: 500 13px/1.5 var(--sans); padding: 6px 12px 6px 18px; border: 1px solid #2b3646; border-radius: 12px 12px 0 0 }
+.code-bar button { display: flex; gap: 6px; align-items: center; padding: 6px 9px; color: var(--primary); border-radius: 8px }
+.code-bar svg { width: 15px; height: 15px; vertical-align: middle }
+.code-bar button:hover { background: #78e8c516 }
+.reader pre { max-width: 100%; margin: 0 0 18px; overflow: auto; padding: 16px 18px; border: 1px solid #2b3646; border-top: none; border-radius: 0 0 12px 12px; background: #0d121b; color: var(--ink-50); tab-size: 2; scrollbar-width: thin; scrollbar-color: #354153 transparent }
+.reader .code-bar + pre { white-space: pre-wrap; overflow-wrap: anywhere }
+.reader pre code { display: block; background: none; padding: 0; font-size: 14px; line-height: 1.7 }
+.reader pre[data-language="Go"] { white-space: pre; tab-size: 3 }
+.reader pre :is(.hljs-keyword,.hljs-built_in,.hljs-type) { color: #83e9ce }
+.reader pre :is(.hljs-number,.hljs-literal,.hljs-variable) { color: #ffbd8a }
+.reader pre :is(.hljs-title,.hljs-function,.hljs-params) { color: #9dc8ff }
+.reader pre .hljs-comment { color: #9daac0 }
+.reader pre .hljs-string { color: #dfda9e }
+.downloads { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin: 18px 0 }
+.downloads a { gap: 14px; padding: 16px 20px; background: var(--card); border: 1px solid var(--border); border-radius: 14px; font: 500 18px/1.35 var(--sans); box-shadow: var(--shadow-2) }
+.downloads a:hover, .paging a:hover { border-color: var(--muted-foreground) }
+.downloads small { display: block; font-size: 13px; color: var(--muted-foreground); font-weight: 400; margin-top: 4px }
+.downloads a > :last-child { margin-left: auto }
+.downloads a > svg:first-child { width: 23px; height: 23px }
+.reader figure { background: none; margin: 22px 0 0; padding: 0 }
+.reader figure img { width: 100%; height: auto; display: block; border-radius: 14px; box-shadow: var(--shadow-2) }
+.reader figcaption { text-align: center; margin: 10px 0; font-size: 13px; color: var(--muted-foreground); font-weight: 400 }
+.paging { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px; margin-top: 44px }
+.paging a { display: block; font-weight: 500; padding: 15px 20px; border: 1px solid var(--border); border-radius: 14px }
+.paging small { display: block; color: var(--muted-foreground); font-size: 13px; font-weight: 400 }
+.paging [rel=next] { grid-column: 2; text-align: right }
+
+/* 搜索对话框使用浏览器的焦点圈定和 Esc 关闭行为。 */
+#search-dialog { position: fixed; top: 0; left: 0; right: 0; z-index: 22; width: min(92vw,580px); max-height: 84dvh; margin: min(14dvh,120px) auto 0; background: var(--card); color: var(--foreground); box-shadow: var(--shadow-5); border: 1px solid var(--border); border-radius: 20px; overflow: hidden }
+.modal-backdrop.search-backdrop { background: var(--ink-900); opacity: .48 }
+.query { padding: 14px 20px; border-bottom: 1px solid var(--border) }
+.query input { border: 0; background: none; padding: 5px 0; font: 16px/1.5 var(--sans); width: 100%; min-width: 0; color: inherit; outline: 0 }
+.query:focus-within { border-color: var(--accent) }
+#results { padding: 10px; overflow-y: auto; max-height: min(58dvh,420px); overscroll-behavior: contain }
+#results p { margin: 14px; font-size: 14px }
+#results a { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 13px; border-radius: 10px; font-size: 15px }
+#results a:hover { background: var(--flat-face) }
+#results [aria-selected=true] { background: var(--muted); box-shadow: inset 3px 0 var(--accent) }
+#results small { font-size: 13px; color: var(--muted-foreground) }
+/* 桌面可以从顶栏切换文档，窄屏菜单保留所有入口。 */
+@media (min-width: 881px) {
+  #guide-menu:has(.developer-section [aria-current]) section:not(.developer-section) { display: none }
+  #guide-menu:has(.developer-section [aria-current]) section:not(.developer-section) + .developer-section { margin-top: 0 }
+}
+@media (max-width: 1070px) {
+  .guide-grid { grid-template-columns: 202px minmax(0,1fr) }
+  #outline, #guide-search kbd { display: none }
+  #guide-search { padding: 9px 12px }
+}
+@media (max-width: 880px) {
+  .reading .guide-links { display: none }
+  #guide-search { margin-left: auto }
+  .reading header { gap: 10px }
+  .downloads a { padding: 14px }
+}
+@media (max-width: 760px) {
+  .reading { --header: 62px; --top: 130px }
+  .reading header { gap: 4px; padding-inline: 5% }
+  .guide-grid { display: block; width: 90%; max-width: 640px }
+  .guide-mobile { display: flex; align-items: center; justify-content: space-between; position: sticky; top: var(--header); z-index: 4; padding: 0 5%; background: var(--background); border-bottom: 1px solid var(--border); font-size: 14px }
+  .guide-mobile a { color: var(--muted-foreground) }
+  .guide-mobile button { gap: 8px; height: 46px }
+  #guide-menu { position: fixed; display: none; z-index: 3; top: calc(var(--header) + 46px); left: 0; width: 100%; height: auto; max-height: calc(100dvh - var(--header) - 46px); background: var(--background); padding: 24px 5% 50px; border: none; box-shadow: var(--shadow-5) }
+  #guide-menu.open { display: block; animation: arrive .32s var(--ease-out) }
+  #guide-menu a { padding-block: 10px; font-size: 15px }
+  .reader { padding-block: 30px 56px }
+  .reader h1 { margin: 10px 0 12px; font-size: 30px }
+  .reader .summary { font-size: 16px }
+  .reader h2 { font-size: 21px }
+  .reader section { margin-top: 24px; padding-top: 24px }
+  .paging { gap: 10px }
+  .paging a { padding: 10px; font-size: 14px }
+  .reader table { font-size: 14px }
+  .reader th, .reader td { padding: 10px 8px }
+  .reader thead th { font-size: 13px }
+  .reader tbody th { min-width: 5.6em; width: auto }
+  .reader pre { padding: 12px }
+  .reader pre code { font-size: 13px }
+  .downloads { gap: 10px }
+}
+@media (max-width: 510px) {
+  .reader .numbers :is(th,td) { font-size: 13px; padding: 10px 5px }
+  .reader .numbers tbody th { min-width: 0; width: auto }
+  .reader .numbers code { white-space: nowrap }
+  .reader .numbers thead th { font-size: 12px }
+  #guide-search span, .downloads a > svg:first-child { display: none }
+  #guide-search { padding: 10px; background: none }
+  .downloads a { gap: 4px; padding: 13px; font-size: 16px }
+  .downloads small { font-size: 12px }
+  #results small { font-size: 12px; text-align: right }
+}
+@media (max-width: 370px) {
+  .downloads { grid-template-columns: 1fr }
+}

@@ -9,6 +9,8 @@
 [![Listed in Awesome NTE](https://raw.githubusercontent.com/zzstar101/awesome-nte/main/assets/badge-listed.svg)](https://github.com/zzstar101/awesome-nte)
 [![Listed on Awesome MyGo](https://awesomemygo.dev/badge.svg)](https://awesomemygo.dev/apps/oddward)
 
+[官网](https://oddward.org/) · [使用文档](https://docs.oddward.org/) · [开发者文档](https://docs.oddward.org/#docs/build)
+
 [下载安装](https://github.com/nerv-base/Oddward/releases/latest) · [界面截图](#界面截图) · [开始使用](#开始使用) · [从源码构建](#从源码构建) · [问题反馈](https://github.com/nerv-base/Oddward/issues)
 
 </div>
@@ -166,6 +168,21 @@ pwsh -File scripts/build-launcher.ps1
 ```
 
 这组命令生成开发版，启动器自更新处于关闭状态。分发构建产物时请保留随附的许可证并提供对应源码。工具链位置、自更新条件和打包流程见[构建与发布](docs/building.md)。
+
+## 官网与文档站
+
+两站共用 [web/](web/) 中的 React 代码。开发环境使用 Windows、上面的 Go 工具链、Bun 1.4.5 和 Edge。从仓库根目录执行，渲染命令用合成数据生成七个演示场景。
+
+```powershell
+Set-Location web
+bun install --frozen-lockfile --ignore-scripts
+bun run render
+bun run build
+bun run test
+bun run dev
+```
+
+本地预览地址为 [首页](http://127.0.0.1:3000/) 和 [文档](http://127.0.0.1:3000/#docs/start)。修改原生界面后重新执行 `bun run render`。部署入口与域名配置见[架构说明](docs/architecture.md#官网与文档站)。
 
 ## 反馈与贡献
 

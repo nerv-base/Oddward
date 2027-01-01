@@ -12,6 +12,14 @@ directory. Paths in the tables below are relative to that license directory.
 `Oddward.LICENSE.txt` is also copied there at build time from the repository's
 `LICENSE`.
 
+## Website and documentation
+
+The website build collects the [license texts for its bundled dependencies](https://oddward.org/THIRD_PARTY_NOTICES.txt),
+including the Sunbeam, Motion Primitives and coss ui notices. The three album
+covers are the release illustrations credited to [25℃](https://www.pixiv.net/users/102284126),
+[微桑](https://www.pixiv.net/users/11714216) and [Doge](https://www.pixiv.net/users/20234873).
+The footer uses an AI-generated fan illustration of Nitsa.
+
 ## Linux packages
 
 DEB, RPM and both Arch packages install the program licenses and notices in
