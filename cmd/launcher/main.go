@@ -102,7 +102,11 @@ func main() {
 		}()
 		log.Printf("oddward started version=%s", buildinfo.Version)
 	}
-	db, err := database.Open(context.Background(), database.Options{Path: filepath.Join(dataRoot, database.FileName)})
+	executable, err := os.Executable()
+	if err != nil {
+		log.Fatal(err)
+	}
+	db, err := openLauncherDatabase(context.Background(), dataRoot, executable)
 	if err != nil {
 		log.Fatalf("launcher database unavailable: %v", err)
 	}
@@ -112,10 +116,6 @@ func main() {
 		}
 	}()
 	store, err := launchsettings.NewStore(db, settingsPath)
-	if err != nil {
-		log.Fatal(err)
-	}
-	executable, err := os.Executable()
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -692,6 +692,15 @@ func main() {
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func openLauncherDatabase(ctx context.Context, dataRoot, executable string) (*database.DB, error) {
+	// 已安装的旧启动桩只会切换程序目录，回退时仍打开同一个数据库。
+	_, _, err := updateIdentity(executable, buildinfo.Version, buildinfo.UpdatePublicKey)
+	return database.Open(ctx, database.Options{
+		Path:               filepath.Join(dataRoot, database.FileName),
+		DeferSchemaVersion: err == nil,
+	})
 }
 
 func nativeDataPaths(override string) (settings, cache string, err error) {

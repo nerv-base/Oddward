@@ -24,9 +24,7 @@ import (
 //go:embed migrations/*.sql
 var migrationFiles embed.FS
 
-// migration is one versioned, checksummed section of the schema. Migrations are
-// applied in version order inside a transaction that also bumps user_version, so
-// an interrupted upgrade either applies completely or not at all.
+// 每段迁移的序号和校验和与 SQL 变更在同一事务中记录。
 type migration struct {
 	version  int
 	name     string
@@ -91,92 +89,123 @@ func loadMigrations() ([]migration, error) {
 	return migrations, nil
 }
 
-// migrate brings the file from current to the version this build writes.
-func (db *DB) migrate(ctx context.Context, current int) (bool, error) {
-	migrations, err := loadOnce()
-	if err != nil {
-		return false, err
-	}
-	latest := migrations[len(migrations)-1].version
-	if current > latest {
-		return false, fmt.Errorf("%w: file is version %d, this build writes %d; keep the launcher that upgraded it", ErrFutureSchema, current, latest)
-	}
-	var pending []migration
-	applied := make(map[int]string, current)
-	if current > 0 {
-		rows, err := db.write.QueryContext(ctx, "SELECT version, checksum FROM schema_migrations ORDER BY version")
-		if err != nil {
-			return false, classify(err, "read applied migrations")
-		}
-		for rows.Next() {
-			var version int
-			var checksum string
-			if err := rows.Scan(&version, &checksum); err != nil {
-				rows.Close()
-				return false, classify(err, "read applied migrations")
-			}
-			applied[version] = checksum
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return false, classify(err, "read applied migrations")
-		}
-		rows.Close()
-	}
-	for _, m := range migrations {
-		if m.version <= current {
-			if got, ok := applied[m.version]; !ok || got != m.checksum {
-				return false, fmt.Errorf("%w: migration %d does not match the recorded checksum", ErrCorrupt, m.version)
-			}
-			continue
-		}
-		pending = append(pending, m)
-	}
-	if len(pending) == 0 {
-		return false, nil
-	}
-	if current > 0 {
-		if err := db.backupBeforeMigration(ctx, current); err != nil {
-			return false, err
-		}
-	}
-	for _, m := range pending {
-		if err := db.applyMigration(ctx, m); err != nil {
-			return false, err
-		}
-	}
-	return true, nil
+// 版本 8 是首个公开的 SQLite 版本。9 到 14 只新增表、索引和有默认值的列，
+// 已发布的旧版可继续读写。以后增加迁移时必须重新核对这个范围。
+func compatibleUpgrade(from, to int) bool {
+	return from >= 8 && from < to && to == 14
 }
 
-// applyMigration executes one migration and records it atomically.
-func (db *DB) applyMigration(ctx context.Context, m migration) error {
-	return db.Tx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		// A second launcher process may have applied this migration while this
-		// one waited for the write lock. The version is re-read inside the
-		// transaction that already holds it, so the schema body can never run
-		// twice and fail on existing tables.
+type migrationReader interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+// schema_migrations 记录实际执行的迁移，user_version 是已确认的版本。
+// 即使升级中断，超出已确认版本的记录也要逐个校验，不能跳过空洞或未知迁移。
+func verifiedMigrations(ctx context.Context, q migrationReader, current int, migrations []migration) (int, error) {
+	if current > len(migrations) {
+		return 0, fmt.Errorf("%w: file is version %d, this build writes %d; keep the launcher that upgraded it", ErrFutureSchema, current, len(migrations))
+	}
+	if current == 0 {
+		return 0, nil
+	}
+	rows, err := q.QueryContext(ctx, "SELECT version, checksum FROM schema_migrations ORDER BY version")
+	if err != nil {
+		return 0, classify(err, "read applied migrations")
+	}
+	defer rows.Close()
+	count := 0
+	for rows.Next() {
 		var version int
-		if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
-			return fmt.Errorf("database: read schema version before %s: %w", m.name, err)
+		var checksum string
+		if err := rows.Scan(&version, &checksum); err != nil {
+			return 0, classify(err, "read applied migrations")
 		}
-		if version >= m.version {
+		if version > len(migrations) {
+			return 0, fmt.Errorf("%w: unknown migration %d", ErrFutureSchema, version)
+		}
+		if version != count+1 {
+			return 0, fmt.Errorf("%w: migration %d out of sequence, expected %d", ErrCorrupt, version, count+1)
+		}
+		if checksum != migrations[count].checksum {
+			return 0, fmt.Errorf("%w: migration %d does not match the recorded checksum", ErrCorrupt, version)
+		}
+		count++
+	}
+	if err := rows.Err(); err != nil {
+		return 0, classify(err, "read applied migrations")
+	}
+	if count != current && !compatibleUpgrade(current, count) {
+		return 0, fmt.Errorf("%w: version %d has %d recorded migrations", ErrCorrupt, current, count)
+	}
+	return count, nil
+}
+
+func (db *DB) migrate(ctx context.Context, current int) error {
+	migrations, err := loadOnce()
+	if err != nil {
+		return err
+	}
+	applied, err := verifiedMigrations(ctx, db.write, current, migrations)
+	if err != nil || current == len(migrations) {
+		return err
+	}
+	if current > 0 && applied < len(migrations) {
+		if err := db.backupBeforeMigration(ctx, current); err != nil {
+			return err
+		}
+	}
+	deferVersion := db.opts.DeferSchemaVersion && compatibleUpgrade(current, len(migrations))
+	if applied == len(migrations) && deferVersion {
+		return nil
+	}
+	return db.applyMigrations(ctx, migrations, deferVersion)
+}
+
+// 取得写锁后重新核对已执行的迁移。整个批次一起提交，任一步失败时旧版仍可打开原库。
+func (db *DB) applyMigrations(ctx context.Context, migrations []migration, deferVersion bool) error {
+	var version int
+	err := db.Tx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+			return classify(err, "read schema version before migration")
+		}
+		applied, err := verifiedMigrations(ctx, tx, version, migrations)
+		if err != nil {
+			return err
+		}
+		for _, m := range migrations[applied:] {
+			if _, err := tx.ExecContext(ctx, m.body); err != nil {
+				return fmt.Errorf("database: migration %s failed: %w", m.name, err)
+			}
+			if _, err := tx.ExecContext(ctx,
+				"INSERT INTO schema_migrations(version, name, checksum, applied_at) VALUES(?, ?, ?, ?)",
+				m.version, m.name, m.checksum, db.now().UnixNano()); err != nil {
+				return fmt.Errorf("database: record migration %s: %w", m.name, err)
+			}
+		}
+		if deferVersion || version == len(migrations) {
 			return nil
 		}
-		if _, err := tx.ExecContext(ctx, m.body); err != nil {
-			return fmt.Errorf("database: migration %s failed: %w", m.name, err)
-		}
-		if _, err := tx.ExecContext(ctx,
-			"INSERT INTO schema_migrations(version, name, checksum, applied_at) VALUES(?, ?, ?, ?)",
-			m.version, m.name, m.checksum, db.now().UnixNano()); err != nil {
-			return fmt.Errorf("database: record migration %s: %w", m.name, err)
-		}
-		// user_version is stored in the database header and is updated inside the
-		// same transaction, so a rollback leaves the old version in place.
-		if _, err := tx.ExecContext(ctx, "PRAGMA user_version = "+strconv.Itoa(m.version)); err != nil {
-			return fmt.Errorf("database: set schema version %d: %w", m.version, err)
-		}
-		return nil
+		version = len(migrations)
+		_, err = tx.ExecContext(ctx, "PRAGMA user_version = "+strconv.Itoa(version))
+		return err
 	})
+	if err == nil {
+		db.version.Store(int64(version))
+	}
+	return err
+}
+
+// ConfirmSchema 仅在启动桩已确认本次启动后调用。若进程在这一步前退出，下次
+// 启动从校验过的迁移记录继续，保留回退期间旧版写入的数据。
+func (db *DB) ConfirmSchema(ctx context.Context) error {
+	if !db.opts.DeferSchemaVersion || db.Version() == SchemaVersion() {
+		return nil
+	}
+	migrations, err := loadOnce()
+	if err != nil {
+		return err
+	}
+	return db.applyMigrations(ctx, migrations, false)
 }
 
 // backupBeforeMigration keeps a verified copy of the current file before the
@@ -190,7 +219,7 @@ func (db *DB) backupBeforeMigration(ctx context.Context, from int) error {
 	if err := ensureDataDir(dir, true); err != nil {
 		return err
 	}
-	dest := filepath.Join(dir, fmt.Sprintf("pre-migration-v%d-%s.db", from, db.now().UTC().Format("20060102T150405")))
+	dest := filepath.Join(dir, fmt.Sprintf("pre-migration-v%d-%s.db", from, db.now().UTC().Format("20060102T150405.000000000")))
 	if err := db.Backup(ctx, dest); err != nil {
 		return fmt.Errorf("database: back up before upgrading schema from %d: %w", from, err)
 	}

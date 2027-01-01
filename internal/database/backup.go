@@ -36,7 +36,10 @@ func (db *DB) Backup(ctx context.Context, dest string) (err error) {
 		return err
 	}
 	db.mu.Lock()
-	_, err = db.write.ExecContext(ctx, "VACUUM INTO ?", clean)
+	version, err := db.userVersion(ctx)
+	if err == nil {
+		_, err = db.write.ExecContext(ctx, "VACUUM INTO ?", clean)
+	}
 	db.mu.Unlock()
 	if err != nil {
 		return classify(err, "backup")
@@ -49,7 +52,7 @@ func (db *DB) Backup(ctx context.Context, dest string) (err error) {
 	if err := protectFile(clean); err != nil {
 		return err
 	}
-	return Verify(ctx, clean, db.version)
+	return Verify(ctx, clean, version)
 }
 
 // Verify opens a database file read-only and checks that it is structurally

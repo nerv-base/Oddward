@@ -6,17 +6,172 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nerv-base/Oddward/internal/buildinfo"
 	"github.com/nerv-base/Oddward/internal/database"
+	"github.com/nerv-base/Oddward/internal/launcher"
+	"github.com/nerv-base/Oddward/internal/launcher/state"
 	"github.com/nerv-base/Oddward/internal/launchsettings"
+	"github.com/nerv-base/Oddward/internal/netcfg"
 	"github.com/nerv-base/Oddward/internal/selfupdate"
 )
+
+// 用历史版本实际收录的迁移建库。回退时严格按旧版的版本上限和校验和打开，
+// 避免用新版 Open 自动迁移，从而掩盖旧版启动失败。
+func openPreviousDatabase(t *testing.T, path string, version int) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite", filepath.ToSlash(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	var current int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&current); err != nil {
+		t.Fatal(err)
+	}
+	if current > version {
+		t.Fatalf("旧版无法打开数据库：文件版本 %d，旧版最高支持 %d", current, version)
+	}
+	for n := 1; n <= version; n++ {
+		files, err := filepath.Glob(fmt.Sprintf("../../internal/database/migrations/%04d_*.sql", n))
+		if err != nil || len(files) != 1 {
+			t.Fatalf("迁移 %d：%v，%v", n, files, err)
+		}
+		body, err := os.ReadFile(files[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := fmt.Sprintf("%x", sha256.Sum256(body))
+		if n <= current {
+			var got string
+			if err := db.QueryRow("SELECT checksum FROM schema_migrations WHERE version=?", n).Scan(&got); err != nil || got != sum {
+				t.Fatalf("旧版迁移 %d 校验失败：%s，%v", n, got, err)
+			}
+			continue
+		}
+		if _, err := db.Exec(string(body)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec("INSERT INTO schema_migrations VALUES(?,?,?,1)", n, filepath.Base(files[0]), sum); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d", n)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return db
+}
+
+func TestRollbackAcrossSQLiteVersions(t *testing.T) {
+	prior := buildinfo.Version
+	t.Cleanup(func() { buildinfo.Version = prior })
+	for _, tc := range []struct {
+		version string
+		schema  int
+	}{{"0.4.2", 8}, {"0.5.0", 9}, {"0.5.1", 12}} {
+		t.Run(tc.version, func(t *testing.T) {
+			root := t.TempDir()
+			path := filepath.Join(root, database.FileName)
+			oldDir := installedApp(t, root, tc.version)
+			if err := selfupdate.MarkHealthy(oldDir); err != nil {
+				t.Fatal(err)
+			}
+			old := openPreviousDatabase(t, path, tc.schema)
+			if _, err := old.Exec("INSERT INTO app_meta VALUES('example','before')"); err != nil {
+				t.Fatal(err)
+			}
+			if err := old.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			// 新版已经能使用新增的表和列，但在首帧之前异常退出。
+			buildinfo.Version = "1.0.0"
+			newDir := installedApp(t, root, buildinfo.Version)
+			start := func(exe string, _ []string) (<-chan error, error) {
+				exit := make(chan error, 1)
+				if filepath.Dir(exe) == newDir {
+					db, err := openLauncherDatabase(t.Context(), root, exe)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := db.Exec(t.Context(), "SELECT layout FROM voicepack_txns, playtime_session_deletions LIMIT 0"); err != nil {
+						t.Fatal(err)
+					}
+					if err := db.Close(); err != nil {
+						t.Fatal(err)
+					}
+					exit <- errors.New("首帧前退出")
+					return exit, nil
+				}
+				fallback := openPreviousDatabase(t, path, tc.schema)
+				if _, err := fallback.Exec("UPDATE app_meta SET value='fallback' WHERE key='example' AND value='before'"); err != nil {
+					t.Fatal(err)
+				}
+				if err := fallback.Close(); err != nil {
+					t.Fatal(err)
+				}
+				return exit, nil
+			}
+			app, err := selfupdate.Launch(root, nil, start, time.Second)
+			if err != nil || app.Dir != oldDir {
+				t.Fatalf("回退到 %q：%v", app.Dir, err)
+			}
+
+			// 修复版重新启动，复用已完成的迁移，并读到回退期间的写入。
+			buildinfo.Version = "1.0.1"
+			fixed := installedApp(t, root, buildinfo.Version)
+			exe := filepath.Join(fixed, selfupdate.AppExe)
+			db, err := openLauncherDatabase(t.Context(), root, exe)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			var value string
+			if err := db.QueryRow(t.Context(), "SELECT value FROM app_meta WHERE key='example'").Scan(&value); err != nil || value != "fallback" {
+				t.Fatalf("回退期间的写入丢失：%q，%v", value, err)
+			}
+			s := launcher.NewShell(state.InitialNormal())
+			defer s.Dispose()
+			selfUpdate(s, exe, root, db, netcfg.New(netcfg.Default(), nil), nil, launchsettings.Settings{})
+			if s.Shown == nil {
+				t.Fatal("安装版没有注册首帧回执")
+			}
+			// 同名目录阻止写入健康标记，此时仍要能回退。
+			marker := filepath.Join(fixed, ".healthy")
+			if err := os.Mkdir(marker, 0700); err != nil {
+				t.Fatal(err)
+			}
+			s.Shown()
+			if db.Version() != tc.schema {
+				t.Fatalf("健康标记写入失败时数据库版本变为 %d", db.Version())
+			}
+			if err := os.Remove(marker); err != nil {
+				t.Fatal(err)
+			}
+			s.Shown()
+			var version int
+			if err := db.QueryRow(t.Context(), "PRAGMA user_version").Scan(&version); err != nil || version != database.SchemaVersion() || db.Version() != version {
+				t.Fatalf("首帧后数据库版本 %d，%v", version, err)
+			}
+			backups, err := filepath.Glob(filepath.Join(root, "backups", "pre-migration-*.db"))
+			if err != nil || len(backups) != 1 {
+				t.Fatalf("重试升级应复用第一次的备份：%v，%v", backups, err)
+			}
+			if err := database.Verify(t.Context(), backups[0], tc.schema); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
 
 // TestRollbackKeepsBothBuildsData is the release-level contract of the SQLite
 // move. A new build migrates the user's files, writes the same files back as

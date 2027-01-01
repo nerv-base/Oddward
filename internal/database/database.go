@@ -100,6 +100,9 @@ type Options struct {
 	ReadOnly bool
 	// NoBackup suppresses the automatic pre-migration backup. Only tests set it.
 	NoBackup bool
+	// DeferSchemaVersion 让安装版在首帧确认前保留旧版可读的 user_version。
+	// 只适用于已核对过向后兼容性的迁移，成功启动后调用 ConfirmSchema。
+	DeferSchemaVersion bool
 	// Now overrides the clock used for migration bookkeeping. Tests set it.
 	Now func() time.Time
 }
@@ -108,7 +111,7 @@ type Options struct {
 type DB struct {
 	path    string
 	opts    Options
-	version int
+	version atomic.Int64
 	write   *sql.DB
 	read    *sql.DB
 	// mu serialises write transactions in this process. SQLite already allows a
@@ -157,7 +160,7 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 			db.closePools()
 			return nil, err
 		}
-		db.version = version
+		db.version.Store(int64(version))
 		return db, nil
 	}
 
@@ -195,18 +198,9 @@ func (db *DB) prepare(ctx context.Context, existed bool) error {
 			return err
 		}
 	}
-	applied, err := db.migrate(ctx, version)
-	if err != nil {
+	db.version.Store(int64(version))
+	if err := db.migrate(ctx, version); err != nil {
 		return err
-	}
-	if applied {
-		current, err := db.userVersion(ctx)
-		if err != nil {
-			return err
-		}
-		db.version = current
-	} else {
-		db.version = version
 	}
 	return db.protectFiles()
 }
@@ -300,7 +294,7 @@ func (db *DB) Path() string { return db.path }
 func (db *DB) Dir() string { return filepath.Dir(db.path) }
 
 // Version returns the schema version currently stored in the file.
-func (db *DB) Version() int { return db.version }
+func (db *DB) Version() int { return int(db.version.Load()) }
 
 // Writer returns the single-connection pool used for writes. Callers that need
 // several statements to be atomic must use Tx instead of this pool.

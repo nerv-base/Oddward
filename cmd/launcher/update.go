@@ -106,6 +106,13 @@ func selfUpdate(s *launcher.Shell, executable, cacheRoot string, db *database.DB
 			log.Printf("could not mark version healthy: %v", err)
 			return
 		}
+		// 先让启动桩确认首帧，再结束数据库兼容期。中途退出时下次启动可以重试。
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := db.ConfirmSchema(ctx); err != nil {
+			log.Printf("could not confirm database schema: %v", err)
+			return
+		}
 		if err := selfupdate.Prune(layout.Root, layout.Dir); err != nil {
 			log.Printf("could not remove old versions: %v", err)
 		}
