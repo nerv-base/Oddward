@@ -279,7 +279,11 @@ Windows 前台默认从一个重建任务开始。系统确认工作卷没有寻
 
 ## 自更新
 
-Windows 和 Linux 发行版通过 `selfupdate.Updater.Check` 从同一个 Latest Release 获取清单和签名。校验仓库、内置公钥签名和版本后，两个平台共用更新提示、忽略版本和公告偏好。Linux 发行构建注入 `main.linuxRelease=1`，仅向更新器传入版本号。`UpdateState.External` 隐藏 Windows ZIP 大小，将下载操作转到已验签版本的 GitHub 发行页。随包公告相对于可执行文件位于 `../share/doc/oddward/release-notes.md`，插画使用 XDG 缓存。获取其他版本的公告失败时使用其已验签摘要。
+Windows 和 Linux 发行版通过 `selfupdate.Updater.Check` 读取 `https://dl.oddward.org/updates/latest.json`。[Worker](../web/cdn/origin.ts) 将大陆请求重定向到 EdgeOne。全球入口与大陆回源都从 GitHub Latest 读取 `update.json` 和 `update.json.sig`，将两份原文按 `manifest`、`signature` 字符串成对缓存 120 秒。大陆重定向地址中的时间段每 120 秒更新一次，避免共享节点延长缓存期。回源允许当前和上一个时间段，跨边界的请求也能完成。客户端拆开响应后用内置公钥验证清单原文，再校验仓库和版本。连通性诊断探测同一首选入口。
+
+Windows 的正式版更新包地址由已验签的版本、包摘要和文件名构造，沿用官网下载镜像的对象键。清单或 ZIP 获取、校验失败时依次尝试 `?mirror=global` 和 GitHub Releases。每次尝试单独验证，ZIP 连续 25 秒无进度会切换线路。用户取消或本地文件写入失败时停止。手动启用 GitHub 镜像时，清单和包直接使用交给 `netcfg` 改写的 GitHub 地址。
+
+两个平台共用更新提示、忽略版本和公告偏好。Linux 发行构建注入 `main.linuxRelease=1`，仅向更新器传入版本号。`UpdateState.External` 隐藏 Windows ZIP 大小，将下载操作转到已验签版本的 GitHub 发行页。随包公告相对于可执行文件位于 `../share/doc/oddward/release-notes.md`，插画使用 XDG 缓存。获取其他版本的公告失败时使用其已验签摘要。
 
 Windows 正式安装按版本目录存放文件。更新先验签、逐文件校验，再完成可恢复的版本切换。启动桩在新版首次启动时监测进程退出和 `.healthy` 标记。若在等待期内先检测到异常退出，则标记新版失败并尝试上一个可用版本。
 
@@ -297,13 +301,13 @@ Windows 安装版从已有的 Schema 8 至 13 升到 14 时，先应用新增表
 
 [Website 工作流](../.github/workflows/website.yml) 收到正式版的 `release.published` 事件后，通过 `workflow_dispatch` 触发 `main` 上的构建。只有触发任务持有 `actions: write`。草稿和预发布跳过此步骤。主线相关改动、发布分支 `pages` 的推送和手动部署复用同一流程，发布构建串行执行。
 
-每次 CI 构建先运行 [bun run sync](../web/release.ts)，核对 GitHub Latest 的正式版标签、发行页和五种安装包的实际下载地址。脚本从发行公告读取插画署名，按版本匹配仓库内的封面，把结果原子写入忽略的 `artifacts/website/release.ts`。两站共享这份静态数据。本地开发首次缺少数据时自动生成，后续运行 `bun run sync` 刷新。
+每次 CI 构建先运行 [bun run sync](../web/release.ts)，核对 GitHub Latest 的正式版标签、发行页、Windows 自更新 ZIP 和五种安装包的实际下载地址。优先同步自更新 ZIP，下载菜单只展示五种安装包。脚本从发行公告读取插画署名，按版本匹配仓库内的封面，把结果原子写入忽略的 `artifacts/website/release.ts`。两站共享这份静态数据。本地开发首次缺少数据时自动生成，后续运行 `bun run sync` 刷新。
 
 [下载镜像](../web/mirror.ts) 的对象键为 `releases/vX.Y.Z/<SHA-256>/<文件名>`。同一版本替换附件会生成新地址。`main` 和 `pages` 部署时，只有同步步骤接收 R2 配置。遇到缺失的对象，脚本从 GitHub 下载并核对长度和 SHA-256，用 Bun 的 S3 客户端写入 `oddward-dl`。PR 和未配置密钥的本地构建只读取公开文件。脚本逐包下载两条线路的文件，按 GitHub 发布摘要校验后再生成链接。大陆线路校验失败时该包固定走全球线路，全球线路不可用或缺少摘要时使用 GitHub 原始地址。
 
 - `dl.oddward.org` 是 R2 自定义域名。Cloudflare 缓存规则只匹配该域名的 `/releases/`，成功响应的边缘缓存期为一年，304 沿用缓存策略，其他 3xx 和错误响应不缓存。
 - Cloudflare 单条重定向规则将这个前缀下来自 `CN` 的请求用 302 转到 `https://download.nerv-base.com/oddward` 加原路径。查询串 `mirror=cn` 或 `mirror=global` 可分别指定大陆或全球线路，重定向时丢弃查询串。
-- 腾讯云 EdgeOne 从 `origin-dl.nerv-base.com` 回源。[回源 Worker](../web/cdn/origin.ts) 只接管 `/oddward/releases/*`，保留分段与条件请求头，通过 `?mirror=global` 读取同一份 R2 对象，避免循环跳转。修改 Worker 时，在 `web/cdn` 下执行 `bun install --frozen-lockfile --ignore-scripts`、`bun run cf deploy --dry-run` 和 `bun run cf deploy`。日常发版只同步安装包。
+- 腾讯云 EdgeOne 从 `origin-dl.nerv-base.com` 回源。[回源 Worker](../web/cdn/origin.ts) 在共享域名接管 `/oddward/releases/*` 和 `/oddward/updates/*`，在 `dl.oddward.org` 接管 `/updates/*`。安装包和 ZIP 保留分段与条件请求头，通过 `?mirror=global` 读取同一份 R2 对象，避免循环跳转。修改 Worker 时，在 `web/cdn` 下执行 `bun install --frozen-lockfile --ignore-scripts`、`bun run cf deploy --dry-run` 和 `bun run cf deploy`。
 
 Windows 作业先严格检查 TypeScript，再通过 `scripts/go.ps1` 运行三个使用合成数据的原生渲染测试。预览保存在忽略的 `artifacts/website/screens/`。Bun 将站点和资源输出到 `web/dist/`。PR 验证到浏览器测试，部署分支通过所有检查后再发布到 `oddward.org`。
 

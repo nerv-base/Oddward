@@ -278,7 +278,8 @@ const maintenance: Article[] = [
         '<p>维护者为版本准备 <code>docs/releases/vX.Y.Z.md</code>。附注标签的正文用作签名清单中的纯文本摘要。发行页和随包公告优先使用 Markdown 文件，缺少时回退到摘要。' + file('docs/releases/v1.0.0.md', '查看 1.0 公告') + '</p>' +
         '<p>两个平台的正式构建都会写入版本号与 <code>https://api.oddward.org</code>。Windows 发行脚本默认带上该地址，独立开发脚本默认关闭接入。Linux 发行配置由 <code>ODDWARD_RELEASE</code> 与公告路径控制。运行时由用户设置决定<a href="#docs/privacy/telemetry">是否参加匿名统计</a>。</p>' +
         '<p>在 Actions 中手动运行 ' + file('.github/workflows/release.yml', 'Release') + '，可以拿到签名演练构件。新建发行标签会创建 GitHub 草稿，带预发行后缀的标签会标为预发布，维护者核对后发布。</p>' +
-        '<p>发布正式版后，<a href="' + repo + '/actions/workflows/website.yml">Website</a> 从主分支重建官网和文档站。同步脚本将 GitHub Latest 的五个安装包镜像到 R2，逐包校验 Cloudflare 与腾讯云 EdgeOne 的文件长度和 SHA-256。某条线路校验失败时，该包会回退到全球线路或 GitHub。补齐安装包或恢复镜像后，从 <code>main</code> 手动重跑 Website。</p>'],
+        '<p>发布正式版后，<a href="' + repo + '/actions/workflows/website.yml">Website</a> 从主分支重建官网和文档站。同步脚本先镜像 Windows 自更新 ZIP，再镜像五个安装包，逐包校验 Cloudflare 与腾讯云 EdgeOne 的文件长度和 SHA-256。补齐安装包或恢复镜像后，从 <code>main</code> 手动重跑 Website。</p>' +
+        '<p>验收自更新时，检查 <code>dl.oddward.org/updates/latest.json</code> 返回的清单和签名是否与 GitHub Latest 一致。两份原文一起缓存 120 秒。Windows 和 Linux 都会验签，Windows 还会按清单中的版本号和摘要下载 ZIP。线路或校验异常时，启动器会尝试全球线路，再回退到 GitHub。</p>'],
       ['verify', '验证签名演练构件',
         '<p>以演练版本 <code>0.0.0-rc.1</code> 为例。将 <code>oddward-0.0.0-rc.1-signed</code> 解压到 <code>artifacts/signed</code>，将同一次运行的 <code>release-inputs</code> 解压到 <code>artifacts/release-inputs</code>。</p>' +
         '<p>签名构件共十项。Windows 包括安装器、应用 ZIP、<code>update.json</code> 和 <code>update.json.sig</code>。Linux 包括四种软件包。另有 <code>release-notes.md</code> 和覆盖其他九项的 <code>SHA256SUMS.txt</code>。</p>' +

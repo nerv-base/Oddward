@@ -41,6 +41,71 @@ test('EdgeOne 条件请求返回 304 时仍保留不可变缓存，错误响应�
   }
 });
 
+const latestURL = 'https://dl.oddward.org/updates/latest.json';
+const edgeOrigin = 'https://origin-dl.nerv-base.com/oddward/updates/';
+const edgeDownload = 'https://download.nerv-base.com/oddward/updates/';
+
+test('清单只在公共入口分流，国内回源不重定向，拒绝任意路径和写入', async () => {
+  const now = spyOn(Date, 'now').mockReturnValue(120000 * 15000000 + 119999);
+  try {
+    const redirect = await worker.fetch(new Request(latestURL + '?mirror=cn'));
+    expect(redirect.status).toBe(302);
+    expect(redirect.headers.get('Location')).toBe(edgeDownload + '15000000/latest.json');
+    expect(redirect.headers.get('Cache-Control')).toBe('no-store');
+    now.mockReturnValue(120000 * 15000001);
+    const cn = Object.assign(new Request(latestURL), { cf: { country: 'CN' } });
+    expect((await worker.fetch(cn)).headers.get('Location')).toBe(edgeDownload + '15000001/latest.json');
+    expect((await worker.fetch(new Request(edgeOrigin + '14999999/latest.json'))).status).toBe(404);
+  } finally {
+    now.mockRestore();
+  }
+  for (const request of [new Request(latestURL + '/other'), new Request(latestURL, { method: 'POST' }),
+    new Request('https://other.invalid/updates/latest.json')]) {
+    expect((await worker.fetch(request)).status).toBe(404);
+  }
+});
+
+test('短缓存同一组清单与签名，保留原文，回源失败时不缓存', async () => {
+  const manifest = '{\n  "notes": "测试"\n}';
+  const signature = 'test\n';
+  const upstream = spyOn(globalThis, 'fetch');
+  const cache = new Map<string, Response>();
+  Object.defineProperty(globalThis, 'caches', { configurable: true, value: { open: async () => ({
+    match: async (key: string) => cache.get(key)?.clone(),
+    put: async (key: string, value: Response) => cache.set(key, value),
+  }) } });
+  try {
+    upstream.mockResolvedValue(new Response(null, { status: 503 }));
+    const error = await worker.fetch(new Request(latestURL));
+    expect(error.status).toBe(502);
+    expect(error.headers.get('Cache-Control')).toBe('no-store');
+    expect(cache.size).toBe(0);
+    upstream.mockClear();
+    upstream.mockImplementation(Object.assign(async (input: RequestInfo | URL) => {
+      if (input === repo + '/releases/latest/download/update.json') return new Response(manifest);
+      if (input === repo + '/releases/latest/download/update.json.sig') return new Response(signature);
+      throw new Error('来源地址不符');
+    }, { preconnect: fetch.preconnect }));
+    const global = Object.assign(new Request(latestURL + '?mirror=global'), { cf: { country: 'CN' } });
+    const response = await worker.fetch(global);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('public, max-age=120');
+    expect(await response.json()).toEqual({ manifest, signature });
+    const head = await worker.fetch(new Request(latestURL, { method: 'HEAD' }));
+    expect(head.status).toBe(200);
+    expect(head.body).toBeNull();
+    expect(upstream).toHaveBeenCalledTimes(2);
+    const window = Math.floor(Date.now() / 120000);
+    for (const slot of [window, window - 1]) {
+      const origin = await worker.fetch(new Request(edgeOrigin + slot + '/latest.json?mirror=cn'));
+      expect(await origin.json()).toEqual({ manifest, signature });
+    }
+  } finally {
+    Reflect.deleteProperty(globalThis, 'caches');
+    upstream.mockRestore();
+  }
+});
+
 function published(version: string): Release {
   const tag = 'v' + version;
   const names = [
@@ -79,7 +144,7 @@ test('正式版取 GitHub 公布的实际五包地址、更新日志和封面署
   expect(result.covers[0]).toMatchObject({ artist: '示例作者', pixiv: '123' });
 });
 
-test('只镜像五种安装包，按版本与摘要分址，第二次同步复用已验证的对象', async () => {
+test('镜像五种安装包和自更新 ZIP，下载菜单只列安装包，第二次同步复用已验证的对象', async () => {
   const latest = published('1.10.0');
   const history = [published('1.9.0'), published('1.8.0')];
   const objects = new Map<string, Uint8Array>();
@@ -99,7 +164,7 @@ test('只镜像五种安装包，按版本与摘要分址，第二次同步复�
   for (let run = 0; run < 2; run++) {
     const result = await selectRelease(latest, history, () => true, mirror);
     expect(Object.values(result.packages)).toEqual(names.map(name => cdn + 'v1.10.0/' + hash + '/' + name));
-    expect(uploads.sort()).toEqual(names.map(name => 'releases/v1.10.0/' + hash + '/' + name).sort());
+    expect(uploads.sort()).toEqual(latest.assets.map(asset => 'releases/v1.10.0/' + hash + '/' + asset.name).sort());
     expect(result.release).toBe(latest.html_url);
   }
 });
@@ -206,7 +271,7 @@ test('源文件缺摘要、大小或哈希不符时不上传，上传后仍须�
       if (key.endsWith(rpm.name)) throw new Error('upload');
     },
   });
-  expect(uploads.sort()).toEqual(latest.assets.slice(3, 5).map(a => 'releases/v1.10.0/' + hash + '/' + a.name).sort());
+  expect(uploads.sort()).toEqual(latest.assets.slice(3).map(a => 'releases/v1.10.0/' + hash + '/' + a.name).sort());
   expect(Object.values(result.packages)).toEqual(latest.assets.slice(0, 5).map(a => a.browser_download_url));
 });
 
@@ -219,7 +284,7 @@ test('拒绝草稿、预发布、带后缀的标签和非本仓库的链接', as
 
 test('缺包、上传未完成、空包、版本混用与重复包都中止部署', async () => {
   const latest = published('2.3.4');
-  for (let index = 0; index < 5; index++) {
+  for (let index = 0; index < latest.assets.length; index++) {
     const assets = latest.assets.filter((_, i) => i !== index);
     await expect(selectRelease({ ...latest, assets }, [], () => true)).rejects.toThrow(/安装包/);
   }

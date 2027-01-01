@@ -17,18 +17,19 @@ import (
 
 // connectivityTargets 返回四个被诊断服务的官方公开 HTTPS 地址，
 // 顺序固定为资源、公告、更新、塔吉多。
-func connectivityTargets() [4]string {
+func connectivityTargets(client *http.Client) [4]string {
+	updater := selfupdate.Updater{HTTP: client, Repository: buildinfo.Repository}
 	return [4]string{
 		launcherfiles.VersionURL,
 		news.OfficialOrigin,
-		"https://github.com/" + buildinfo.Repository + "/releases/latest/download/" + selfupdate.ManifestAsset,
+		updater.CheckURL(),
 		news.TajiduoAPIOrigin,
 	}
 }
 
 // CheckConnectivity 由用户点击触发，只探测官方公开 HTTPS 站点是否可达。
 func CheckConnectivity(ctx context.Context, client *http.Client) [4]bool {
-	return checkConnectivityTargets(ctx, client, connectivityTargets())
+	return checkConnectivityTargets(ctx, client, connectivityTargets(client))
 }
 
 // connectivityProbeTimeout 是单个服务的探测限时，只回答「能否连上」，

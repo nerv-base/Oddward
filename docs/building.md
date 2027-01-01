@@ -204,7 +204,7 @@ pwsh -File scripts/build-release.ps1 -Version X.Y.Z
 
 **官网与文档站**　将新封面放在 `docs/screenshots/oddward-vX.Y.Z-cover.png`，公告按 [v1.0.0 示例](releases/v1.0.0.md) 引用这张图并保留 `[@作者](https://www.pixiv.net/users/数字ID)` 署名。图片和署名齐全时，首页自动展示最近三张可用唱片封面。没有新图时沿用历史封面与原署名。
 
-正式发布并设为 GitHub Latest 后，[Website 工作流](../.github/workflows/website.yml) 在 `main` 上重建两个站点。同步步骤检查 Windows 安装器和四种 Linux 包。若 GitHub 缺包、上传未完成或来源地址不符，线上继续提供上次成功部署的版本。补齐后，在 Actions → Website → Run workflow 选择 `main` 重跑。
+正式发布并设为 GitHub Latest 后，[Website 工作流](../.github/workflows/website.yml) 在 `main` 上重建两个站点。同步步骤检查 Windows 自更新 ZIP、安装器和四种 Linux 包。若 GitHub 缺包、上传未完成或来源地址不符，线上继续提供上次成功部署的版本。补齐后，在 Actions → Website → Run workflow 选择 `main` 重跑。
 
 镜像上传使用仓库 Actions Secrets `ODDWARD_R2_ACCOUNT_ID`、`ODDWARD_R2_ACCESS_KEY_ID`、`ODDWARD_R2_SECRET_ACCESS_KEY`。后两项来自 Cloudflare R2 的 S3 凭据，权限限定为 `oddward-dl` 桶的 Object Read & Write。轮换后重跑 Website，检查同步日志和下载菜单。若单条线路失败，网站会按包选用通过校验的全球线路或 GitHub。恢复后重跑即可复用已上传的文件。分流和手动验收参数见[官网与文档站](architecture.md#官网与文档站)。
 
@@ -224,4 +224,4 @@ pwsh -File scripts/build-release.ps1 -Version X.Y.Z
 
 Windows 安装版先验证签名和逐文件哈希，再切换版本目录，启动失败时可回退。Linux 发行版验签后提示用户打开相应版本的发行页，按安装渠道手动升级。开发构建或缺少公钥时不会接受更新。
 
-当前更新源为 [nerv-base/Oddward Releases](https://github.com/nerv-base/Oddward/releases)。GitHub 镜像只改变传输地址，不跳过签名或哈希校验。
+发布源为 [nerv-base/Oddward Releases](https://github.com/nerv-base/Oddward/releases)。验收时检查 Website 同步日志中 `oddward-X.Y.Z-app.zip` 的两条线路校验结果。分别访问 `https://dl.oddward.org/updates/latest.json?mirror=cn` 和 `?mirror=global`，核对响应中的 `manifest`、`signature` 解码后与发行附件的原文一致。清单缓存期为 120 秒。签名、下载失败或镜像尚未就绪时的回退顺序见[自更新](architecture.md#自更新)。

@@ -40,12 +40,13 @@ function downloads(item: Release) {
     deb: find('oddward_' + version + '_amd64.deb'),
     rpm: find(new RegExp('^oddward-' + version.replaceAll('.', '[.]') + '-[0-9]+[.]x86_64[.]rpm$')),
     archive: find('oddward-' + version + '-linux-amd64.tar.gz'),
+    update: find('oddward-' + version + '-app.zip'),
   };
 }
 
 export async function selectRelease(latest: Release, history: Release[], hasCover: (file: string) => boolean, mirror?: Mirror) {
   if (!stable(latest)) throw new Error('需要已发布的 Oddward 正式版');
-  const files = downloads(latest);
+  const { update, ...files } = downloads(latest);
   const covers: { version: string; file: string; artist: string; pixiv: string; alt: string }[] = [];
   // 公告提供署名，图片只从仓库中同一标签对应的文件打包。
   for (const item of [latest, ...history]) {
@@ -61,6 +62,8 @@ export async function selectRelease(latest: Release, history: Release[], hasCove
   }
   if (covers.length < 3) throw new Error('找不到三张带作者署名的发行封面');
   // 所有来源校验通过后逐个处理，限制同时驻留内存的安装包数量。
+  // 优先同步启动器使用的 ZIP，其地址由客户端按签名清单构造。
+  await packageUrl(update, latest.tag_name, mirror);
   const packages = {} as Record<keyof typeof files, string>;
   for (const key of Object.keys(files) as (keyof typeof files)[]) {
     packages[key] = await packageUrl(files[key], latest.tag_name, mirror);
