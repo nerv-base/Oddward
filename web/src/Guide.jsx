@@ -274,11 +274,12 @@ export function Guide({ page, hash }) {
       (section || document.querySelector('.reader h1')).focus({preventScroll:true});
     }
     function repeat(event) {
-      const link = event.target.closest('a');
-      if (link?.hash === hash && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
-        event.preventDefault();
-        locate();
-      }
+      if (!hash || event.defaultPrevented || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      const link = event.target instanceof Element && event.target.closest('a');
+      // 仅重复点击本页当前锚点时手动定位，保留下载、跨站和新窗口导航。
+      if (!link || link.href !== location.href || link.target || link.hasAttribute('download')) return;
+      event.preventDefault();
+      locate();
     }
     locate();
     document.addEventListener('click',repeat);
