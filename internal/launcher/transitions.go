@@ -157,7 +157,8 @@ func (s *Shell) subpageArrival(content ui.Element, forward bool) {
 	if !forward {
 		dx = -dx
 	}
-	prefs := ui.Current().Preferences()
+	// 入场姿态只在挂载时确定，偏好变化不应重播转场。
+	prefs := ui.Untrack(ui.Current().Preferences)
 	fade := !prefs.HighContrast && !prefs.ReduceTransparency
 	transition := opaqueSubpageTransition
 	pose := style.X(dx)
@@ -227,7 +228,7 @@ func (s *Shell) overlayPanelMotionAttrs(enterPose, exitPose style.Attr) []style.
 	if !s.motion() {
 		return nil
 	}
-	prefs := ui.Current().Preferences()
+	prefs := ui.Untrack(ui.Current().Preferences)
 	if prefs.HighContrast || prefs.ReduceTransparency {
 		return nil
 	}

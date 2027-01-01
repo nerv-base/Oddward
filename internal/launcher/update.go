@@ -813,6 +813,7 @@ func changelogRangeBadge(u state.UpdateState) string {
 func (s *Shell) updateMarkdownSurface(c *ui.Context, coverMaxH float32, stripHero bool, padTop, padRight, padBottom, padLeft float32) {
 	sig := s.ensureSignals()
 	mdOpts := s.updateMarkdownOptions(c, coverMaxH)
+	ui.OnCleanup(mdOpts.ClearImages)
 	mdSource := func() string {
 		raw := sig.updateNotesMD.Get()
 		if !stripHero {

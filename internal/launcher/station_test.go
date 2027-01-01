@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/nerv-base/Oddward/internal/gacha"
@@ -593,6 +594,58 @@ func TestStationResourceLayout(t *testing.T) {
 	restore, restoreOK := tt.Find("游戏退出后恢复窗口")
 	if !hideOK || !restoreOK || restore.Y-hide.Y < 88 {
 		t.Errorf("常规设置行距过小 %+v %+v", hide, restore)
+	}
+}
+
+func TestStationControlsFollowWindowSize(t *testing.T) {
+	m := gameDataFixtureModel()
+	m.AccentFollow = false
+	s := NewShell(m)
+	defer s.Dispose()
+	tt := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill)).Children(func() {
+			s.quietIconButton("back", "返回", "\uE72B", false).Style(style.AlignSelf(style.Start))
+			s.roleResourceGrid2x2(m.CheckIn.Role, s.toneText())
+		})
+	}, 1280, 720)
+	defer tt.Close()
+	widths := func() (float32, float32) {
+		t.Helper()
+		button, ok := tt.AccessByRole(ui.RoleButton, "返回")
+		dial, found := tt.Find("本性像素图标")
+		if !ok || !found {
+			t.Fatal("未找到返回按钮或资源仪表")
+		}
+		return button.Bounds.W, dial.W
+	}
+	button, dial := widths()
+	tt.Resize(1024, 631)
+	if b, d := widths(); b >= button || d >= dial {
+		t.Errorf("窄窗应收起按钮图标并缩小仪表，宽度 %v/%v → %v/%v", button, dial, b, d)
+	}
+	tt.Resize(1280, 720)
+	if b, d := widths(); b != button || d != dial {
+		t.Errorf("恢复宽窗后宽度为 %v/%v", b, d)
+	}
+}
+
+func TestStationSleeveFollowsContrast(t *testing.T) {
+	tt := ui.NewTester(func() { stationSleeve(paper, albumBlue, stationDusk) }, 320, 180)
+	defer tt.Close()
+	before := tt.Image().RGBAAt(16, 16)
+	want := color.RGBA{albumBase.R, albumBase.G, albumBase.B, 255}
+	if sameColor(before, want, 1) {
+		t.Fatal("常规模式应显示渐变封面")
+	}
+	for _, prefs := range []ui.Preferences{{HighContrast: true}, {ReduceTransparency: true}} {
+		tt.SetPreferences(prefs)
+		if got := tt.Image().RGBAAt(16, 16); !sameColor(got, want, 1) {
+			t.Errorf("偏好 %+v 下未切换到不透明底色 %v", prefs, got)
+		}
+		tt.SetPreferences(ui.Preferences{})
+		if got := tt.Image().RGBAAt(16, 16); !sameColor(got, before, 1) {
+			t.Errorf("未恢复渐变封面 %v", got)
+		}
 	}
 }
 

@@ -15,7 +15,6 @@ import (
 
 func (s *Shell) gameBasicInformation() {
 	p := state.PresentDownload(s.Model)
-	compact := s.stationTheme() && ui.Current().Size().Get().Width < stationCompactWidth
 	pathInfo := func() {
 		row := ui.Row().Key("current-game-path").Style(style.Width(style.Fill), style.Gap(downloadGap), style.Align(style.Center))
 		if s.stationTheme() {
@@ -52,12 +51,11 @@ func (s *Shell) gameBasicInformation() {
 		ui.Box().Style(style.Width(style.Fill), style.Height(stationCoverHeight), style.Overflow(style.Clip), style.Radius(18), ui.GradientFill(ui.LinearGradient{From: s.tone().Mix(bezel, .85), To: albumBase, Angle: 100})).Children(func() {
 			ui.Box().Style(style.Position(style.Absolute), style.Right(0), style.Top(0), style.Bottom(0), style.Width(style.Percent(42))).PassThrough(true).Children(func() {
 				// 窄窗缩小唱片并右移，给路径与管理按钮留出独立的区域。
-				if compact {
+				ui.Show(compactStationWidth, func() {
 					cityDisc(-50, -15, stationCompactDisc, s.tone())
-				} else {
+				}, func() {
 					cityDisc(-74, -54, stationCoverDisc, s.tone())
-				}
-
+				})
 			})
 			ui.Column().Style(style.Width(style.Percent(57)), style.Padding(16, 20), style.Gap(10)).Children(func() {
 				ui.Row().Style(style.Align(style.Center), style.Gap(14)).Children(func() {

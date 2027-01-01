@@ -87,18 +87,24 @@ func (s *Shell) accentButton(key, label string) ui.Element {
 	return s.actionButton(key, label, "", s.tone(), s.onTone(), true)
 }
 
+func contrastBorder(normal, high style.Color) style.Attr {
+	c := ui.Current()
+	return style.BorderColor(func() style.Color {
+		if c.Preferences().HighContrast {
+			return high
+		}
+		return normal
+	})
+}
+
 func (s *Shell) actionButton(key, label, icon string, fill, fg style.Color, primary bool) ui.Element {
 	height, size, weight, pad := float32(40), float32(13), style.Weight(500), float32(16)
 	if primary {
 		height, size, weight, pad = 42, 14, 700, 22
 	}
-	border := style.Transparent
-	if ui.Current().Preferences().HighContrast {
-		border = fg
-	}
 	b := ui.ButtonBase().Key(key).Label(label).Style(
 		style.Height(height), style.Radius(stationButtonRadius), style.Padding(0, pad), style.Justify(style.Center),
-		style.Background(fill), style.TextColor(fg), style.BorderWidth(1), style.BorderColor(border),
+		style.Background(fill), style.TextColor(fg), style.BorderWidth(1), contrastBorder(style.Transparent, fg),
 		style.Hover(style.Background(fill.Mix(pureWhite, .09))),
 		style.Pressed(style.Background(fill.Mix(ink, .14))),
 		style.FocusVisible(style.BorderWidth(2), style.BorderColor(fg)),
@@ -106,13 +112,15 @@ func (s *Shell) actionButton(key, label, icon string, fill, fg style.Color, prim
 	b.Style(s.buttonMotion())
 	b.Children(func() {
 		text := func() { ui.Text(label).Style(style.FontSize(size), style.FontWeight(weight), style.SingleLine(true)) }
-		if icon == "" || !s.Model.StationLayout() || ui.Current().Size().Get().Width < stationCompactWidth {
+		if icon == "" || !s.Model.StationLayout() {
 			text()
 			return
 		}
-		ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-			glyph(icon, 16)
-			text()
+		ui.Show(compactStationWidth, text, func() {
+			ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+				glyph(icon, 16)
+				text()
+			})
 		})
 	})
 	return b
@@ -131,7 +139,6 @@ func (s *Shell) preferenceSwitchFor(key string, caption ui.Element, on, disabled
 	sig := ui.NewSignal(on)
 	tone := s.tone()
 	x, fill, knob := float32(3), stationSwitch, paper
-	border := style.Transparent
 	attrs := []style.Attr{style.Width(46), style.Height(28), style.Radius(14)}
 	if on {
 		x, fill, knob = 21, tone, pureWhite
@@ -139,10 +146,7 @@ func (s *Shell) preferenceSwitchFor(key string, caption ui.Element, on, disabled
 			knob = ink
 		}
 	}
-	if ui.Current().Preferences().HighContrast {
-		border = paper
-	}
-	attrs = append(attrs, style.Background(fill), style.BorderWidth(1), style.BorderColor(border), style.FocusVisible(style.BorderColor(paper)))
+	attrs = append(attrs, style.Background(fill), style.BorderWidth(1), contrastBorder(style.Transparent, paper), style.FocusVisible(style.BorderColor(paper)))
 	if !disabled {
 		hoverFill, pressFill := fill.Mix(paper, .15), fill.Mix(ink, .12)
 		if on {

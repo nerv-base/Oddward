@@ -191,19 +191,26 @@ func (s *Shell) updateMarkdownOptions(c *ui.Context, coverMaxH float32) *markdow
 		Theme:              th,
 		PreserveLineBreaks: false,
 		WrapCode:           true,
-		OnLink: func(dest string) {
-			if s.OpenURL == nil {
-				return
+		OnLink: func(dest string) bool {
+			if strings.HasPrefix(dest, "#") {
+				return false // 仅让 MyGo 处理文档内跳转。
 			}
 			trimmed := strings.TrimSpace(dest)
-			low := strings.ToLower(trimmed)
-			if strings.HasPrefix(low, "https://") || strings.HasPrefix(low, "http://") {
+			if s.OpenURL != nil && updateWebLink(trimmed) {
 				s.OpenURL(trimmed)
 			}
+			return true
 		},
-		LoadImage: func(rawURL string) (ui.ImageSource, error) {
-			// 行内图片由 MyGo 的文档实例持有，并由它向 UI 线程投递结果。
-			bmp, err := fetchUpdateImage(ctx, backend, rawURL)
+		LoadImage: func(loadCtx context.Context, rawURL string) (ui.ImageSource, error) {
+			// 文档更换由 MyGo 取消，弹窗或窗口关闭时也要立即停止。
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			loadCtx, cancel := context.WithCancel(loadCtx)
+			defer cancel()
+			stop := context.AfterFunc(ctx, cancel)
+			defer stop()
+			bmp, err := fetchUpdateImage(loadCtx, backend, rawURL)
 			if err != nil {
 				return nil, err
 			}
@@ -324,12 +331,16 @@ func isReleaseCoverCredit(plain string) bool {
 	return false
 }
 
+func updateWebLink(dest string) bool {
+	low := strings.ToLower(dest)
+	return (strings.HasPrefix(low, "https://") || strings.HasPrefix(low, "http://")) && ui.SafeToOpen(dest)
+}
+
 func firstMarkdownLink(in []parser.Inline) (label, dest string) {
 	for k := 0; k < len(in); k++ {
 		if in[k].Kind == parser.Link {
 			d := strings.TrimSpace(in[k].Dest)
-			low := strings.ToLower(d)
-			if strings.HasPrefix(low, "https://") || strings.HasPrefix(low, "http://") {
+			if updateWebLink(d) {
 				lbl := strings.TrimSpace(parser.PlainText(in[k+1 : in[k].Next]))
 				if lbl != "" {
 					return lbl, d

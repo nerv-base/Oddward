@@ -10,7 +10,7 @@ Summary: Unofficial launcher for Neverness to Everness (CN)
 License: GPL-3.0-or-later
 URL: https://github.com/nerv-base/Oddward
 ExclusiveArch: x86_64
-Requires: (gtk4 >= 4.14 or libgtk-4-1 >= 4.14)
+Requires: (gtk4 >= 4.6 or libgtk-4-1 >= 4.6)
 Requires: libvulkan.so.1()(64bit)
 
 %description

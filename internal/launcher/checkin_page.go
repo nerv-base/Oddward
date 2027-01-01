@@ -524,7 +524,7 @@ func (s *Shell) checkInTaskRow(data checkInPageData, k state.CheckInKind) {
 			})
 			if s.Model.StationLayout() {
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(5)).Children(func() {
-					ui.Text(title).Style(style.FontSize(20), style.FontWeight(700), style.TextColor(paper), style.SingleLine(true))
+					ui.Text(title).Style(style.FontSize(20), style.FontWeight(700), headingTrim, style.TextColor(paper), style.SingleLine(true))
 					ui.Text(caption).Style(style.FontSize(13), style.TextColor(muted), style.SingleLine(true)).Tooltip(caption)
 				})
 				s.checkInTaskButton(data, k, key)
@@ -725,7 +725,9 @@ func (s *Shell) roleResourceGrid(role state.CheckInRole, toneText style.Color) {
 // matrix divided strictly by 1px hairlines — zero inner boxes.
 func (s *Shell) roleResourceGrid2x2(role state.CheckInRole, toneText style.Color) {
 	if s.Model.StationLayout() {
-		s.stationResources(role, toneText)
+		ui.DynamicOn(compactStationWidth, func(compact bool) {
+			s.stationResources(role, toneText, compact)
+		})
 		return
 	}
 	companion := accentReadable(s.toneCompanion())

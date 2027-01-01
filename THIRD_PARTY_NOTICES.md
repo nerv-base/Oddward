@@ -52,7 +52,7 @@ list was checked against their Go package dependency closure with the
 | Component and pinned version | License | Included text |
 | --- | --- | --- |
 | Go runtime and standard library, `go1.27.3` | BSD-3-Clause with additional patent grant | `go/LICENSE.txt`, `go/PATENTS.txt` |
-| `github.com/egoist/mygo` `v1.0.0-beta.13` | MIT | `mygo/LICENSE.txt` |
+| `github.com/egoist/mygo` `v1.0.0-beta.20` | MIT | `mygo/LICENSE.txt` |
 | MyGo `internal/shader` and `internal/shaderir`, same release | Apache-2.0 | `mygo/shader-LICENSE.txt` |
 | `github.com/ebitengine/purego` `v0.11.1` | Apache-2.0 | `purego/LICENSE.txt` |
 | `github.com/go-text/typesetting` `v0.3.5` | Unlicense OR BSD-3-Clause | `typesetting/LICENSE.txt` (both alternatives) |

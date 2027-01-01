@@ -56,15 +56,17 @@ cmd/launcher
 
 ## 主界面数据流
 
-`cmd/launcher` 在创建窗口前向 MyGo 注册 zh-Hans、zh-Hant、ja、ko、en。常规设置通过 `StationLanguage` 事件校验选择，Shell 执行 `ApplyLanguage` 并调用 MyGo 的 `SetLocale`。空值表示跟随系统，MyGo 持久化用户选择并触发界面和托盘菜单刷新。启动器用简体中文作为源文和缺失翻译的回退，其他四份字典嵌入 `internal/uitext/locales/`。先翻译模板再格式化数值和外部内容。抽卡展示行缓存包含当前语言。角色和弧盘通过 `internal/uitext/game_names.go` 的编号索引关联到简中词典键，仅在渲染时翻译，原始档案、物品目录及导出内容保持原值。抽卡必须先命中原物品目录。装备套装、属性和探索区域按来源名称匹配。房产和载具分别传递塔吉多的 showId 和 showName，按类别优先匹配展示编号，再回退到来源名称。语音包投影保留缺失及待修复文件数，界面按当前语言格式化。旧签到奖励和系统提示仅解析已知格式，保留未识别内容。名称核对参考[异环工坊角色权重表](https://yh.zzzmap.com/api/open/game-character/weight-configs)和[1.6.6 多语名称](https://github.com/Waifus-Grace/NTE_Assets/tree/607f08361a48da93d3e7101b4a98cc1f624f2401/Localization)。花匣剧场和奇迹花车的多语名称暂用自译。独立登录窗口和网页活动窗口注册相同的语言列表，读取同一用户的 MyGo 语言设置，翻译登录告知、表单、活动窗口导航及加载提示。网页标题与正文保留来源语言。安装版引导程序在主程序启动前遇到错误时，按 Windows 首选界面语言显示提示。
+`cmd/launcher` 在创建窗口前向 MyGo 注册 zh-Hans、zh-Hant、ja、ko、en。常规设置通过 `StationLanguage` 事件校验选择，Shell 执行 `ApplyLanguage` 并调用 MyGo 的 `SetLocale`。空值表示跟随系统，MyGo 持久化用户选择并触发界面和托盘菜单刷新。启动器用简体中文作为源文和缺失翻译的回退，其他四份字典嵌入 `internal/uitext/locales/`。`internal/uitext` 同时注册 MyGo 自带的简中、繁中和日语语言包，内置菜单、控件及无障碍角色名称随界面语言切换。MyGo 暂无韩语包，其内置文案在韩语界面下沿用英语。先翻译模板再格式化数值和外部内容。抽卡展示行缓存包含当前语言。角色和弧盘通过 `internal/uitext/game_names.go` 的编号索引关联到简中词典键，仅在渲染时翻译，原始档案、物品目录及导出内容保持原值。抽卡必须先命中原物品目录。装备套装、属性和探索区域按来源名称匹配。房产和载具分别传递塔吉多的 showId 和 showName，按类别优先匹配展示编号，再回退到来源名称。语音包投影保留缺失及待修复文件数，界面按当前语言格式化。旧签到奖励和系统提示仅解析已知格式，保留未识别内容。名称核对参考[异环工坊角色权重表](https://yh.zzzmap.com/api/open/game-character/weight-configs)和[1.6.6 多语名称](https://github.com/Waifus-Grace/NTE_Assets/tree/607f08361a48da93d3e7101b4a98cc1f624f2401/Localization)。花匣剧场和奇迹花车的多语名称暂用自译。独立登录窗口和网页活动窗口注册相同的语言列表，读取同一用户的 MyGo 语言设置，翻译登录告知、表单、活动窗口导航及加载提示。网页标题与正文保留来源语言。安装版引导程序在主程序启动前遇到错误时，按 Windows 首选界面语言显示提示。
 
 输入经 `Shell.Dispatch` 进入 reducer，产生新模型和副作用，并按脏域驱动 `internal/launcher/reactive.go` 中的 MyGo 1.0 保留式信号实现局部细粒度更新（空闲帧零视图重建）。后台工作携带 context 与任务 token，将结果写入有界 channel 并通过 `Context.Post` 合并唤醒 UI 线程再次分派事件。过期结果由 reducer 丢弃，后台不直接修改界面。
 
 主窗口由 cmd/launcher 注入 Windows 可见性检测和会话、电源通知。Shell 监听 MyGo 窗口隐藏与激活信号，有动态内容时每 750 毫秒复查一次。system 读取最小化、DWM 隐藏状态和窗口边界，按 Z 序逐个减去上层不透明窗口的矩形，排除自身弹窗和透明窗口。剩余区域超过 256 块时停止枚举，按窗口仍可见处理，限制单次检查的开销。最小化或隐藏时停止轮询。窗口完全不可见时暂停动态背景、公告轮播和界面计时，在窗口线程合并待刷新的区域。恢复时同步时钟、撤销期限和传输状态。后台下载与游戏进程监测独立运行。公告卡使用独立信号，轮播和图片加载只更新公告卡。控件复用只读过渡配置，便于 MyGo 按指针复用样式。
 
-Windows 上的本地和缓存背景共用舞台的片尾监听。MyGo v1.0.0-beta.13 的 Media Foundation 后端会同时收到引擎唤醒和定时取帧回调。播放器到达片尾后，窗口线程等待一个取帧周期（1/60 秒），让已排队的回调在停止状态下退出，再按当前播放器、可见性和动效设置决定是否重播。时长不超过一秒的短片在重播定位后的一秒内使用原生循环，避免反复定位延长 MyGo 的取帧窗口。播放器卸载时一并取消监听和延迟回调。Linux 的 GStreamer 由新帧唤醒，使用原生循环。
+Windows 上的本地和缓存背景共用舞台的片尾监听。MyGo 的 Media Foundation 后端会同时收到引擎唤醒和定时取帧回调。播放器到达片尾后，窗口线程等待一个取帧周期（1/60 秒），让已排队的回调在停止状态下退出，再按当前播放器、可见性和动效设置决定是否重播。时长不超过一秒的短片在重播定位后的一秒内使用原生循环，避免反复定位延长 MyGo 的取帧窗口。播放器卸载时一并取消监听和延迟回调。Linux 的 GStreamer 由新帧唤醒，使用原生循环。
 
 背景视频暂停后由窗口线程设置一次性计时器。10 秒内重新可见会取消释放，超过时限则关闭当前和预载播放器，保留海报、取色和视频来源。窗口恢复且当前页面、主题及动效设置允许播放时，后台只重读已缓存的视频，显式指定的本地视频按原路径重开。恢复过程复用已有的刷新结果，不额外请求清单。读取失败时显示海报。切换至相册静态背景或销毁窗口会取消待执行的释放和加载任务。
+
+首页缺少 Logo 时的游戏名、电台分区标题与签到任务标题通过 MyGo 的 `TextBoxTrim` 和 `EdgeIdeographic` 按字框排版，避免系统字体的额外行距挤占正文。电台布局的按钮图标、资源仪表和游戏管理唱片在窗口宽度跨过 `stationCompactWidth` 时切换尺寸或显隐。按钮、开关、通知抽屉的边框及角色封面、头像底色直接订阅系统显示偏好。
 
 颜色和尺寸集中在 internal/launcher/view.go 顶部，共享按钮和开关使用 controls.go 中的实色控件，圆弧和仪表由 frost.go 绘制。transitions.go 管理主导航、设置和浮层转场。首次停留在电台主页时，舞台被封面与侧栏完全遮挡，跳过底层绘制。离开主页时恢复底层以支持转场。GPU 就绪后，首页电台背景通过 MyGo 的 `Element.Cache` 复用合成结果，封面、旋转反光和尺寸变化由子节点触发重绘。黑胶反光使用同一扇形遮罩按角度叠加。首页装饰曲线用二次贝塞尔中点细分，抽卡趋势图的水平网格线也分段绘制，缩小路径遮罩的范围。station_motion.go 在 UI 线程记录封面切换和装备选择的时间，使用 MyGo 帧时钟驱动盘沿、反光、波形与选中弧段。反向切换从当前角度继续，迟到的封面只播放剩余入场时间。侧栏、卡池和设置的选中标记分别使用独立的 Transition.Match，点击目标固定，业务状态立即变更。启动按钮悬停只转半圈，公告唱片在移出时收回。电台主导航保持固定，正文按导航顺序纵向进退。角色档案与游戏管理二级内容共用 subpageArrival，只有层级变化才播放。居中弹窗与二次确认共用 dialogMotionAttrs，选择安装路径仅做中心缩放；高对比度或减少透明度时跳过弹窗面板渐变。控件在 controls.go 中统一处理按钮按压、图标悬停、开关滑块和输入框焦点。关闭时由 MyGo 保留退场画面，业务事件和焦点释放无需等待动画。电台子页使用深色不透明背景，经典黄色和主视觉取色模式在清晰的版本背景上增加深色遮罩。高对比度或减少透明度时，子页幕层切换为不透明主题底色。减少动态效果时关闭转场。主窗口左侧为 76 像素导航栏，右上角保留通知、更新和窗口控制。电台封面和角色详情通过 gamemedia 的 detail、drive 键加载，复用后台队列，单独限制最多缓存四张大图。主视觉取色和经典黄色使用原版首页。强调色使用 `s.tone()`，自动派生前景字 `s.onTone()`、深色背景上的强调字 `s.toneText()` 及辅助色 `accentCompanion()`。素材以 contain 方式呈现，不假设宽高比；无障碍标签、高对比度及减少动态效果应覆盖每个可交互页面。主页体力胶囊与便签内嵌官方「本性像素」「都市活力」图标，版权与来源见 `THIRD_PARTY_NOTICES.md`。
 
@@ -131,7 +133,7 @@ Linux 的磁盘持久化统一以有效 home 和 `$XDG_DATA_HOME/oddward`、`$XD
 
 主 UI、登录 UI 助手（`--cnlogin-ui`）、游戏内活动叠加层助手（`--cnweb-ui`）、账号库和 HTTP 登录均为普通权限。`--cnlogin-ui` 与 `--cnweb-ui` 均在 `cmd/launcher` 最早阶段分流，拒绝多余参数及非管道标准流，不打开数据库、账号库或主界面。主界面在完成内部子进程角色分发与参数解析后取得 MyGo 单实例锁；后续实例不打开日志、数据库、托盘或窗口，直接以 0 退出并把命令行交给主实例。主实例通过 `OnSecondInstance` 清除隐藏状态、恢复、显示并聚焦主窗口，启动早期到达的激活请求延迟到窗口创建后执行，并沿用 MyGo 的 Wayland activation token 转发。受限宿主只持有游戏与 SDK 会话，不接受任意命令、账号文件或任意进程操作。窗口嵌入仅作用于本次会话的登录窗口、欢迎横幅与活动叠加层，核对进程身份、窗口、隐藏状态与 DPI 后才完成绑定，并将 MyGo 无边框顶层装饰位（`WS_CAPTION|WS_SYSMENU|...`）随 `WS_POPUP` 一并清除；助手等待精确 `window_bound` 确认及原生关系检查后才显示。
 
-登录层优先使用原生子窗口（MyGo `v1.0.0-beta.13` 已包含 PR #2248 上游 uncloak 修复，无需应用侧 uncloak workaround），移动由 Windows 随父窗口处理，缩放由 WinEvent 钩子与低频兜底同步。DPI 不匹配时由受限宿主自动回退为从属窗口。游戏主 HWND 销毁或切换时，助手记录已销毁父窗口避免竞态回绑，仅在内存中保留未提交表单、光标选区与滚动位置并在新游戏窗口出现后重建。
+登录层优先使用原生子窗口，由 MyGo 处理子窗口取消隐藏（上游 PR #2248），移动由 Windows 随父窗口处理，缩放由 WinEvent 钩子与低频兜底同步。DPI 不匹配时由受限宿主自动回退为从属窗口。游戏主 HWND 销毁或切换时，助手记录已销毁父窗口避免竞态回绑，仅在内存中保留未提交表单、光标选区与滚动位置并在新游戏窗口出现后重建。
 
 登录窗口同时支持短信验证码（配置项 `92`）与密码登录（手机号密码对应 `92`，老虎账号/邮箱密码对应 `0`，走 `POST /openApi/secureLogin`，凭据字段按渠道密钥后半段做 AES-128-ECB 加密）。密码仅在内存中使用并在提交后立即清空，绝不写入日志或账号库；保存账号时只保存脱敏标签与加密后的渠道会话凭据。遇到风控、实名、人脸验证或要求改用短信登录的响应时立即停止并提示用户使用短信登录或官方启动器。短信冷却以客户端为唯一状态源：有效请求开始即消费 60 秒，错误不返还，切页、切标签或重开不重置。界面刷新保留输入和选择状态。
 
@@ -297,7 +299,7 @@ Windows 安装版从已有的 Schema 8 至 13 升到 14 时，先应用新增表
 
 状态层分别记录后台检查发现的版本和用户正在阅读的公告。检查完成时保留当前正文。重新请求公告时清空旧正文、来源和版本数，按请求编号接收结果。加载新版详情期间显示该版本的签名摘要。
 
-更新公告展示与验签严格解耦：`update.json` / `update.json.sig` 继续保持 Schema 1（`notes` 字段保持纯文本摘要以向后兼容旧版自更新弹窗），同时支持居中宽屏双栏（发现新版本）与单栏（升级后首次启动「最近更新内容」及「关于 → 更新日志」）原生 MyGo `ui/markdown` 渲染。公告文本优先通过 `internal/selfupdate.NotesClient` 按 `(from, to]` 区间从 GitHub Releases API 聚合多版本 Markdown，失败或限流时自动回退至走 `netcfg` 镜像的 `release-notes.md` Release 资产、版本目录内随包校验安装的 `release-notes.md` 以及已验签的 `update.json` 摘要；插画图片经仓库白名单 HTTPS、`netcfg` 与 `internal/imagecheck` 校验后缓存于 `%LOCALAPPDATA%\Oddward\cache\release-notes` 并以限高 `contain` 框呈现。窗口线程按最近使用顺序缓存至多 8 个插画槽，插画解码长边限制为 1280 像素。行内图片由 MyGo 文档持有，关闭更新弹窗或释放窗口时取消加载并清空插画缓存。升级后首次展示与开关状态写入既有 `app_meta` 表，不升数据库 Schema 版本以保持回退兼容。
+更新公告展示与验签严格解耦：`update.json` / `update.json.sig` 继续保持 Schema 1（`notes` 字段保持纯文本摘要以向后兼容旧版自更新弹窗），同时支持居中宽屏双栏（发现新版本）与单栏（升级后首次启动「最近更新内容」及「关于 → 更新日志」）原生 MyGo `ui/markdown` 渲染。公告文本优先通过 `internal/selfupdate.NotesClient` 按 `(from, to]` 区间从 GitHub Releases API 聚合多版本 Markdown，失败或限流时自动回退至走 `netcfg` 镜像的 `release-notes.md` Release 资产、版本目录内随包校验安装的 `release-notes.md` 以及已验签的 `update.json` 摘要；插画图片经仓库白名单 HTTPS、`netcfg` 与 `internal/imagecheck` 校验后缓存于 `%LOCALAPPDATA%\Oddward\cache\release-notes` 并以限高 `contain` 框呈现。窗口线程按最近使用顺序缓存至多 8 个插画槽，插画解码长边限制为 1280 像素。MyGo 管理的图片加载会响应文档取消信号，视图卸载时调用 `ClearImages`。关闭更新弹窗或释放窗口时取消加载并清空插画缓存。公告内的 `#` 锚点由 MyGo 滚动到对应标题，正文与插画署名的外链仅允许通过启动器打开 HTTP 或 HTTPS 地址。升级后首次展示与开关状态写入既有 `app_meta` 表，不升数据库 Schema 版本以保持回退兼容。
 
 开发构建或未配置更新公钥时禁用更新（仍可在关于页查看更新日志）。镜像仅影响下载地址，不跳过签名、哈希或路径检查。签名私钥不进入源码和构建输出。
 
@@ -327,11 +329,11 @@ GitHub Pages 为每个仓库配置一个域名。文档域名 `docs.oddward.org`
 
 `release.yml` 统一解析版本和公告，Windows 签名步骤独占更新私钥。Linux 构建复用 `linux.yml`。汇总作业用 `actions/download-artifact` v8.0.2（MIT，工作流固定到提交）取回两端产物，使用 `updatesign verify` 和客户端解包逻辑复核签名、摘要、更新包及逐文件哈希，核对 Linux 四包清单与随包公告，生成跨平台校验清单。仅创建草稿的作业具有仓库写权限。
 
-`scripts/stage-linux.sh` 在 Linux 上统一编译启动器和 Proton 助手，按 `licenses/SOURCES.json` 的原始 SHA-256 校验并复制许可证。`scripts/package-linux-native.sh` 在加入私有库前用 dpkg-deb 和 rpmbuild 打包，`oddward-bin` 从 tar.gz 提取同一组程序和应用数据。`oddward` 的源码配方从对应源码归档重新执行暂存脚本。四个原生包都使用系统 GTK ≥ 4.14 和 Vulkan 加载器，将主程序与助手分别安装到 `/usr/bin/oddward` 和 `/usr/lib/oddward/cnhelper.exe`，许可位于 `/usr/share/licenses/oddward/`。DEB、RPM 用 `~` 标记预发行版，Arch 用紧跟补丁号的 `pre.` 前缀，让同版本的正式包可以直接升级覆盖预发行包。
+`scripts/stage-linux.sh` 在 Linux 上统一编译启动器和 Proton 助手，按 `licenses/SOURCES.json` 的原始 SHA-256 校验并复制许可证。`scripts/package-linux-native.sh` 在加入私有库前用 dpkg-deb 和 rpmbuild 打包，`oddward-bin` 从 tar.gz 提取同一组程序和应用数据。`oddward` 的源码配方从对应源码归档重新执行暂存脚本。四个原生包都使用系统 GTK ≥ 4.6 和 Vulkan 加载器，将主程序与助手分别安装到 `/usr/bin/oddward` 和 `/usr/lib/oddward/cnhelper.exe`，许可位于 `/usr/share/licenses/oddward/`。DEB、RPM 用 `~` 标记预发行版，Arch 用紧跟补丁号的 `pre.` 前缀，让同版本的正式包可以直接升级覆盖预发行包。
 
 Linux 便携包由 `scripts/build-linux.sh` 从同一份目录生成。`packaging/linux/gtk.lock` 固定 36 个二进制包、SHA-256 和 38 个库名。[Debian 快照](https://snapshot.debian.org/package/glib2.0/2.88.3-2/) 的 glib2.0 2.88.3-2（LGPL-2.1-or-later）提供 GLib、GObject、GModule 和 GIO，包含 GStreamer 所需的 `g_sort_array` 与 libnice 0.1.24 所需的 `g_ip_tos_message_get_type`，同时兼容 glibc 2.38。其余包取自 [Ubuntu 快照](https://snapshot.ubuntu.com/ubuntu/20261227T000000Z/)，libmount、libblkid 2.41 来自 Questing，GTK 4.14.5（LGPL-2.1-or-later）等来自 Noble。libatomic 的许可声明与 GCC 运行库例外 3.1 来自同版本的 gcc-14-base。私有库的 RUNPATH 指向 `$ORIGIN`。
 
-便携包在链接时写入备用 GTK 相对路径。`cmd/launcher` 在进入主窗口、登录或密码窗口前通过独立子进程试加载 GTK，避免探测时加载的旧库占用同名符号。系统 GTK 4.14 及以上版本交由 MyGo 正常加载。系统 GTK 加载失败时先试系统 GIO 与包内 GTK 组合，立即解析动态符号，兼容时保留系统 GLib 供 GStreamer 使用。系统 GTK 过旧、组合不兼容或探测超时（5 秒）时整组回退到包内库。`AppRun` 清除镜像定位变量，Proton 和游戏沿用宿主库搜索环境。
+便携包在链接时写入备用 GTK 相对路径。`cmd/launcher` 在进入主窗口、登录或密码窗口前通过独立子进程试加载 GTK，避免探测时加载的旧库占用同名符号。MyGo 的无障碍桥接依赖 GTK 4.14 引入的 `GtkAccessibleText`，因此便携包仅在系统 GTK 达到 4.14 时使用系统 GTK。系统 GTK 加载失败时先试系统 GIO 与包内 GTK 组合，立即解析动态符号，兼容时保留系统 GLib 供 GStreamer 使用。系统 GTK 过旧、组合不兼容或探测超时（5 秒）时整组回退到包内库。`AppRun` 清除镜像定位变量，Proton 和游戏沿用宿主库搜索环境。
 
 整组回退时，外部 GStreamer 插件扫描器无法使用启动器已加载的 GIO。启动器在 MyGo 初始化 GStreamer 前调用 `gst_registry_fork_set_enabled(0)`，让依赖 GIO 的格式识别与解码插件在本进程内扫描。系统 GStreamer 为可选依赖，两个使用系统 GLib 的路径沿用默认扫描方式。
 
@@ -341,7 +343,7 @@ AppImage 使用 [Type 2 runtime 20251108](https://github.com/AppImage/type2-runt
 
 导航和通用操作采用 [Kubai Icons v0.28.2](https://github.com/kubai087/kubai-icons/tree/fafae2d25182d45076f64ebd2a4e7994e7406f54/packages/mygo) 的静态线稿。图标的 MIT 声明来自 packages/mygo/licenses/kubai-icons.txt，由 licenses/SOURCES.json 固定来源和摘要并随程序分发。
 
-Go 模块固定在 `go.mod` / `go.sum`（其中 MyGo 固定到 `v1.0.0-beta.13`，包含保留式信号架构与 PR #2248 native child uncloak 修复）。当前主要依赖为 MyGo、purego、go-text/typesetting、Linux Secret Service 使用的 `github.com/godbus/dbus/v5`、golang.org/x 系列包，以及纯 Go 的 `modernc.org/sqlite`（静态链接 SQLite，不需要额外的 DLL 或运行库）。
+Go 模块固定在 `go.mod` / `go.sum`。其中 [MyGo v1.0.0-beta.20](https://github.com/egoist/mygo/releases/tag/v1.0.0-beta.20) 采用 MIT 许可，内嵌的 `internal/shader` 和 `internal/shaderir` 采用 Apache-2.0 许可。当前主要依赖为 MyGo、purego、go-text/typesetting、Linux Secret Service 使用的 `github.com/godbus/dbus/v5`、golang.org/x 系列包，以及纯 Go 的 `modernc.org/sqlite`（静态链接 SQLite，不需要额外的 DLL 或运行库）。
 
 版本、来源和完整声明统一维护在 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) 与 `licenses/`。新增依赖前需核对许可证；发行构建会携带这些声明。官方游戏 SDK 与媒体不纳入源码或发行包。
 

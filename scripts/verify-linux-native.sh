@@ -17,9 +17,9 @@ pkgver=${pkgver//-/.}
 [[ $(dpkg-deb -f "$deb" Package) == oddward ]]
 [[ $(dpkg-deb -f "$deb" Architecture) == amd64 ]]
 [[ $(dpkg-deb -f "$deb" Version) == "$pkgver" ]]
-dpkg-deb -f "$deb" Depends | grep -F 'libgtk-4-1 (>= 4.14)'
+dpkg-deb -f "$deb" Depends | grep -F 'libgtk-4-1 (>= 4.6)'
 [[ $(rpm -qp --qf '%{NAME}:%{VERSION}-%{RELEASE}:%{ARCH}' "$rpm") == "oddward:$pkgver-1:x86_64" ]]
-rpm -qpR "$rpm" | grep -F 'gtk4 >= 4.14'
+rpm -qpR "$rpm" | grep -F 'gtk4 >= 4.6'
 dpkg-deb -x "$deb" "$work/deb"
 mkdir "$work/rpm"
 (cd "$work/rpm" && rpm2cpio "$rpm" | cpio -idm --quiet)
@@ -30,7 +30,7 @@ for pkg in oddward oddward-bin; do
     recipe="$out/aur/$pkg"
     (cd "$recipe" && makepkg --printsrcinfo | diff - .SRCINFO)
     grep -Fx "pkgbase = $pkg" "$recipe/.SRCINFO"
-    grep -F 'depends = gtk4>=4.14' "$recipe/.SRCINFO"
+    grep -F 'depends = gtk4>=4.6' "$recipe/.SRCINFO"
     mkdir "$work/$pkg"
     bsdtar -xf "$recipe/"*.pkg.tar.zst -C "$work/$pkg" usr
 done

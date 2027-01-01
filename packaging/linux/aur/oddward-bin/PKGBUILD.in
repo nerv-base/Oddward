@@ -6,7 +6,7 @@ pkgdesc='Native launcher for Neverness to Everness (CN) with Proton support (bin
 arch=('x86_64')
 url='https://github.com/nerv-base/Oddward'
 license=('GPL-3.0-or-later')
-depends=('glibc' 'gtk4>=4.14' 'vulkan-icd-loader')
+depends=('glibc' 'gtk4>=4.6' 'vulkan-icd-loader')
 optdepends=('gst-plugins-good: MP4 playback' 'gst-libav: video codecs')
 provides=("oddward=$pkgver")
 conflicts=('oddward')

@@ -3,6 +3,7 @@
 package launcher
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -64,6 +65,28 @@ func TestLanguagePickerDispatch(t *testing.T) {
 	}
 	if changed != "ja" || s.Model.Station.Language != "ja" {
 		t.Fatalf("未应用选择 %q", changed)
+	}
+}
+
+func TestTextFieldMenuFollowsLocale(t *testing.T) {
+	s := NewShell(settled(state.Ready))
+	defer s.Dispose()
+	tt := ui.NewTester(func() {
+		s.textField(ui.NewSignal("Oddward")).Label("名称")
+	}, 400, 300)
+	defer tt.Close()
+	defer tt.SetLocale("")
+	for _, tc := range []struct{ tag, paste string }{
+		{"zh-Hans", "粘贴"}, {"zh-Hant", "貼上"}, {"ja", "ペースト"}, {"en", "Paste"},
+	} {
+		tt.SetLocale(tc.tag)
+		if err := tt.RightClick("名称"); err != nil {
+			t.Fatal(err)
+		}
+		if menu := tt.Menu(); !slices.Contains(menu, tc.paste) {
+			t.Errorf("%s 输入框菜单缺少 %q，实际为 %q", tc.tag, tc.paste, menu)
+		}
+		tt.CloseMenu()
 	}
 }
 

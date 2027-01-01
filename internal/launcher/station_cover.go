@@ -19,6 +19,10 @@ func (s *Shell) stationTheme() bool {
 	return !s.Model.Station.Classic && !s.Model.AccentFollow
 }
 
+func compactStationWidth() bool {
+	return ui.Current().Size().Get().Width < stationCompactWidth
+}
+
 func (s *Shell) radioHome() bool {
 	return !s.BackgroundOverride && s.Model.Page == state.Home && s.stationTheme() && !s.Model.CustomBackground && !s.Model.MediaPreview
 }
@@ -227,18 +231,22 @@ func stationTitle(title string, tone style.Color) {
 func stationSection(label, icon string, tone style.Color) {
 	ui.Row().Style(style.Gap(10), style.Align(style.Center), style.TextColor(tone)).Children(func() {
 		glyph(icon, 21)
-		ui.Text(label).Style(style.TextColor(paper), style.FontSize(19), style.FontWeight(700), style.SingleLine(true))
+		ui.Text(label).Style(style.TextColor(paper), style.FontSize(19), style.FontWeight(700), headingTrim, style.SingleLine(true))
 	})
 }
 
 func stationSleeve(tone, start, end style.Color) {
+	c := ui.Current()
 	back := canvas("sleeve").PassThrough(true)
-	prefs := ui.Current().Preferences()
-	if prefs.HighContrast || prefs.ReduceTransparency {
-		back.Style(style.Background(albumBase))
-		return
-	}
-	back.Style(ui.GradientFill(ui.LinearGradient{From: start, To: end, Angle: 100})).Draw(func(p *ui.Painter, r ui.Rect) {
+	back.Style(style.Dynamic(func() style.Attr {
+		if prefs := c.Preferences(); prefs.HighContrast || prefs.ReduceTransparency {
+			return style.Background(albumBase)
+		}
+		return ui.GradientFill(ui.LinearGradient{From: start, To: end, Angle: 100})
+	})).Draw(func(p *ui.Painter, r ui.Rect) {
+		if prefs := p.Preferences(); prefs.HighContrast || prefs.ReduceTransparency {
+			return
+		}
 		x, y := r.X+r.W*.76, r.Y+r.H*.58
 		for i := 0; i < 4; i++ {
 			cityRing(p, x, y, r.H*(.58+float32(i)*.05), 1, paper.Alpha(.22))
@@ -249,7 +257,7 @@ func stationSleeve(tone, start, end style.Color) {
 }
 
 // 体力和活力用弧线表示，周本使用三个独立圆点。缺失值不绘制进度。
-func (s *Shell) stationResources(role state.CheckInRole, tone style.Color) {
+func (s *Shell) stationResources(role state.CheckInRole, tone style.Color, compact bool) {
 	cells := [...]struct {
 		title, icon, glyph string
 		value, limit       int
@@ -260,7 +268,6 @@ func (s *Shell) stationResources(role state.CheckInRole, tone style.Color) {
 		{Localize("今日活跃度"), "", "\uE787", role.DayValue, 100, nil},
 		{Localize("周本剩余"), "", "disc", role.WeekRemain, 3, nil},
 	}
-	compact := ui.Current().Size().Get().Width < 1190
 	size, numberSize, labelSize := stationDialSize, float32(27), float32(14)
 	if compact {
 		size, numberSize, labelSize = 44, 22, 12

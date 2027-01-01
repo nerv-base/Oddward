@@ -22,7 +22,7 @@ Architecture: amd64
 Maintainer: Oddward contributors <noreply@github.com>
 Homepage: https://github.com/nerv-base/Oddward
 Installed-Size: $(du -sk "$prefix" | cut -f1)
-Depends: libgtk-4-1 (>= 4.14), libvulkan1
+Depends: libgtk-4-1 (>= 4.6), libvulkan1
 Suggests: gstreamer1.0-plugins-good, gstreamer1.0-libav
 Description: Unofficial launcher for Neverness to Everness (CN)
  Native Linux launcher with game installation, updates and a Windows login

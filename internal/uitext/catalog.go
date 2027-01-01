@@ -10,6 +10,11 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/i18n"
+
+	// MyGo 内置控件和菜单的译文由各语言包在初始化时注册。
+	_ "github.com/egoist/mygo/locales/ja"
+	_ "github.com/egoist/mygo/locales/zh-Hans"
+	_ "github.com/egoist/mygo/locales/zh-Hant"
 )
 
 // Register 在各自的 UI 进程创建窗口前注册同一组语言。

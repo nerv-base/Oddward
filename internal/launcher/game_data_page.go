@@ -428,29 +428,27 @@ func gameDataQualityColor(code string, fallback style.Color) style.Color {
 func (s *Shell) gameDataCharacterEntry(ch state.CheckInCharacter, idx int, toneText style.Color, lookup func(string) *ui.Bitmap) {
 	ch.Name = uitext.GameName(ch.ID, ch.Name)
 	c := ui.Current()
-	prefs := c.Preferences()
-	opaque := prefs.HighContrast || prefs.ReduceTransparency
 	qColor := gameDataQualityColor(ch.Quality, toneText)
 	var img *ui.Bitmap
 	if lookup != nil && ch.ID != "" {
 		img = lookup(ch.ID)
 	}
 	iconKey := fmt.Sprintf("gamedata-char-icon-%d-%s", idx, ch.ID)
-	bg := qColor.Alpha(.12)
-	border := qColor.Alpha(.58)
-	if opaque {
-		bg = s.theme.Surface
-		border = qColor
-	}
+	frame := style.Of(
+		style.Width(gameDataAvatarSize), style.Height(gameDataAvatarSize), style.NoShrink(true),
+		style.Radius(gameDataAvatarRadius), style.Overflow(style.Clip), style.BorderWidth(1.5),
+		style.Dynamic(func() style.Attr {
+			if prefs := c.Preferences(); prefs.HighContrast || prefs.ReduceTransparency {
+				return style.Of(style.Background(s.theme.Surface), style.BorderColor(qColor))
+			}
+			return style.Of(style.Background(qColor.Alpha(.12)), style.BorderColor(qColor.Alpha(.58)))
+		}),
+	)
 	entry := ui.Row().Key(fmt.Sprintf("char-%d", idx)).Style(style.Hover(style.Background(paper.Alpha(.09))), style.Radius(9), style.Grow(1), style.Basis(0), style.MinWidth(0), style.Padding(3, 2), style.Align(style.Center), style.Gap(11))
 
 	entry.Children(func() {
 		if img != nil {
-			ui.Box().Style(
-				style.Width(gameDataAvatarSize), style.Height(gameDataAvatarSize), style.NoShrink(true),
-				style.Radius(gameDataAvatarRadius), style.Overflow(style.Clip),
-				style.Background(bg), style.BorderWidth(1.5), style.BorderColor(border),
-			).Children(func() {
+			ui.Box().Style(frame).Children(func() {
 				ui.Image(img).Fit(ui.Contain).Key(iconKey).Style(style.Width(style.Fill), style.Height(style.Fill)).Label(ch.Name)
 			})
 		} else {
@@ -459,10 +457,7 @@ func (s *Shell) gameDataCharacterEntry(ch state.CheckInCharacter, idx int, toneT
 				initial = string(r)
 			}
 			ui.Box().Key(iconKey).Role(ui.RoleImage).Label(ch.Name+Localize("，头像不可用")).Style(
-				style.Width(gameDataAvatarSize), style.Height(gameDataAvatarSize), style.NoShrink(true),
-				style.Radius(gameDataAvatarRadius), style.Overflow(style.Clip),
-				style.Background(bg), style.BorderWidth(1.5), style.BorderColor(border),
-				style.Justify(style.Center), style.Align(style.Center),
+				frame, style.Justify(style.Center), style.Align(style.Center),
 			).Children(func() {
 				ui.Text(initial).Style(style.FontSize(15), style.FontWeight(700), style.TextColor(qColor.Mix(pureWhite, .28)), style.SingleLine(true)).PassThrough(true)
 			})

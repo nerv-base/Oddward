@@ -116,13 +116,12 @@ func (turn coverTurn) arrive(art ui.Element) {
 	if turn.direction == 0 {
 		return
 	}
-	prefs := ui.Current().Preferences()
-	fade := !prefs.HighContrast && !prefs.ReduceTransparency
+	c := ui.Current()
 	remaining := func(now time.Time) float32 {
 		t := max(0, 1-float32(now.Sub(turn.start))/float32(pageEnterDuration))
 		return t * t * t
 	}
-	initial := remaining(ui.Current().Now())
+	initial := remaining(c.Now())
 	if initial == 0 {
 		return
 	}
@@ -130,7 +129,7 @@ func (turn coverTurn) arrive(art ui.Element) {
 	art.Style(style.Dynamic(func() style.Attr {
 		t := offset.Get()
 		position := style.X(float32(turn.direction) * coverArrivalDistance * t)
-		if !fade {
+		if prefs := c.Preferences(); prefs.HighContrast || prefs.ReduceTransparency {
 			return position
 		}
 		return style.Of(position, style.Opacity(coverArtOpacity-.55*t))

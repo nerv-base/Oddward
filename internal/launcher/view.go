@@ -46,6 +46,9 @@ var (
 	homeTransferNoteFill    = style.RGBA(255, 200, 87, .12)
 	voicePackCardFill       = style.RGBA(255, 255, 255, .04)
 	voicePackCardBorder     = style.RGBA(255, 255, 255, .09)
+
+	// 单行标题按字框排版，避免系统字体的额外行距挤占正文。
+	headingTrim = style.Of(style.TextBoxTrim(style.TrimBoth), style.TextBoxEdge(style.EdgeIdeographic))
 )
 
 const (
@@ -694,7 +697,7 @@ func (s *Shell) hero() {
 	if s.Logo != nil {
 		containedArtwork("official-logo", Localize("异环官方标志"), s.Logo, ui.Rect{X: homeLeft, Y: 74, W: 120, H: 78})
 	} else {
-		ui.Text(Localize("异环")).Style(style.Position(style.Absolute), style.Left(homeLeft), style.Top(80), style.FontSize(22), style.FontWeight(700), style.TextColor(paper), ui.TextShadow(0, 2, 12, style.RGBA(0, 0, 0, .48))).PassThrough(true)
+		ui.Text(Localize("异环")).Style(style.Position(style.Absolute), style.Left(homeLeft), style.Top(80), style.FontSize(22), style.FontWeight(700), headingTrim, style.TextColor(paper), ui.TextShadow(0, 2, 12, style.RGBA(0, 0, 0, .48))).PassThrough(true)
 	}
 	if s.Slogan != nil {
 		available := min(sloganHeight, dockTop(height)-32-sloganTop)

@@ -131,11 +131,7 @@ func (s *Shell) overlaySheet(ov state.Overlay) {
 			}
 			switch {
 			case ov == state.NotificationCenter:
-				edge := hairline
-				if c.Preferences().HighContrast {
-					edge = paper
-				}
-				panelAttrs = append(panelAttrs, style.Width(noticeWidth), style.Height(style.Fill), style.Padding(0, noticePadding), style.Gap(0), style.BorderWidth(1), style.BorderColor(edge), style.Radius(20))
+				panelAttrs = append(panelAttrs, style.Width(noticeWidth), style.Height(style.Fill), style.Padding(0, noticePadding), style.Gap(0), style.BorderWidth(1), contrastBorder(hairline, paper), style.Radius(20))
 			case gameSettings && s.stationTheme():
 				panelAttrs = append(panelAttrs,
 					style.Width(func() style.Length { return style.Px(min(stationGameWidth, c.Size().Get().Width-96)) }),
@@ -704,8 +700,11 @@ func (s *Shell) quitPanel() {
 // 二级弹窗独占焦点，取消只关闭当前层。
 func (s *Shell) secondaryDialog(title string, role ui.AccessRole, cancel func(), body func()) {
 	ui.Overlay(func() {
-		prefs := ui.Current().Preferences()
-		canvas("secondary-shade").Style(style.Background(ink.Alpha(.72))).Style(s.overlayBackdropMotionAttrs(prefs.ReduceTransparency || prefs.HighContrast)...)
+		c := ui.Current()
+		canvas("secondary-shade").Style(style.Background(ink.Alpha(.72)), style.Dynamic(func() style.Attr {
+			prefs := c.Preferences()
+			return style.Of(s.overlayBackdropMotionAttrs(prefs.ReduceTransparency || prefs.HighContrast)...)
+		}))
 		wrap := canvas("secondary-wrap").Style(style.Align(style.Center), style.Justify(style.Center)).Style(s.dialogMotionAttrs()...).Modal()
 		wrap.OverlayShortcut(0, ui.KeyEscape, cancel)
 		wrap.Children(func() {

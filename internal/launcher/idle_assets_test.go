@@ -4,6 +4,7 @@ package launcher
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -90,9 +91,14 @@ func TestMarkdownWorkerDoesNotWriteSignals(t *testing.T) {
 	tt := ui.NewTester(s.View, 1024, 631)
 	opts := s.updateMarkdownOptions(s.rx.uiCtx.Load(), 100)
 	slot := s.updateNotesMedia.slot("inline")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := opts.LoadImage(ctx, "obsolete"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("文档已取消的图片仍被加载，返回 %v", err)
+	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := opts.LoadImage("inline")
+		_, err := opts.LoadImage(t.Context(), "inline")
 		done <- err
 	}()
 	if err := <-done; err != nil {
@@ -103,7 +109,7 @@ func TestMarkdownWorkerDoesNotWriteSignals(t *testing.T) {
 	}
 	tt.Frame()
 	s.Dispose()
-	if _, err := opts.LoadImage("late"); err == nil || len(s.updateNotesMedia.slots) != 0 {
+	if _, err := opts.LoadImage(t.Context(), "late"); err == nil || len(s.updateNotesMedia.slots) != 0 {
 		t.Error("已释放的窗口接收了新图片")
 	}
 }

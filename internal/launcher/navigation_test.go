@@ -130,8 +130,16 @@ func TestNativeSpineCellsKeepAccessibleTargets(t *testing.T) {
 			if !ok || a.Bounds.H != railTileHeight || a.Bounds.W < 58 || !a.Focusable {
 				t.Fatalf("top sky nav island must retain accessible icon+label targets: %s %+v", label, a)
 			}
-			if a.Description != label {
-				t.Fatalf("nav tab %s lost its tooltip: %+v", label, a)
+			// MyGo 会省略与名称相同的描述，悬停提示仍应显示完整名称。
+			if a.Description == label {
+				t.Fatalf("nav tab %s repeats its name for screen readers", label)
+			}
+			if err := tt.Hover(label); err != nil {
+				t.Fatal(err)
+			}
+			tt.Advance(time.Second)
+			if _, ok := tt.AccessByRole(ui.RoleTooltip, label); !ok {
+				t.Fatalf("nav tab %s lost its tooltip", label)
 			}
 		}
 		settings, ok := tt.AccessByRole(ui.RoleButton, "启动器设置")

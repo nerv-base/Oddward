@@ -9,6 +9,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -591,4 +592,37 @@ func TestExtractReleaseHeroCover(t *testing.T) {
 			t.Fatalf("inline body screenshot must stay in flow: hero=%+v stripped=%q", hero, stripped)
 		}
 	})
+}
+
+func TestUpdateMarkdownLinks(t *testing.T) {
+	m := settled(state.Ready)
+	m.Overlay = state.UpdateDetails
+	m.Update = state.UpdateState{
+		DialogMode:  state.UpdateDialogChangelog,
+		NotesStatus: state.UpdateNotesReady,
+		NotesMarkdown: "[官网](https://oddward.org)\n\n[邮件](mailto:example@example.org)\n\n[跳至详情](#details)\n\n" +
+			strings.Repeat("版本说明。\n\n", 30) + "## Details\n\n详情正文。",
+	}
+	s := NewShell(m)
+	defer s.Dispose()
+	var opened []string
+	s.OpenURL = func(url string) { opened = append(opened, url) }
+	tt := ui.NewTester(s.View, 1024, 631)
+	defer tt.Close()
+	tt.Advance(time.Second)
+	for _, label := range []string{"官网", "邮件", "跳至详情"} {
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("未找到公告链接 %q", label)
+		}
+		tt.ClickAt(ui.Point{X: r.X + 8, Y: r.Y + r.H/2})
+		tt.Frame()
+	}
+	tt.Advance(time.Second)
+	if len(opened) != 1 || opened[0] != "https://oddward.org" || len(tt.OpenedURLs()) != 0 {
+		t.Fatalf("外链应仅通过启动器打开一次，实际为 %v / %v", opened, tt.OpenedURLs())
+	}
+	if r, ok := tt.Find("Details"); !ok || r.Y < 0 || r.Y+r.H > 631 {
+		t.Fatalf("点击锚点后未显示目标标题，位置为 %+v", r)
+	}
 }
