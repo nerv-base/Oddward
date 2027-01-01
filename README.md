@@ -171,7 +171,7 @@ pwsh -File scripts/build-launcher.ps1
 
 ## 官网与文档站
 
-两站共用 [web/](web/) 中的 React 和 TypeScript 代码。正式版发布后，[Website 工作流](.github/workflows/website.yml) 自动同步 GitHub 最新正式版的版本号、下载地址、更新日志和唱片封面。封面署名和补发步骤见[发版文档](docs/building.md#全平台发版与演练)。
+两站共用 [web/](web/) 中的 React 和 TypeScript 代码。正式版发布后，[Website 工作流](.github/workflows/website.yml) 自动同步 GitHub 最新正式版的版本号、下载地址、更新日志和唱片封面。Windows 安装器和四种 Linux 包通过 `dl.oddward.org` 分发，中国大陆用户自动走腾讯云 EdgeOne，其他地区走 Cloudflare。下载菜单也提供 GitHub 备用入口。镜像校验、封面署名和补发步骤见[发版文档](docs/building.md#全平台发版与演练)。
 
 开发环境使用 Windows、上面的 Go 工具链、Bun 1.4.5 和 Edge。从仓库根目录执行，`sync` 从 GitHub 读取公开发行信息，`render` 用合成数据生成七个演示场景。
 

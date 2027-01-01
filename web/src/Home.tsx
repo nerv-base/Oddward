@@ -81,6 +81,7 @@ function Download() {
               <a href={packages.deb}>Debian / Ubuntu <span>DEB</span></a>
               <a href={packages.rpm}>Fedora <span>RPM</span></a>
               <a href={packages.archive}>Linux 压缩包 <span>tar.gz</span></a>
+              <a href={release}>GitHub 备用下载 <svg aria-hidden="true"><use href="#external"/></svg></a>
               <a href={source + 'README.md#linux-原生支持'}>Linux 启动游戏需要 Proton <svg aria-hidden="true"><use href="#external"/></svg></a>
             </div>
           </div>

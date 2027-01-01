@@ -318,8 +318,8 @@ for (const width of [375,1280]) {
       const position = (await mascot.boundingBox())!;
       expect(position.x).toBeGreaterThanOrEqual(0);
       expect(position.x + position.width).toBeLessThanOrEqual(width);
-      expect(await footer.locator('a[href$=".AppImage"]').count()).toBe(1);
-      expect(await footer.locator('a[href$="-setup.exe"]').count()).toBe(1);
+      expect(new URL((await footer.locator('.secondary').getAttribute('href'))!).pathname).toEndWith('.AppImage');
+      expect(new URL((await footer.locator('.primary').getAttribute('href'))!).pathname).toEndWith('-setup.exe');
       await footer.getByRole('link', {name:'回到顶部'}).click();
       await page.waitForFunction(() => window.scrollY === 0);
       await footer.getByRole('link', {name:'开发者文档'}).click();

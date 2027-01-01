@@ -1,7 +1,28 @@
 import { expect, test } from 'bun:test';
 import { selectRelease, type Release } from './release';
+import { originRequest } from './cdn/origin';
 
 const repo = 'https://github.com/nerv-base/Oddward';
+const cdn = 'https://dl.oddward.org/releases/';
+const china = 'https://download.nerv-base.com/oddward/releases/';
+const bytes = new TextEncoder().encode('Oddward');
+const hash = new Bun.CryptoHasher('sha256').update(bytes).digest('hex');
+
+test('EdgeOne 只按 Oddward 安装包路径回源，保留断点续传并强制全球线路', () => {
+  const base = 'https://origin-dl.nerv-base.com/oddward/releases/';
+  const path = 'v1.10.0/' + hash + '/oddward-1.10.0-setup.exe';
+  const request = originRequest(new Request(base + path + '?mirror=cn', {
+    headers: { Range: 'bytes=20-35', 'If-Range': '"abc"', Cookie: 'x=1' },
+  }));
+  expect(request?.url).toBe(cdn + path + '?mirror=global');
+  expect(request?.headers.get('Range')).toBe('bytes=20-35');
+  expect(request?.headers.get('If-Range')).toBe('"abc"');
+  expect(request?.headers.has('Cookie')).toBe(false);
+  expect(originRequest(new Request(base + path, { method: 'HEAD' }))?.method).toBe('HEAD');
+  expect(originRequest(new Request(base + path, { method: 'PUT' }))).toBeNull();
+  expect(originRequest(new Request(base + 'other/file'))).toBeNull();
+  expect(originRequest(new Request(base + path + '/extra'))).toBeNull();
+});
 
 function published(version: string): Release {
   const tag = 'v' + version;
@@ -19,14 +40,15 @@ function published(version: string): Release {
     draft: false,
     prerelease: false,
     body: '![封面](https://raw.githubusercontent.com/nerv-base/Oddward/' + tag + '/docs/screenshots/oddward-' + tag + '-cover.png)\n\n*头图插画：[@示例作者](https://www.pixiv.net/users/123)。*',
-    assets: names.map(name => ({ name, state: 'uploaded', size: 128, browser_download_url: repo + '/releases/download/' + tag + '/' + name })),
+    assets: names.map(name => ({ name, state: 'uploaded', size: bytes.length, digest: 'sha256:' + hash,
+      browser_download_url: repo + '/releases/download/' + tag + '/' + name })),
   };
 }
 
-test('正式版取 GitHub 公布的实际五包地址、更新日志和封面署名', () => {
+test('正式版取 GitHub 公布的实际五包地址、更新日志和封面署名', async () => {
   const latest = published('1.10.0');
   const history = [latest, published('1.9.0'), published('1.8.1'), published('1.8.0')];
-  const result = selectRelease(latest, history, () => true);
+  const result = await selectRelease(latest, history, () => true);
   expect(result.version).toBe('1.10.0');
   expect(result.release).toBe(latest.html_url);
   expect(result.packages).toEqual({
@@ -40,35 +62,116 @@ test('正式版取 GitHub 公布的实际五包地址、更新日志和封面署
   expect(result.covers[0]).toMatchObject({ artist: '示例作者', pixiv: '123' });
 });
 
-test('拒绝草稿、预发布、带后缀的标签和非本仓库的链接', () => {
-  const latest = published('2.3.4');
-  for (const bad of [{ draft: true }, { prerelease: true }, { tag_name: 'v2.3.4-rc.1' }, { html_url: 'https://example.org/' }]) {
-    expect(() => selectRelease({ ...latest, ...bad }, [], () => true)).toThrow(/正式版/);
+test('只镜像五种安装包，按版本与摘要分址，第二次同步复用已验证的对象', async () => {
+  const latest = published('1.10.0');
+  const history = [published('1.9.0'), published('1.8.0')];
+  const objects = new Map<string, Uint8Array>();
+  const uploads: string[] = [];
+  const mirror = {
+    async get(url: string) {
+      if (latest.assets.some(asset => asset.browser_download_url === url)) return new Response(bytes);
+      const object = objects.get(url.replace(china, cdn).split('?')[0]);
+      return object ? new Response(object.slice()) : new Response(null, { status: 404 });
+    },
+    async put(key: string, body: Uint8Array) {
+      uploads.push(key);
+      objects.set('https://dl.oddward.org/' + key, body);
+    },
+  };
+  const names = latest.assets.slice(0, 5).map(asset => asset.name);
+  for (let run = 0; run < 2; run++) {
+    const result = await selectRelease(latest, history, () => true, mirror);
+    expect(Object.values(result.packages)).toEqual(names.map(name => cdn + 'v1.10.0/' + hash + '/' + name));
+    expect(uploads.sort()).toEqual(names.map(name => 'releases/v1.10.0/' + hash + '/' + name).sort());
+    expect(result.release).toBe(latest.html_url);
   }
 });
 
-test('缺包、上传未完成、空包、版本混用与重复包都中止部署', () => {
+test('只读构建逐包校验，缺失、错误内容、重定向和网络故障回退原始地址', async () => {
+  const latest = published('1.10.0');
+  const [setup, appImage, deb, rpm, archive] = latest.assets;
+  const history = [published('1.9.0'), published('1.8.0')];
+  const result = await selectRelease(latest, history, () => true, {
+    async get(url: string) {
+      const path = new URL(url).pathname;
+      if (path.endsWith(setup.name)) return new Response(bytes);
+      if (path.endsWith(appImage.name)) return new Response(null, { status: 404 });
+      if (path.endsWith(deb.name)) return new Response('oddward');
+      if (path.endsWith(rpm.name)) return Response.redirect(rpm.browser_download_url);
+      throw new Error('timeout');
+    },
+  });
+  expect(result.packages).toEqual({
+    setup: cdn + 'v1.10.0/' + hash + '/' + setup.name,
+    appImage: appImage.browser_download_url, deb: deb.browser_download_url,
+    rpm: rpm.browser_download_url, archive: archive.browser_download_url,
+  });
+});
+
+test('大陆节点校验失败时只给该文件固定全球线路，绕过地区跳转', async () => {
+  const latest = published('1.10.0');
+  const history = [published('1.9.0'), published('1.8.0')];
+  const result = await selectRelease(latest, history, () => true, {
+    async get(url: string) {
+      if (url.startsWith(china) && url.endsWith('.exe')) return new Response('oddward');
+      if (url.startsWith(cdn) && !url.endsWith('?mirror=global')) throw new Error('可能重定向');
+      return new Response(bytes);
+    },
+  });
+  expect(result.packages.setup).toBe(cdn + 'v1.10.0/' + hash + '/' + latest.assets[0].name + '?mirror=global');
+  expect(result.packages.appImage).toBe(cdn + 'v1.10.0/' + hash + '/' + latest.assets[1].name);
+});
+
+test('源文件缺摘要、大小或哈希不符时不上传，上传后仍须验证 CDN 内容', async () => {
+  const latest = published('1.10.0');
+  const [setup, appImage, deb, rpm] = latest.assets;
+  const history = [published('1.9.0'), published('1.8.0')];
+  setup.digest = null;
+  appImage.size++;
+  const uploads: string[] = [];
+  const result = await selectRelease(latest, history, () => true, {
+    async get(url: string) {
+      if (url.startsWith(cdn)) return new Response(null, { status: 404 });
+      return new Response(url.endsWith(deb.name) ? 'oddward' : bytes);
+    },
+    async put(key: string) {
+      uploads.push(key);
+      if (key.endsWith(rpm.name)) throw new Error('upload');
+    },
+  });
+  expect(uploads.sort()).toEqual(latest.assets.slice(3, 5).map(a => 'releases/v1.10.0/' + hash + '/' + a.name).sort());
+  expect(Object.values(result.packages)).toEqual(latest.assets.slice(0, 5).map(a => a.browser_download_url));
+});
+
+test('拒绝草稿、预发布、带后缀的标签和非本仓库的链接', async () => {
+  const latest = published('2.3.4');
+  for (const bad of [{ draft: true }, { prerelease: true }, { tag_name: 'v2.3.4-rc.1' }, { html_url: 'https://example.org/' }]) {
+    await expect(selectRelease({ ...latest, ...bad }, [], () => true)).rejects.toThrow(/正式版/);
+  }
+});
+
+test('缺包、上传未完成、空包、版本混用与重复包都中止部署', async () => {
   const latest = published('2.3.4');
   for (let index = 0; index < 5; index++) {
     const assets = latest.assets.filter((_, i) => i !== index);
-    expect(() => selectRelease({ ...latest, assets }, [], () => true)).toThrow(/安装包/);
+    await expect(selectRelease({ ...latest, assets }, [], () => true)).rejects.toThrow(/安装包/);
   }
   const setup = latest.assets[0];
   for (const changes of [{ state: 'open' }, { size: 0 }, { browser_download_url: 'https://example.org/other.exe' }, published('2.3.3').assets[0]]) {
     const assets = [{ ...setup, ...changes }, ...latest.assets.slice(1)];
-    expect(() => selectRelease({ ...latest, assets }, [], () => true)).toThrow(/安装包/);
+    await expect(selectRelease({ ...latest, assets }, [], () => true)).rejects.toThrow(/安装包/);
   }
-  expect(() => selectRelease({ ...latest, assets: [...latest.assets, setup] }, [], () => true)).toThrow(/安装包/);
+  await expect(selectRelease({ ...latest, assets: [...latest.assets, setup] }, [], () => true)).rejects.toThrow(/安装包/);
 });
 
-test('无新封面时沿用真实的历史署名，草稿和预发布的封面不展示', () => {
+test('无新封面时沿用真实的历史署名，草稿和预发布的封面不展示', async () => {
   const latest = { ...published('1.3.0'), body: null };
   const history = [
     { ...published('1.2.9'), draft: true }, { ...published('1.2.8'), prerelease: true },
     published('1.2.7'), { ...published('1.2.6'), body: '缺少署名' },
     published('1.2.5'), published('1.2.4'), published('1.2.3'),
   ];
-  const result = selectRelease(latest, history, file => !file.includes('v1.2.7'));
+  const result = await selectRelease(latest, history, file => !file.includes('v1.2.7'));
   expect(result.version).toBe('1.3.0');
   expect(result.covers.map(cover => cover.version)).toEqual(['1.2.5', '1.2.4', '1.2.3']);
 });
