@@ -87,6 +87,7 @@ func TestBuildEnvStripsSensitiveAndAmbientValues(t *testing.T) {
 		"STEAM_COMPAT_DATA_PATH=/old",
 		"STEAM_COMPAT_CLIENT_INSTALL_PATH=/old",
 		"PROTON_USE_WINED3D=1",
+		"SteamAppId=from-ambient",
 		helperipc.EndpointEnv + "=old",
 		helperipc.TokenEnv + "=old-token",
 		"ODDWARD_CNHELPER_OTHER=old",
@@ -120,6 +121,9 @@ func TestBuildEnvStripsSensitiveAndAmbientValues(t *testing.T) {
 	if values["PROTON_USE_WINED3D"] != "0" || values["DXVK_HUD"] != "fps" || values["PROTON_ENABLE_WAYLAND"] != "1" {
 		t.Errorf("overrides mismatch: %v", values)
 	}
+	if values["SteamAppId"] != "oddward_nte" {
+		t.Errorf("SteamAppId = %q, want oddward_nte", values["SteamAppId"])
+	}
 	if values[helperipc.EndpointEnv] != "127.0.0.1:1" || values[helperipc.TokenEnv] != "secret" {
 		t.Errorf("helper environment mismatch: %v", values)
 	}
@@ -141,6 +145,7 @@ exec sleep 30
 	cfg.Env = []string{"FAKE_ARGS=" + argsPath, "FAKE_ENV=" + envPath}
 
 	t.Setenv("PYTHONHOME", "/bad")
+	t.Setenv("SteamAppId", "from-ambient")
 	t.Setenv(helperipc.TokenEnv, "ambient-token")
 	helperEnv := []string{helperipc.EndpointEnv + "=127.0.0.1:9", helperipc.TokenEnv + "=fresh-token"}
 
@@ -181,6 +186,9 @@ exec sleep 30
 	}
 	if !strings.Contains(env, helperipc.TokenEnv+"=fresh-token\n") || strings.Count(env, helperipc.TokenEnv+"=") != 1 {
 		t.Errorf("helper token not set exactly once")
+	}
+	if !strings.Contains(env, "SteamAppId=oddward_nte\n") || strings.Count(env, "SteamAppId=") != 1 {
+		t.Errorf("SteamAppId not set exactly once: %q", env)
 	}
 
 	start := time.Now()
@@ -346,6 +354,7 @@ func TestProtonRejectsReservedEnvOverrides(t *testing.T) {
 		"STEAM_COMPAT_DATA_PATH=/other-prefix",
 		"STEAM_COMPAT_CLIENT_INSTALL_PATH=/other-proton",
 		"PROTON_USE_WINED3D=1",
+		"SteamAppId=other_app",
 		"PYTHONHOME=/bad",
 		"PYTHONPATH=/bad",
 		"ODDWARD_CNHELPER_TOKEN=secret",

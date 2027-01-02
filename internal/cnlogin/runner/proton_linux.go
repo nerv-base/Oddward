@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/nerv-base/Oddward/internal/cnlogin/gameid"
 	"github.com/nerv-base/Oddward/internal/cnlogin/winepath"
 )
 
@@ -137,7 +138,7 @@ func ToWindowsPath(prefix, path string) (string, error) {
 // validation and the actual Proton process would otherwise use different paths.
 func ReservedProtonEnvKey(key string) bool {
 	switch key {
-	case "PYTHONHOME", "PYTHONPATH", "STEAM_COMPAT_DATA_PATH", "STEAM_COMPAT_CLIENT_INSTALL_PATH", "PROTON_USE_WINED3D":
+	case "PYTHONHOME", "PYTHONPATH", "STEAM_COMPAT_DATA_PATH", "STEAM_COMPAT_CLIENT_INSTALL_PATH", "PROTON_USE_WINED3D", "SteamAppId":
 		return true
 	}
 	return strings.HasPrefix(key, "ODDWARD_CNHELPER_")
@@ -204,8 +205,8 @@ func buildEnv(base []string, r resolvedProto, helperEnv []string) ([]string, err
 			return nil, fmt.Errorf("%w: only helper IPC variables belong in helperEnv", ErrInvalidConfig)
 		}
 	}
-	env := make([]string, 0, len(base)+4+len(r.env)+len(helper))
-	position := make(map[string]int, len(base)+4+len(r.env)+len(helper))
+	env := make([]string, 0, len(base)+5+len(r.env)+len(helper))
+	position := make(map[string]int, len(base)+5+len(r.env)+len(helper))
 	for _, entry := range base {
 		key, _, ok := strings.Cut(entry, "=")
 		if !ok || ReservedProtonEnvKey(key) {
@@ -216,6 +217,7 @@ func buildEnv(base []string, r resolvedProto, helperEnv []string) ([]string, err
 	env = insertEnv(env, position, "PROTON_USE_WINED3D=0")
 	env = insertEnv(env, position, "STEAM_COMPAT_DATA_PATH="+r.compatData)
 	env = insertEnv(env, position, "STEAM_COMPAT_CLIENT_INSTALL_PATH="+r.clientInstallPath)
+	env = insertEnv(env, position, "SteamAppId="+gameid.SteamAppID)
 	for _, entry := range r.env {
 		env = insertEnv(env, position, entry)
 	}

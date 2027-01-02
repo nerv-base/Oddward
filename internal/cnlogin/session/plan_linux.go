@@ -9,11 +9,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/nerv-base/Oddward/internal/cnlogin/broker"
+	"github.com/nerv-base/Oddward/internal/cnlogin/desktopentry"
+	"github.com/nerv-base/Oddward/internal/cnlogin/gameicon"
 	"github.com/nerv-base/Oddward/internal/cnlogin/helperipc"
 	"github.com/nerv-base/Oddward/internal/cnlogin/laohu"
 	"github.com/nerv-base/Oddward/internal/cnlogin/launch"
@@ -43,7 +46,50 @@ var (
 	startLinuxBroker = func(ctx context.Context, conn io.ReadWriteCloser, root string) (*broker.Client, error) {
 		return broker.StartConn(ctx, conn, root)
 	}
+	extractLinuxGameIcon     = gameicon.ExtractFirst
+	installLinuxDesktopEntry = desktopentry.Install
 )
+
+// linuxIconCandidatePaths lists the executable that embeds the game icon first,
+// then the launcher executables as fallbacks.
+func linuxIconCandidatePaths(info launch.Info) []string {
+	dir := info.LauncherDirectory
+	if dir == "" && info.LauncherExecutable != "" {
+		dir = filepath.Dir(info.LauncherExecutable)
+	}
+	candidates := []string{info.GameExecutable, info.LauncherExecutable}
+	if dir != "" {
+		candidates = append(candidates, filepath.Join(dir, "NTELauncher.exe"))
+	}
+	out := make([]string, 0, len(candidates))
+	for _, path := range candidates {
+		if path == "" {
+			continue
+		}
+		seen := false
+		for _, existing := range out {
+			if existing == path {
+				seen = true
+				break
+			}
+		}
+		if !seen {
+			out = append(out, path)
+		}
+	}
+	return out
+}
+
+// installLinuxDesktopIcon prepares the user-level desktop entry and icon so the
+// Wayland compositor can match the synthetic app_id. Failures are best effort
+// and never block the game launch.
+func installLinuxDesktopIcon(info launch.Info) {
+	icon, err := extractLinuxGameIcon(linuxIconCandidatePaths(info))
+	if err != nil {
+		return
+	}
+	_ = installLinuxDesktopEntry(icon)
+}
 
 // Plan is a prepared native CN login on Linux. The site inspection is
 // read-only until Start launches the Windows helper inside the Proton prefix.
@@ -146,6 +192,7 @@ func (p *Plan) Start(ctx context.Context) (*Session, error) {
 	if pc.Path == "" || pc.CompatData == "" || pc.HelperPath == "" {
 		return nil, runner.ErrInvalidConfig
 	}
+	installLinuxDesktopIcon(p.info)
 	timeout := pc.StartTimeout
 	if timeout <= 0 {
 		timeout = helperipc.DefaultStartTimeout

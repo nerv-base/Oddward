@@ -457,6 +457,7 @@ func TestPrepareLinuxRejectsReservedProtonEnv(t *testing.T) {
 		"STEAM_COMPAT_DATA_PATH=" + other,
 		"STEAM_COMPAT_CLIENT_INSTALL_PATH=" + filepath.Dir(other),
 		"PROTON_USE_WINED3D=1",
+		"SteamAppId=other_app",
 		"ODDWARD_CNHELPER_TOKEN=secret",
 	} {
 		t.Run(entry, func(t *testing.T) {
