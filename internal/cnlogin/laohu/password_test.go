@@ -160,6 +160,10 @@ func TestLoginPasswordValidationAndRiskControlCodes(t *testing.T) {
 		{`{"code":12107,"message":"secure auth","result":{"cellphone":"13800138000"}}`, PhasePasswordSecurityCheckRequired},
 		{`{"code":12108,"message":"bind phone"}`, PhasePasswordBindPhoneRequired},
 		{`{"code":1001,"message":"账号异常，请使用短信验证码登陆"}`, PhasePasswordSMSRequired},
+		{`{"code":1,"message":"为保障账号安全，请改用短信登陆"}`, PhasePasswordSecurityCheckRequired},
+		{`{"code":1,"message":"账号安全提示，请使用短信登录"}`, PhasePasswordSecurityCheckRequired},
+		{`{"code":1,"message":"账号或密码错误"}`, PhasePasswordLoginRejected},
+		{`{"code":1,"message":"为保障账号安全，请稍后再登录"}`, PhasePasswordLoginRejected},
 		{`{"code":1002,"message":"wrong password 13800138000"}`, PhasePasswordLoginRejected},
 	} {
 		before := calls
@@ -179,6 +183,30 @@ func TestLoginPasswordValidationAndRiskControlCodes(t *testing.T) {
 				t.Fatalf("message leaked secret: %s", le.Message())
 			}
 		}
+	}
+}
+
+func TestPasswordLoginFailureMessages(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		body  string
+		phase Phase
+	}{
+		{"request", `{"code":400,"message":"synthetic rejection"}`, PhaseServerRejected},
+		{"sms", `{"code":1001,"message":"请使用短信验证码登录"}`, PhasePasswordSMSRequired},
+		{"verification", `{"code":12104,"message":"请使用短信验证码登录"}`, PhasePasswordVerificationRequired},
+		{"html", `<html>error</html>`, PhaseInvalidResponse},
+		{"missing-code", `{"result":{}}`, PhaseInvalidResponse},
+		{"missing-token", `{"code":0,"result":{"userId":42}}`, PhaseInvalidResponse},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id, err := ParsePasswordChannelIdentity([]byte(tc.body))
+			defer id.Zero()
+			assertPhase(t, err, tc.phase)
+			if len(id.UID) != 0 || len(id.Token) != 0 {
+				t.Fatal("登录失败时不能返回账号身份")
+			}
+		})
 	}
 }
 

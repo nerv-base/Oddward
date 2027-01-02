@@ -177,10 +177,12 @@ func hasAccount(list []accounts.Account, id string) bool {
 }
 
 func (s *Session) applyModel() {
-	if s.ui == nil {
-		return
+	if s.ui != nil {
+		s.updateUI(s.model())
 	}
-	model := s.model()
+}
+
+func (s *Session) updateUI(model loginui.Model) {
 	s.st.shownSMSLabel = model.SMSLabel
 	_ = s.ui.Update(s.ctx, model)
 }
@@ -573,11 +575,30 @@ func deliver(ctx context.Context, host Host, admission *laohu.Admission, client 
 	}, nil
 }
 
+func (s *Session) shouldSwitchToSMS(err error) bool {
+	if s.ui == nil || s.st.screen != "phone" || s.st.client == nil || !s.st.client.SupportsSMS() {
+		return false
+	}
+	var api *laohu.Error
+	if !errors.As(err, &api) {
+		return false
+	}
+	return api.Phase == laohu.PhasePasswordSMSRequired || api.Phase == laohu.PhasePasswordSecurityCheckRequired
+}
+
 // failed reports err in the login window and enables the controls again.
 func (s *Session) failed(err error) func() {
 	return func() {
 		s.st.busy = false
 		s.st.pendingQuery = nil
+		if s.shouldSwitchToSMS(err) {
+			// 只让本次失败的快照切页，倒计时刷新时保留用户的输入和选择。
+			s.st.status = "请使用短信验证码完成安全校验。"
+			model := s.model()
+			model.SwitchToSMS = true
+			s.updateUI(model)
+			return
+		}
 		s.st.status = message(err)
 		s.show()
 	}

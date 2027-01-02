@@ -328,15 +328,30 @@ func TestWelcomeBannerGeometryTrimmingPreferencesAndTiming(t *testing.T) {
 	}
 }
 
-// TestRenderLoginUIPreviewFrames renders visual preview PNGs into
-// ODDWARD_LOGINUI_PREVIEW_OUT when set, so every screen can be inspected directly.
-func TestRenderLoginUIPreviewFrames(t *testing.T) {
+func saveLoginFrame(t *testing.T, tt *ui.Tester, name string) {
+	t.Helper()
 	out := os.Getenv("ODDWARD_LOGINUI_PREVIEW_OUT")
 	if out == "" {
-		t.Skip("set ODDWARD_LOGINUI_PREVIEW_OUT to render login UI previews")
+		return
 	}
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		t.Fatal(err)
+	}
+	f, err := os.Create(filepath.Join(out, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := png.Encode(f, tt.Image()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestRenderLoginUIPreviewFrames renders visual preview PNGs into
+// ODDWARD_LOGINUI_PREVIEW_OUT when set, so every screen can be inspected directly.
+func TestRenderLoginUIPreviewFrames(t *testing.T) {
+	if os.Getenv("ODDWARD_LOGINUI_PREVIEW_OUT") == "" {
+		t.Skip("set ODDWARD_LOGINUI_PREVIEW_OUT to render login UI previews")
 	}
 	save := func(name string, w, h int, overlay bool, m loginui.Model, setup func(*ViewShell, *ui.Tester)) {
 		v := NewViewShell(nil)
@@ -350,15 +365,7 @@ func TestRenderLoginUIPreviewFrames(t *testing.T) {
 			setup(v, tt)
 			tt.Frame()
 		}
-		img := tt.Image()
-		f, err := os.Create(filepath.Join(out, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer f.Close()
-		if err := png.Encode(f, img); err != nil {
-			t.Fatal(err)
-		}
+		saveLoginFrame(t, tt, name)
 	}
 
 	save("notice.png", 420, 520, false, fixtureNotice(), nil)
@@ -556,6 +563,137 @@ func TestPasswordViewTabSwitchVisibilityToggleAndSubmitClear(t *testing.T) {
 	}
 	if v.State.Form.Account != "" || v.State.Form.Password != "" {
 		t.Fatal("submitted account/password not cleared from memory")
+	}
+}
+
+func TestPasswordLoginPasteWholeLine(t *testing.T) {
+	var submitted []loginui.Event
+	v := NewViewShell(func(fx state.Effect) {
+		if fx.Kind == state.EffectEmitEvent {
+			submitted = append(submitted, fx.Event)
+		}
+	})
+	m := fixturePhone()
+	m.CanPassword = true
+	v.OverlayMode = true
+	v.ApplyModel(m)
+	tt := ui.NewTester(v.View, 1280, 720)
+	tt.Frame()
+	if err := tt.Click("密码登录"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
+
+	const phone = "13800138000"
+	const password = " demo-pass8 "
+	if err := tt.Click("请输入手机号"); err != nil {
+		t.Fatal(err)
+	}
+	tt.SetClipboard(phone + "\r\n")
+	tt.Key(ui.Ctrl, ui.KeyV)
+	tt.Frame()
+	if err := tt.Click("请输入密码"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("old")
+	tt.Key(ui.Ctrl, ui.KeyA)
+	tt.SetClipboard(password + "\n")
+	tt.Key(ui.Ctrl, ui.KeyV)
+	tt.Frame()
+	if field, ok := tt.AccessByRole(ui.RoleTextField, "请输入密码"); !ok || !field.Password || field.Bounds.W <= 0 {
+		t.Fatal("粘贴后密码框应可见且保持掩码")
+	}
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if len(submitted) != 1 || submitted[0].Kind != "login_password" {
+		t.Fatal("回车应只提交一次密码登录")
+	}
+	if submitted[0].Password != password {
+		t.Error("整行粘贴改变了密码中的空格或引入了换行")
+	}
+	if submitted[0].Account != phone {
+		t.Error("整行粘贴改变了手机号")
+	}
+	if v.State.Form.Password != "" || v.passwordSig.Peek() != "" {
+		t.Error("提交后应立即清空密码")
+	}
+}
+
+func TestPasswordSMSFallbackView(t *testing.T) {
+	var events []loginui.Event
+	v := NewViewShell(func(fx state.Effect) {
+		if fx.Kind == state.EffectEmitEvent {
+			events = append(events, fx.Event)
+		}
+	})
+	m := fixturePhone()
+	m.CanPassword = true
+	m.CanAccountPassword = true
+	v.HighContrastOverride = boolPtr(false)
+	v.ApplyModel(m)
+	tt := ui.NewTester(v.View, cardWidth, cardHeight)
+	const scale = 2
+	tt.SetScale(scale)
+	const phone = "13800000000"
+	v.Dispatch(state.Event{Kind: state.EvSelectTab, Tab: state.TabPassword})
+	v.Dispatch(state.Event{Kind: state.EvSetAccount, Text: phone})
+	v.Dispatch(state.Event{Kind: state.EvSetPassword, Text: "synthetic-pass"})
+	tt.Advance(400 * time.Millisecond)
+	tt.Frame()
+	saveLoginFrame(t, tt, "01-password.png")
+	if err := tt.Click("登录"); err != nil {
+		t.Fatal(err)
+	}
+	m.Busy, m.CanSendSMS = true, false
+	v.ApplyModel(m)
+	tt.Frame()
+	m.Busy, m.CanSendSMS = false, true
+	m.SwitchToSMS = true
+	m.Status = "请使用短信验证码完成安全校验。"
+	v.ApplyModel(m)
+	tt.Frame()
+	tt.Advance(400 * time.Millisecond)
+	tt.Frame()
+	if len(events) != 1 || events[0].Kind != "login_password" || v.phoneSig.Peek() != phone || v.passwordSig.Peek() != "" {
+		t.Fatal("切页应保留手机号，清空密码，等待用户发送短信")
+	}
+	button, ok := tt.AccessByRole(ui.RoleButton, "发送验证码")
+	if !ok || button.Bounds.W <= 0 || button.Bounds.Y+button.Bounds.H > cardHeight || !tt.HasText(m.Status) {
+		t.Fatal("短信校验提示和发送按钮应出现在登录卡片内")
+	}
+	tab, ok := tt.AccessByRole(ui.RoleTab, "短信验证码")
+	if !ok {
+		t.Fatal("缺少短信验证码标签")
+	}
+	// 在标签左侧留白处采样，避开文字和圆角。
+	bg := tt.Image().RGBAAt(int((tab.Bounds.X+16)*scale), int((tab.Bounds.Y+tab.Bounds.H/2)*scale))
+	if bg.R != colTabActiveBg.R || bg.G != colTabActiveBg.G || bg.B != colTabActiveBg.B {
+		t.Fatal("切换后应高亮短信验证码标签")
+	}
+	saveLoginFrame(t, tt, "02-sms-check.png")
+	if err := tt.Click("发送验证码"); err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 2 || events[1].Kind != "send_sms" || events[1].Phone != phone {
+		t.Fatal("点击发送验证码应只提交一次本次登录的手机号")
+	}
+	m.SwitchToSMS, m.CanSendSMS = false, false
+	m.SMSLabel = "58 秒后重发"
+	m.Status = "验证码已发送，请查收短信。"
+	v.ApplyModel(m)
+	tt.Frame()
+	if err := tt.Click("请输入验证码"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("123456")
+	tt.Frame()
+	saveLoginFrame(t, tt, "03-sms-code.png")
+	if err := tt.Click("登录"); err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 3 || events[2].Kind != "login_phone" || events[2].Phone != phone || events[2].Captcha != "123456" {
+		t.Fatal("校验页应使用短信验证码登录")
 	}
 }
 

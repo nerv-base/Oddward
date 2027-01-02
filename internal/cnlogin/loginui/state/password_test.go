@@ -3,10 +3,70 @@
 package state
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/nerv-base/Oddward/internal/cnlogin/loginui"
 )
+
+func TestCredentialPaste(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{" demo pass ", " demo pass "},
+		{"\r\n demo pass \r\n", " demo pass "},
+		{"demo-pass\n", "demo-pass"},
+		{"demo-pass\r", "demo-pass"},
+		{"first\nsecond", ""},
+		{"\r\n", ""},
+	} {
+		if CredentialPaste("", Selection{}, tc.input) != tc.want {
+			t.Error("粘贴应仅去掉首尾换行，拒绝多行内容")
+		}
+	}
+	// 编辑器按字符返回选区，登录管道按 UTF-8 字节限制长度。
+	line := strings.Repeat("x", 127)
+	sel := Selection{Start: 1, End: 2}
+	if CredentialPaste("a星", sel, line+"\n") != line || CredentialPaste("a星", sel, line+"x\n") != "" {
+		t.Error("替换选区后应遵守登录字段的字节上限")
+	}
+}
+
+func TestPasswordSMSFallback(t *testing.T) {
+	for _, tc := range []struct{ account, phone string }{
+		{" 13800138000 ", "13800138000"},
+		{"player@example.test", ""},
+		{"12345", ""},
+	} {
+		m := phoneModel()
+		m.CanPassword = true
+		s, _ := Reduce(State{}, Event{Kind: EvSnapshot, Model: m})
+		s, _ = Reduce(s, Event{Kind: EvSetPhone, Text: "13900000000"})
+		s, _ = Reduce(s, Event{Kind: EvSetCaptcha, Text: "123456"})
+		s, _ = Reduce(s, Event{Kind: EvSelectTab, Tab: TabPassword})
+		s, _ = Reduce(s, Event{Kind: EvSetAccount, Text: tc.account})
+		s, _ = Reduce(s, Event{Kind: EvSetPassword, Text: "synthetic-password"})
+		s, _ = Reduce(s, Event{Kind: EvClickPrimary})
+		m.Busy = true
+		s, _ = Reduce(s, Event{Kind: EvSnapshot, Model: m})
+		m.Busy = false
+		m.SwitchToSMS = true
+		m.CanSendSMS = false
+		m.SMSLabel = "45 秒后重发"
+		s, fx := Reduce(s, Event{Kind: EvSnapshot, Model: m})
+		if s.Form.Tab != TabSMS || s.Form.Phone != tc.phone || s.Form.Captcha != "" || s.Form.Password != "" {
+			t.Fatal("短信校验应切页，只带入本次提交的有效手机号")
+		}
+		if len(fx) != 0 || s.CanSendSMS() || s.SMSLabel() != m.SMSLabel {
+			t.Fatal("跳转应遵守已有倒计时，等待用户点击发送")
+		}
+		s, _ = Reduce(s, Event{Kind: EvSelectTab, Tab: TabPassword})
+		m.SwitchToSMS = false
+		m.SMSLabel = "44 秒后重发"
+		s, _ = Reduce(s, Event{Kind: EvSnapshot, Model: m})
+		if s.Form.Tab != TabPassword {
+			t.Fatal("倒计时刷新应保留用户重新选择的登录方式")
+		}
+	}
+}
 
 func TestPasswordTabFlowPrefillCountdownPreservationAndWipe(t *testing.T) {
 	m := loginui.Model{

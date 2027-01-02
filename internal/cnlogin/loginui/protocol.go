@@ -17,6 +17,9 @@ import (
 
 const MaxFrame = 65536
 
+// MaxCredentialBytes 是密码登录时账号、密码各自的 UTF-8 字节上限。
+const MaxCredentialBytes = 128
+
 var ErrProtocol = errors.New("login UI protocol rejected")
 
 type Section struct {
@@ -37,6 +40,7 @@ type Model struct {
 	PrimaryLabel       string    `json:"primaryLabel,omitempty"`
 	SMSLabel           string    `json:"smsLabel,omitempty"`
 	CanSendSMS         bool      `json:"canSendSms,omitempty"`
+	SwitchToSMS        bool      `json:"switchToSms,omitempty"`
 	CanPassword        bool      `json:"canPassword,omitempty"`
 	CanAccountPassword bool      `json:"canAccountPassword,omitempty"`
 	Remember           bool      `json:"remember,omitempty"`
@@ -214,6 +218,9 @@ func windowRequestID(s string) (uint64, bool) {
 }
 func bounded(s string, n int) bool { return len(s) <= n && utf8.ValidString(s) }
 func validateModel(m Model) error {
+	if m.SwitchToSMS && (m.Screen != "phone" || m.Busy) {
+		return ErrProtocol
+	}
 	if m.Screen != "notice" && m.Screen != "phone" && m.Screen != "accounts" && m.Screen != "welcome" {
 		return ErrProtocol
 	}
@@ -248,7 +255,7 @@ func validateModel(m Model) error {
 	return nil
 }
 func validateEvent(e Event) error {
-	if !bounded(e.Phone, 32) || !bounded(e.Captcha, 16) || !bounded(e.Account, 128) || !bounded(e.Password, 128) || !bounded(e.AccountID, 64) || !bounded(e.Label, 128) {
+	if !bounded(e.Phone, 32) || !bounded(e.Captcha, 16) || !bounded(e.Account, MaxCredentialBytes) || !bounded(e.Password, MaxCredentialBytes) || !bounded(e.AccountID, 64) || !bounded(e.Label, 128) {
 		return ErrProtocol
 	}
 	// Window binding is an internal request, never an account or login action.
