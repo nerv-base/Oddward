@@ -1093,6 +1093,21 @@ func (v *ViewShell) smsInputs(formGen uint64) {
 	})
 }
 
+// MyGo 的单行输入框会将换行转为空格，需要在默认粘贴之前处理整行复制。
+func credentialPaste(input *ui.TextInputElement, value *ui.Signal[string]) func(string) bool {
+	return func(text string) bool {
+		start, end := input.TextSelection()
+		line := state.CredentialPaste(value.Peek(), state.Selection{Start: start, End: end}, text)
+		if line == text {
+			return false
+		}
+		if line != "" {
+			input.ReplaceText(start, end, line)
+		}
+		return true
+	}
+}
+
 func (v *ViewShell) passwordInputs(formGen uint64) {
 	c := v.ctx
 	canAct := func() bool { return v.stateSig.Get().CanAct() }
@@ -1152,12 +1167,13 @@ func (v *ViewShell) passwordInputs(formGen uint64) {
 		ui.Box().Style(style.Width(22))
 		accountInput = ui.TextInput(v.accountSig).
 			Placeholder(accountPlaceholder).
-			MaxLength(128).
+			MaxLength(loginui.MaxCredentialBytes).
 			OnSubmit(func() {
 				if !v.composing {
 					v.Dispatch(state.Event{Kind: state.EvPressEnter})
 				}
 			})
+		accountInput.OnPaste(credentialPaste(accountInput, v.accountSig))
 		accountInput.Key(fmt.Sprintf("account-%d", formGen)).
 			Label(accountPlaceholder).
 			Style(
@@ -1226,12 +1242,13 @@ func (v *ViewShell) passwordInputs(formGen uint64) {
 		passwordInput = ui.TextInput(v.passwordSig).
 			Password(func() bool { return !v.passwordVisibleSig.Get() }).
 			Placeholder(uitext.Localize("请输入密码")).
-			MaxLength(128).
+			MaxLength(loginui.MaxCredentialBytes).
 			OnSubmit(func() {
 				if !v.composing {
 					v.Dispatch(state.Event{Kind: state.EvPressEnter})
 				}
 			})
+		passwordInput.OnPaste(credentialPaste(passwordInput, v.passwordSig))
 		passwordInput.Key(fmt.Sprintf("password-%d", formGen)).
 			Label(uitext.Localize("请输入密码")).
 			Style(

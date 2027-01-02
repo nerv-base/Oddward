@@ -97,6 +97,30 @@ func TestEmailPasswordLoginDeliversAndMasksAccount(t *testing.T) {
 	}
 }
 
+func TestPasswordSecurityMessageOffersSMSWithoutSending(t *testing.T) {
+	store := newFakeAccounts()
+	store.ack = true
+	rig := newRig(t, store, testPreLoginOK)
+	rig.service.channel = `{"code":1,"message":"为保障账号安全，请改用短信登陆"}`
+	rig.register(t)
+	ui := rig.openLogin(t)
+	ui.waitFor(t, func(m loginui.Model) bool { return m.Screen == "phone" })
+	ui.events <- loginui.Event{Kind: "login_password", Account: testPhone, Password: "synthetic-password"}
+	model := ui.waitFor(t, func(m loginui.Model) bool { return !m.Busy && m.Status != "" })
+	if !model.SwitchToSMS || !model.CanSendSMS || !strings.Contains(model.Status, "安全校验") || !strings.Contains(model.Status, "短信验证码") {
+		t.Fatalf("安全校验后应提示用户改用短信验证码，实际提示为 %q", model.Status)
+	}
+	if rig.service.saw(smsQueryPath) || rig.service.saw(smsSendPath) || rig.service.saw("/sdkapi/v2/user/login") {
+		t.Fatal("收到安全校验提示后应停止，等待用户选择登录方式")
+	}
+	ui.events <- loginui.Event{Kind: "send_sms", Phone: testPhone}
+	sent := ui.waitFor(t, func(m loginui.Model) bool { return strings.Contains(m.Status, "已发送") })
+	requireSMSModel(t, sent, "60 秒后重发", false)
+	if sent.SwitchToSMS || !rig.service.saw(smsSendPath) {
+		t.Fatal("用户点击发送后应进入倒计时，跳转信号只能发送一次")
+	}
+}
+
 func TestPasswordLoginRiskControlStopsWithoutDelivery(t *testing.T) {
 	store := newFakeAccounts()
 	store.ack = true
@@ -113,8 +137,8 @@ func TestPasswordLoginRiskControlStopsWithoutDelivery(t *testing.T) {
 		Remember: true,
 	}
 	blocked := ui.waitFor(t, func(m loginui.Model) bool { return strings.Contains(m.Status, "官方") })
-	if blocked.Busy {
-		t.Fatal("window still busy after risk-control stop")
+	if blocked.Busy || blocked.SwitchToSMS {
+		t.Fatal("需要官方验证时应停止并保留当前登录方式")
 	}
 	rig.noLogin(t)
 	commits, rollbacks, prepared := store.counts()

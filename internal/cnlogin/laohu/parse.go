@@ -222,13 +222,17 @@ func ParseChannelIdentity(raw []byte) (ChannelIdentity, error) {
 	if e != nil {
 		return ChannelIdentity{}, e
 	}
+	return channelIdentityResult(root, PhaseChannelLoginRejected)
+}
+
+func channelIdentityResult(root map[string]any, invalid Phase) (ChannelIdentity, error) {
 	r := object(root["result"])
 	uid, uok := identityUID(r["userId"])
 	token, tok := identityToken(r["token"])
 	if !uok || !tok {
 		clear(uid)
 		clear(token)
-		return ChannelIdentity{}, &Error{Phase: PhaseChannelLoginRejected, HasAPICode: true}
+		return ChannelIdentity{}, &Error{Phase: invalid, HasAPICode: true}
 	}
 	return ChannelIdentity{UID: uid, Token: token}, nil
 }
@@ -238,41 +242,45 @@ func ParseChannelIdentity(raw []byte) (ChannelIdentity, error) {
 func ParsePasswordChannelIdentity(raw []byte) (ChannelIdentity, error) {
 	root, err := strictObject(raw)
 	if err != nil {
-		return ChannelIdentity{}, &Error{Phase: PhasePasswordLoginRejected}
+		return ChannelIdentity{}, &Error{Phase: PhaseInvalidResponse}
 	}
 	code, ok := intValue(root["code"], false)
 	if !ok {
-		return ChannelIdentity{}, &Error{Phase: PhasePasswordLoginRejected}
+		return ChannelIdentity{}, &Error{Phase: PhaseInvalidResponse}
 	}
-	if code != 0 {
-		if msg, ok := root["message"].(string); ok && strings.Contains(msg, "请使用短信验证码登陆") {
-			return ChannelIdentity{}, &Error{Phase: PhasePasswordSMSRequired, APICode: code, HasAPICode: true}
-		}
-		phase := PhasePasswordLoginRejected
-		switch code {
-		case 12102:
-			phase = PhaseRealNameRequired
-		case 12103:
-			phase = PhasePasswordAccountForbidden
-		case 12104:
-			phase = PhasePasswordVerificationRequired
-		case 12107:
+	if code == 0 {
+		return channelIdentityResult(root, PhaseInvalidResponse)
+	}
+	phase := PhasePasswordLoginRejected
+	switch code {
+	case 12102:
+		phase = PhaseRealNameRequired
+	case 12103:
+		phase = PhasePasswordAccountForbidden
+	case 12104:
+		phase = PhasePasswordVerificationRequired
+	case 12107:
+		phase = PhasePasswordSecurityCheckRequired
+	case 12108:
+		phase = PhasePasswordBindPhoneRequired
+	default:
+		// 明确的安全验证要求优先，只有其余错误才参考短信提示。
+		msg, _ := root["message"].(string)
+		msg = strings.ReplaceAll(msg, "登陆", "登录")
+		switch {
+		case code == 1 && strings.Contains(msg, "安全") && strings.Contains(msg, "短信") && strings.Contains(msg, "登录"):
+			// 通用拒绝码也可能要求短信安全校验，提示里不一定有“验证码”三个字。
 			phase = PhasePasswordSecurityCheckRequired
-		case 12108:
-			phase = PhasePasswordBindPhoneRequired
+		case strings.Contains(msg, "请使用短信验证码登录"):
+			phase = PhasePasswordSMSRequired
+		case code == 400:
+			// 请求参数缺失时也会收到业务码 400，不能据此判断密码有误。
+			phase = PhaseServerRejected
 		}
-		return ChannelIdentity{}, &Error{Phase: phase, APICode: code, HasAPICode: true}
 	}
-	r := object(root["result"])
-	uid, uok := identityUID(r["userId"])
-	token, tok := identityToken(r["token"])
-	if !uok || !tok {
-		clear(uid)
-		clear(token)
-		return ChannelIdentity{}, &Error{Phase: PhasePasswordLoginRejected, HasAPICode: true}
-	}
-	return ChannelIdentity{UID: uid, Token: token}, nil
+	return ChannelIdentity{}, &Error{Phase: phase, APICode: code, HasAPICode: true}
 }
+
 func ParseGameIdentity(raw []byte) (GameIdentity, error) {
 	root, e := parseIdentityRoot(raw, PhaseGameLoginRejected)
 	if e != nil {

@@ -187,8 +187,10 @@ func (c *controller) Apply(m loginui.Model) {
 		return
 	}
 
-	// A fresh backend snapshot clears any in-flight action captured during recreation.
-	if c.capturedForm != nil {
+	// 重建窗口时若已切换到短信校验，不能再用旧的密码表单覆盖新页面。
+	if m.SwitchToSMS {
+		c.capturedForm = nil
+	} else if c.capturedForm != nil {
 		cleared := c.capturedForm.ClearPending()
 		c.capturedForm = &cleared
 	}

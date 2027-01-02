@@ -2,7 +2,27 @@
 
 package state
 
-import "github.com/nerv-base/Oddward/internal/cnlogin/loginui"
+import (
+	"strings"
+
+	"github.com/nerv-base/Oddward/internal/cnlogin/loginui"
+)
+
+// CredentialPaste 去掉整行复制附带的换行，保留密码中的空格。多行或超长内容不插入。
+func CredentialPaste(current string, sel Selection, text string) string {
+	line := strings.Trim(text, "\r\n")
+	if len(line) > loginui.MaxCredentialBytes || strings.ContainsAny(line, "\r\n") {
+		return ""
+	}
+	chars := []rune(current)
+	if sel.Start < 0 || sel.End < sel.Start || sel.End > len(chars) {
+		return ""
+	}
+	if len(current)-len(string(chars[sel.Start:sel.End]))+len(line) > loginui.MaxCredentialBytes {
+		return ""
+	}
+	return line
+}
 
 // Reduce applies ev to s and returns the next state and emitted side effects.
 func Reduce(s State, ev Event) (State, []Effect) {
@@ -203,6 +223,10 @@ func Reduce(s State, ev Event) (State, []Effect) {
 }
 
 func applySnapshot(s State, m loginui.Model) (State, []Effect) {
+	phone := s.smsPhone
+	if !m.Busy || m.Screen != "phone" {
+		s.smsPhone = ""
+	}
 	if m.Screen == "welcome" {
 		s.HasModel = true
 		s.Model = m
@@ -219,10 +243,15 @@ func applySnapshot(s State, m loginui.Model) (State, []Effect) {
 		return s, []Effect{{Kind: EffectEnterBanner}}
 	}
 	screenChanged := !s.HasModel || s.Model.Screen != m.Screen
-	if screenChanged {
+	if screenChanged || m.SwitchToSMS {
 		s.Form = FormState{
 			Screen:   m.Screen,
 			Remember: m.Remember,
+		}
+		if m.SwitchToSMS {
+			// 新建短信表单，避免沿用原先为其他号码输入的验证码。
+			s.Form.Tab = TabSMS
+			s.Form.Phone = phone
 		}
 		s.FormGen++
 		s.RestoreFocus = FocusNone
@@ -260,6 +289,10 @@ func clickPrimary(s State) (State, []Effect) {
 				Account:  s.Form.Account,
 				Password: s.Form.Password,
 				Remember: s.Form.Remember,
+			}
+			account := strings.TrimSpace(ev.Account)
+			if len(account) == 11 && account[0] == '1' && isPhonePrefix(account) {
+				s.smsPhone = account
 			}
 			// Immediately wipe unsubmitted account/password from memory and bump
 			// FormGen so text editors discard any undo history of the password.

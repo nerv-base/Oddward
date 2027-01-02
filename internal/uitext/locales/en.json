@@ -1673,6 +1673,7 @@
   "语音资源目录格式异常或无法解密": "Invalid or unreadable voice catalog",
   "语音资源路径不安全": "Unsafe voice resource path",
   "请使用官方启动器完成登录。本窗口不会再向游戏发送登录信息。": "Finish signing in with the official launcher. This window will stop sending sign-in data to the game.",
+  "请使用短信验证码完成安全校验。": "Verify your account with an SMS code.",
   "请先关闭官方启动器，再继续操作": "Close the official launcher before continuing.",
   "请先初始化登录环境。": "Initialize sign-in first.",
   "请先完成或取消下载、校验、预下载或语音包任务": "Finish or cancel downloads, verification, preload and voice pack tasks first.",

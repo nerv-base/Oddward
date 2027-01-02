@@ -77,6 +77,8 @@ type State struct {
 	FormGen          uint64
 	RestoreFocus     FocusTarget
 	RestoreSelection bool
+	// 仅在等待密码登录结果时保留本次手机号，供短信校验页回填。
+	smsPhone string
 }
 
 // EventKind classifies one input to Reduce.

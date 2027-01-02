@@ -54,7 +54,13 @@ func TestModelValidation(t *testing.T) {
 	if err := validateModel(valid); err != nil {
 		t.Fatal(err)
 	}
-	for _, m := range []Model{{Screen: "unknown"}, {Screen: "accounts", Accounts: make([]Account, 17)}, {Screen: "phone", Status: strings.Repeat("s", 4097)}} {
+	for _, m := range []Model{
+		{Screen: "unknown"},
+		{Screen: "accounts", Accounts: make([]Account, 17)},
+		{Screen: "phone", Status: strings.Repeat("s", 4097)},
+		{Screen: "accounts", SwitchToSMS: true},
+		{Screen: "phone", Busy: true, SwitchToSMS: true},
+	} {
 		if !errors.Is(validateModel(m), ErrProtocol) {
 			t.Fatal("unbounded/unknown model accepted")
 		}
